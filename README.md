@@ -3,6 +3,16 @@
 A small first-person adventure: you are washed ashore on an island with a dark
 lighthouse. It runs on the Voxelforge engine (Vulkan, voxels drawn as surfels).
 
+![The island seen from the sea](docs/images/castaway_evening.png)
+
+![Sheep grazing between the trees](docs/images/castaway_animals.png)
+
+| Main menu | Sound options |
+|---|---|
+| ![Main menu](docs/images/castaway_title.png) | ![Sound options](docs/images/castaway_options.png) |
+
+![The whole island from above](docs/images/isle_day.png)
+
 ## Download (Linux x86_64)
 
 Get the archive from the [releases page](https://github.com/MrDoe/Castaway/releases),
