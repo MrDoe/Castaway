@@ -1,0 +1,18 @@
+{
+ "layerBase": 57,
+ "size": 512,
+ "cards": {
+  "grass": 57,
+  "jungle": 58,
+  "oak": 59,
+  "laurel": 60,
+  "nandina": 61
+ },
+ "files": {
+  "grass": "card_57_grass.png",
+  "jungle": "card_58_jungle.png",
+  "oak": "card_59_oak.png",
+  "laurel": "card_60_laurel.png",
+  "nandina": "card_61_nandina.png"
+ }
+}

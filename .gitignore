@@ -1,0 +1,7 @@
+build*/
+dist/
+__pycache__/
+*.rig
+scenery/last.json
+scenery/*/saves/
+scenery/*/runtime_edits.vxw*

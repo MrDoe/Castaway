@@ -1,0 +1,138 @@
+#version 460
+// Weighted-blended OIT composite for --mode 3dgs.
+//
+// The splat OIT pass (PASS_MODE 5) sums premultiplied colour and alpha into
+// `uAccum` additively, and multiplies `uReveal` by (1-alpha) for every disk.
+// `uBackdrop` holds the sky. `uBase` is the STANDARD depth-resolved splat
+// frame (the shipped renderer's output), copied before this pass.
+//
+// OIT alone changes the WHOLE frame: every splat along a ray contributes to
+// the averaged colour, so the front/back of an object blend together. The user
+// requirement is that ONLY silhouette edges are transparent - solid interiors
+// must stay exactly as the shipped renderer drew them. `uAccum.a` is a direct
+// coverage measure (sum of weighted alphas): high inside a solid surface, low
+// at a lone splat on a silhouette. So:
+//
+//   T     = reveal.r
+//   oit   = accum.rgb / max(accum.a, eps) * (1 - T) + backdrop * T
+//   edge  = 1 - smoothstep(lo, hi, accum.a)
+//   colour = mix(base, oit, edge)
+//
+// That alone leaves a lone disk solid whenever anything lies behind it (the
+// wall behind a handrail fills T). So a second rule works on the front
+// surface: a pixel on the rim of a surface that stands clearly in front of
+// what is around it - a splat edge no neighbour covers - lets what is behind
+// show through, the more the further out on the rim it is.
+//
+// At a solid interior (accum.a >> hi) this is bit-identical to `base`. At a
+// silhouette (accum.a < lo) the OIT transmittance takes over, and the low-alpha
+// front splat reveals the splats it overlaps instead of just the sky.
+//
+// Besides the images it needs only the sun height, the opacity and the camera.
+
+layout(set = 0, binding = 0, rgba16f) uniform readonly image2D uAccum;
+layout(set = 0, binding = 1, rgba16f) uniform readonly image2D uReveal;
+layout(set = 0, binding = 2, rgba16f) uniform readonly image2D uBackdrop;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D uHdr;
+layout(set = 0, binding = 4, rgba16f) uniform readonly image2D uBase;
+// xyz = world position of the front surface, w = hit type (0 = sky)
+layout(set = 0, binding = 5, rgba16f) uniform readonly image2D uGPos;
+
+// x = the frame's sun height (direction toward the sun, -1..1).
+// y = "3DGS edge opacity": scales how much of the OIT reveal replaces the
+// opaque base at sparse-coverage silhouettes (1 = authored, 0 = no reveal).
+layout(push_constant) uniform PC {
+    vec4 p;   // x = sun height, y = edge opacity, z = focal length (pixels),
+              // w = screen-space rim rule on (VF_DGS_EDGE)
+    vec4 cam; // xyz = camera position
+} pc;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+const float kRimMetres = 0.085; // how far in from an edge the fade reaches
+const float kRimBack = 0.22;     // "behind": this much farther (m), two voxels
+const float kFarAway = 1.0e4;
+
+float depthAt(ivec2 q, ivec2 sz)
+{
+    vec4 g = imageLoad(uGPos, clamp(q, ivec2(0), sz - 1));
+    return g.w < 0.5 ? kFarAway : distance(g.xyz, pc.cam.xyz);
+}
+
+// The front surface's own edge: which share of the ring around a pixel drops
+// away behind it, and what colour is seen there. A receding floor or wall is no
+// edge: there the far side is mirrored by a near one.
+vec3 rimFade(ivec2 p, ivec2 sz, vec3 colour)
+{
+    float d = depthAt(p, sz);
+    if (d >= kFarAway)
+        return colour;
+    float radius = clamp(pc.p.z * kRimMetres / max(d, 0.1), 1.5, 30.0);
+    float step_ = max(kRimBack, 0.035 * d);
+    float behind = 0.0;
+    vec3 seen = vec3(0.0);
+    for (int ring = 1; ring <= 3; ++ring) {
+        for (int k = 0; k < 8; ++k) {
+            float a = (float(k) + 0.33 * float(ring)) * 0.7853982;
+            ivec2 o = ivec2(round(vec2(cos(a), sin(a)) * radius * float(ring) / 3.0));
+            float there = depthAt(p + o, sz);
+            if (there - d <= step_ || there + depthAt(p - o, sz) - 2.0 * d <= step_)
+                continue;
+            behind += 1.0;
+            seen += imageLoad(uBase, clamp(p + o, ivec2(0), sz - 1)).rgb;
+        }
+    }
+    if (behind < 0.5)
+        return colour;
+    // A disk sticking out on its own has more than half its ring in the open;
+    // the straight edge of a wall has at most half, so it only softens a
+    // little and openings keep a clean outline.
+    float rim = smoothstep(0.24, 0.66, behind / 24.0);
+    return mix(colour, seen / behind, 0.94 * rim);
+}
+
+void main()
+{
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uHdr);
+    if (any(greaterThanEqual(p, sz)))
+        return;
+
+    vec4 acc = imageLoad(uAccum, p);
+    float T = clamp(imageLoad(uReveal, p).r, 0.0, 1.0);
+    vec3 avg = acc.a > 1e-5 ? acc.rgb / acc.a : vec3(0.0);
+    vec3 bg = imageLoad(uBackdrop, p).rgb;
+    vec3 base = imageLoad(uBase, p).rgb;
+
+    // The OIT average is built from the cheap UNLIT albedo (splat.frag
+    // PASS_MODE 5: alb * (0.45 + 0.55*sh*ao)). At night the standard base
+    // frame is dark but that average stays daylight-bright, so a sparse-
+    // coverage silhouette reveals a glowing fringe (measured on the hero cam
+    // at night: 3,294 bright-green pixels vs splat). Match the average's
+    // LUMINANCE to the lit base, only darkening: a day edge is unchanged,
+    // a night edge fades to the backdrop instead of glowing.
+    // Apply the correction only in a DARK scene. Gate on the SUN HEIGHT, the
+    // same day/night definition the fog and enclosure terms use: at day
+    // (sun >= ~16 deg) daylight is exactly 1, so every daytime 3DGS frame
+    // stays bit-identical; at night it is 0 and the edge fades with the
+    // backdrop instead of glowing.
+    float daylight = smoothstep(-0.06, 0.28, pc.p.x);
+    float baseL = dot(base, vec3(0.2126, 0.7152, 0.0722));
+    float avgL = dot(avg, vec3(0.2126, 0.7152, 0.0722));
+    avg *= mix(clamp(baseL / max(avgL, 1e-4), 0.0, 1.0), 1.0, daylight);
+
+    vec3 oit = avg * (1.0 - T) + bg * T;
+
+    // Coverage gate: only sparse-coverage pixels become translucent. Use the
+    // unweighted transmittance T rather than accum.a: the latter carries the
+    // depth weight (hundreds on a solid surface), while T is a pure Π(1-alpha)
+    // in [0,1]. A solid interior has T ~ 0; a lone low-alpha silhouette splat
+    // has T close to 1. Sky also has T = 1, but there oit == base == backdrop,
+    // so the mix is harmless there.
+    float edge = smoothstep(0.08, 0.6, T) * clamp(pc.p.y, 0.0, 1.0);
+    vec3 colour = mix(base, oit, edge);
+    float opacity = clamp(pc.p.y, 0.0, 1.0) * pc.p.w;
+    if (opacity > 0.0)
+        colour = mix(colour, rimFade(p, sz, colour), opacity);
+    imageStore(uHdr, p, vec4(colour, 1.0));
+}

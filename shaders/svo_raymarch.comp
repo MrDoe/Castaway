@@ -1,0 +1,265 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// shared lighting model (sky, PBR, AO, fog, palette, flora) lives in
+// common_base.glsl + common_svo.glsl
+// Voxelforge - chunked-SVO sphere tracer.
+// Top-level chunk grid -> per-chunk octree -> 8^3 bricks (packed sdf+color).
+// All geometry is data: terrain from the records-derived height texture,
+// objects from the baked bricks. No analytic scene constants remain.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Deferred output: linear HDR scene radiance + a tiny G-buffer (world pos +
+// hit type) that the post pass tonemaps, blooms and outlines. Keeping the
+// post-processing off the ray-march lets us do HDR bloom cheaply.
+layout(set = 0, binding = 9, rgba16f) uniform writeonly image2D uHdr;
+layout(set = 0, binding = 10, rgba16f) uniform writeonly image2D uGPos;
+// G-buffer shading normal (xyz, 0 on sky). Consumed by SSAO and SSR; water
+// writes the FLAT plane normal so SSR's water reflection stays plane-stable
+// (the ripple normal is a shading-only detail). SplatPass writes the same
+// image as its 3rd colour attachment.
+layout(set = 0, binding = 12, rgba16f) uniform writeonly image2D uGNorm;
+
+layout(std430, set = 0, binding = 1) readonly buffer ChunkGrid { int uGrid[]; };
+layout(std430, set = 0, binding = 2) readonly buffer ChildBase { uint uChildBase[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Payload { uint uPayload[]; };
+layout(std430, set = 0, binding = 4) readonly buffer Handles { uint uHandles[]; };
+layout(std430, set = 0, binding = 5) readonly buffer Bricks { uint uBricks[]; };
+// per-chunk bases for the chunk-local handle space: x = nodeBase (payload /
+// childBase), y = childBase (handles), z = brickBase (bricks)
+layout(std430, set = 0, binding = 11) readonly buffer ChunkInfo { uvec4 uChunkInfo[]; };
+layout(set = 0, binding = 6, rg32f) uniform readonly highp image2D uHeight;
+layout(set = 0, binding = 7, r8_snorm) uniform readonly highp image3D uObjVol;
+
+// Brush hover preview (bind 13): the SAME std140 block and binding number as
+// the splat fragment pipeline's BrushUBO, so one declaration in
+// common_surfel.glsl serves both backends and the app fills it from a single
+// App::updateBrushPreview call (SvoPass::setBrush / SplatPass::setBrush).
+// The SVO backend had no preview at all before this, so in --mode svo every
+// brush size and depth change was invisible. SVO tests the volume against the
+// raymarch HIT POINT, which is a closer match to the CPU cell set than the
+// splat backend's per-surfel-centre approximation.
+layout(std140, set = 0, binding = 13) uniform BrushUBO {
+    vec4 bVolume; // xyz = centre (world), w = radius m
+    vec4 bAxis;   // xyz = unit axis, w = half length m (0 = ball, <0 = dome)
+    vec4 bTint;   // rgb = tint colour, a = strength (0 disables)
+    vec4 bMeta;   // x = optional owning layer ID; 0 = spatial volume only
+    vec4 bBoxLo;  // bounding-box selection: INCLUSIVE lattice cell lo, w = 1 active
+    vec4 bBoxHi;  // ... and hi. w = 0 on either disables the clip.
+} uBrush;
+
+layout(push_constant) uniform PC {
+    vec4 camPos;
+    vec4 camRight;
+    vec4 camUp;
+    vec4 camFwd;
+    vec4 a; // tanHalfFov, aspect, extentX, extentY
+    vec4 b; // worldSize, voxelSize, gridN, frameIdx
+    vec4 sunDir; // normalized direction TOWARD the sun
+    vec4 misc;   // x = animation time (s)
+} pc;
+
+const uint kEmpty = 0xFFFFFFFFu;
+const uint kSolid = 0xFFFFFFFEu;
+const int BRICK_N = 8;
+const int BRICK_WORDS = BRICK_N * BRICK_N * BRICK_N * 2; // rgb+sdf | a+refl+rough+mat
+const float kWaterLevel = -0.9;
+#include "common_base.glsl"
+#include "common_svo.glsl"
+#include "common_surfel.glsl"
+
+// How far the open sea beyond the world has gone flat (0 inside the world).
+float gSeaCalm = 0.0;
+
+// The water seen at `pw` on the global plane, `tWater` along the ray.
+vec3 waterColor(vec3 ro, vec3 rd, vec3 pw, float tWater)
+{
+    vec3 p = pw;
+    // Shared animated wave field (common_base.glsl), identical to splats.
+    vec3 n = normalize(mix(waterRippleN(p), vec3(0.0, 1.0, 0.0), gSeaCalm));
+    vec3 col;
+    bool fromBelow = ro.y < kWaterLevel;
+    vec3 nFace = fromBelow ? -n : n;
+    float ndv = max(dot(-rd, nFace), 0.0);
+    float fres = 0.02 + 0.98*pow(1.0 - ndv, 5.0);
+    float sunGlint = pow(max(dot(reflect(rd, nFace), kSunDir), 0.0), 420.0);
+    // live shadow on the water surface (terrain + object occluders)
+    float wsh = softShadow(pw + nFace * 0.3, kSunDir);
+
+    if (fromBelow) {
+        // internal reflection dives back down into the water/bed
+        vec3 R = reflect(rd, nFace);
+        vec3 rc = skyColor(vec3(R.x, -abs(R.y), R.z));
+        float rth;
+        if (exactSVOHit(pw, R, 0.02, 200.0, rth))
+            rc = shadeFloor(pw + R * rth, R);
+        vec3 skyT = skyColor(vec3(rd.x, abs(rd.y), rd.z));
+        skyT *= vec3(0.55, 0.80, 0.85);
+        col = mix(skyT, rc * mix(vec3(0.45,0.55,0.55), vec3(1.0), wsh), fres)
+              + sunCol() * sunGlint * 3.0 * wsh;
+    } else {
+        vec3 R = reflect(rd, n);
+        R.y = abs(R.y);
+        vec3 rc = skyColor(R);
+        float rth;
+        if (exactSVOHit(pw, R, 0.02, 200.0, rth))
+            rc = shadeFloor(pw + R * rth, R);
+        col = mix(vec3(0.04,0.10,0.09), rc * mix(vec3(0.45,0.55,0.55), vec3(1.0), wsh), clamp(fres+0.25,0.0,1.0))
+              + sunCol() * sunGlint * 3.0 * wsh;
+    }
+    // shoreline foam: the surf line surges with the shared wave phase
+    float bedH = heightAt(pw.xz);
+    float surge = sin(dot(pw.xz, vec2(0.5, 0.3)) + pc.misc.y * 1.1);
+    float shoreF = 1.0 - smoothstep(0.02, 0.42 - 0.09 * surge, kWaterLevel - bedH);
+    float fp = vnoise(pw.xz * 3.7 + vec2(pc.misc.y * 0.35, -pc.misc.y * 0.22));
+    fp = smoothstep(0.66, 0.90, fp + 0.28 * shoreF - 0.20);
+    col = mix(col, vec3(0.92, 0.94, 0.95), fp * shoreF * 0.35);
+    vec2 surf = breakers(pw.xz, max(kWaterLevel - bedH, 0.0));
+    col *= 1.0 - 0.28 * surf.y;
+    vec3 foamCol = clamp(skyColor(vec3(0.0, 1.0, 0.0)) * 0.75 + sunCol() * 0.45, 0.0, 1.1);
+    col = mix(col, foamCol, surf.x * 0.92);
+    // refracted-sun caustic web at the surface; same formula and
+    // scale as the splat backend's shadeWaterSplat, so the two
+    // backends stay in sync (the bed is hidden past ~0.7 m by the
+    // absorption alpha, so the web has to be composited here)
+    col += sunCol() * causticAt(pw.xz, pc.misc.y) * 0.85 * exp(-max(kWaterLevel - bedH, 0.0) * 0.45);
+    float depth = max(kWaterLevel - bedH, 0.0);
+    col += sunCol() * vec3(0.35, 0.65, 0.55) * exp(-depth * 1.6)
+         * pow(max(dot(-rd, kSunDir), 0.0), 2.0) * 0.18;
+    col = mix(col, fogColor(rd, pw), 1.0-exp(-tWater*0.004));
+    return col;
+}
+
+// THE SEA TO THE HORIZON: past the square voxel world, rays that would meet the
+// water plane show it, where the nearest edge is sea (same rule as openSea in
+// common_splat.glsl).
+vec3 openSea(vec3 ro, vec3 rd, vec3 sky)
+{
+    if ((gRenderFlags & 8) == 0 || ro.y <= kWaterLevel || rd.y > -1e-5)
+        return sky;
+    float t = (kWaterLevel - ro.y) / rd.y;
+    vec3 pw = ro + rd * t;
+    float outside = max(abs(pw.x), abs(pw.z)) - 0.5 * pc.b.x;
+    if (outside < -0.3 || !underWater(pw.xz))
+        return sky;
+    gSeaCalm = max(smoothstep(0.0, 60.0, outside), smoothstep(50.0, 160.0, t));
+    vec3 col = waterColor(ro, rd, pw, t);
+    gSeaCalm = 0.0;
+    col = mix(col, sky, 1.0 - exp(-t * 0.0016));
+    return mix(sky, col, smoothstep(0.0, 0.035, -rd.y));
+}
+
+void main()
+{
+    kSunDir = normalize(pc.sunDir.xyz);
+    gRenderFlags = int(pc.misc.x + 0.5);
+    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+    if (pix.x >= int(pc.a.z) || pix.y >= int(pc.a.w))
+        return;
+
+    vec2 ndc = (gl_GlobalInvocationID.xy + 0.5) / vec2(pc.a.z, pc.a.w) * 2.0 - 1.0;
+    vec3 rd = normalize(pc.camFwd.xyz + ndc.x * pc.a.x * pc.a.y * pc.camRight.xyz -
+                        ndc.y * pc.a.x * pc.camUp.xyz);
+    vec3 ro = pc.camPos.xyz;
+    gUnderwater = ((gRenderFlags & 8) != 0) && ro.y < kWaterLevel && underWater(ro.xz);
+
+    vec3 col;
+    float tHit = -1.0;
+    bool solidHit = false; // terrain/object surface hit (not water, not sky)
+    float gHitType = 0.0;  // G-buffer: 0 sky, 1 solid, 2 water
+    vec3 gWorld = vec3(0.0); // G-buffer: world-space hit position
+    float t0, t1;
+    if (!rayAABB(ro, 1.0 / rd, t0, t1)) {
+        col = openSea(ro, rd, skyColor(rd));
+    } else {
+        float t = max(t0, 0.0);
+        bool hit = false;
+        // Exact SVO/DDA traversal: visits every voxel in ray order, so no voxel
+        // is ever missed and cube corners stay sharp (no interpolated-SDF
+        // rounding). `t` becomes the entry t of the first solid voxel hit.
+        {
+            float th;
+            if (exactSVOHit(ro, rd, max(t0, 0.0), t1, th)) {
+                hit = true;
+                t = th;
+            } else {
+                t = t1;
+            }
+        }
+
+        // water surface between camera and terrain? (works from above and below)
+        // Global plane tested over the whole AABB; only suppressed when a
+        // solid surface (terrain/object) is in front of the plane.
+        float tWater = waterHit(ro, rd, t1);
+        bool waterView = false;
+        vec3 pw = ro;
+        bool solidBeforeWater = (t <= t1) && (t < tWater);
+        if ((gRenderFlags & 8) != 0 && tWater > 0.0 && !solidBeforeWater) {
+            pw = ro + rd * tWater;
+            t = tWater; hit = true; waterView = true;
+            gHitType = 2.0; gWorld = pw;
+        }
+
+            if (hit) {
+            vec3 p = ro + rd * t;
+
+            if (waterView) {
+                col = waterColor(ro, rd, pw, tWater);
+            } else {
+                col = shadeTerrain(p, rd, brickAlbedo(p), brickReflectivity(p), ro);
+                float fog = 1.0 - exp(-max(t - t0, 0.0) * 0.0012);
+                col = mix(col, fogColor(rd, p), fog);
+                tHit = t;
+                solidHit = true;
+                gHitType = 1.0; gWorld = p;
+            }
+
+            // underwater volumetric: camera below the fixed water plane
+            if (gUnderwater) {
+                float tU = waterView ? tWater : t;
+                col *= exp(-tU * vec3(0.35,0.18,0.12) * 3.0);
+                col = mix(col, vec3(0.05,0.14,0.13), clamp(tU*0.8, 0.0, 0.85));
+            }
+        } else {
+            col = skyColor(rd);
+            if (!gUnderwater)
+                col = openSea(ro, rd, col);
+            if (gUnderwater) {
+                float tExit = (rd.y > 0.001) ? (kWaterLevel - ro.y)/rd.y : t1;
+                float tU = max(0.0, min(tExit, t1));
+                col *= exp(-tU * vec3(0.35,0.18,0.12) * 3.0);
+                col = mix(col, vec3(0.05,0.14,0.13), clamp(tU*0.8, 0.0, 0.85));
+            }
+        }
+    }
+
+    // Brush hover preview: tint the surface the next stamp would affect, as a
+    // flat overlay after shading and fog so it reads on dark and bright
+    // surfaces alike - the same placement and the same shared volume test the
+    // splat backend uses (see common_surfel.glsl). Water is skipped: the plane
+    // is one fixed level a carve floods rather than removes, so it is not a
+    // surface a stamp can act on. Tested against the hit point, which is
+    // exactly the geometry the CPU rasterizer's cell set describes.
+    if (solidHit && gHitType < 1.5 &&
+        sharedInBrushVolume(gWorld, 0.0, uBrush.bVolume, uBrush.bAxis,
+                            uBrush.bTint, uBrush.bMeta, pc.b.y, pc.b.x,
+                            uBrush.bBoxLo, uBrush.bBoxHi))
+        col = mix(col, uBrush.bTint.rgb, uBrush.bTint.a);
+
+    // Deferred output: linear HDR scene radiance (pre-tonemap). The post pass
+    // applies exposure, AgX tonemapping, bloom and the selection outline.
+    // We also stash a tiny G-buffer (world position + hit type) so the post
+    // pass can draw the highlight without re-marching.
+    //   hitType: 0 = sky, 1 = solid surface, 2 = water surface (set above)
+    imageStore(uHdr, pix, vec4(col, 1.0));
+    imageStore(uGPos, pix, vec4(gWorld, gHitType));
+    // Shading normal for the screen-space effects: exact SDF-gradient normal
+    // on solids, the flat plane normal on water (SSR plane-stability), zero on
+    // sky. SSAO/SSR fall back to finite differences if this is ever zeroed.
+    vec3 gNorm = vec3(0.0);
+    if (gHitType > 1.5)
+        gNorm = vec3(0.0, 1.0, 0.0);
+    else if (gHitType > 0.5)
+        gNorm = calcNormal(gWorld);
+    imageStore(uGNorm, pix, vec4(gNorm, 0.0));
+}
