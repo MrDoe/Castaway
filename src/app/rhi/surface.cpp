@@ -11,11 +11,74 @@
 #include <imgui.h>
 #include <imgui_impl_vulkan.h>
 
+#include <cstdlib>
 #include <limits>
 #include <spdlog/spdlog.h>
 
 namespace vf {
 namespace app {
+namespace {
+
+// VF_RENDER_SCALE, read once; 0 when unset or out of range.
+float forcedResolutionScale()
+{
+    static const float forced = [] {
+        const char* e = std::getenv("VF_RENDER_SCALE");
+        if (!e)
+            return 0.0f;
+        const float v = float(std::atof(e));
+        if (v >= vf::game::kMinResolutionScale && v <= vf::game::kMaxResolutionScale)
+            return v;
+        spdlog::warn("VF_RENDER_SCALE='{}' ignored (use {}..{})", e,
+                     vf::game::kMinResolutionScale, vf::game::kMaxResolutionScale);
+        return 0.0f;
+    }();
+    return forced;
+}
+
+} // namespace
+
+// The 3D view is drawn into its own image and the existing swapchain blit
+// scales it to the screen. ImGui keeps drawing at full resolution, so menus and
+// HUD text stay crisp. At 1.0 the two sizes are the same.
+VkExtent2D App::offscreenExtent() const
+{
+    const float forced = forcedResolutionScale();
+    const vf::game::RenderSize size = vf::game::renderSize(
+        m_swapchain.extent().width, m_swapchain.extent().height,
+        forced > 0.0f ? forced : m_resolutionScale);
+    return { size.width, size.height };
+}
+
+void App::applyResolutionScale()
+{
+    if (!m_swapchain.handle())
+        return;
+    const VkExtent2D want = offscreenExtent();
+    const VkExtent2D have { m_offscreen.extent.width, m_offscreen.extent.height };
+    if (want.width == have.width && want.height == have.height) {
+        m_appliedResolutionScale = m_resolutionScale;
+        return;
+    }
+    vkDeviceWaitIdle(m_ctx.device());
+    if (createOffscreen(want.width, want.height)) {
+        m_appliedResolutionScale = m_resolutionScale;
+        spdlog::info("render size {}x{}", want.width, want.height);
+        return;
+    }
+    // Too big for this GPU: go back and forget the choice, or every later start
+    // would fail the same way.
+    spdlog::error("render size {}x{} failed - keeping {}x{}", want.width, want.height,
+                  have.width, have.height);
+    m_resolutionScale = m_appliedResolutionScale;
+    if (!createOffscreen(have.width, have.height))
+        spdlog::critical("render size {}x{} cannot be restored", have.width, have.height);
+    if (m_game.active) {
+        m_game.settings.resolutionScale = m_resolutionScale;
+        vf::game::saveSettings(m_game.settingsFile, m_game.settings);
+        gameMessage("Not enough graphics memory for that resolution.");
+    }
+}
 
 bool App::initWindow(const Args& args)
 {
@@ -30,9 +93,17 @@ void App::ensureAcquireSemaphores()
 {
     for (VkSemaphore s : m_acquireSems)
         vkDestroySemaphore(m_ctx.device(), s, nullptr);
-    m_acquireSems.assign(m_swapchain.imageCount(), VK_NULL_HANDLE);
+    // One more than there are images, and at least one per frame in flight: by
+    // the time the walk comes round again the frame that waited on it is done.
+    m_acquireSems.assign(std::max<size_t>(m_swapchain.imageCount() + 1, kMaxFramesInFlight),
+                         VK_NULL_HANDLE);
     VkSemaphoreCreateInfo si { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     for (VkSemaphore& s : m_acquireSems)
+        vkCreateSemaphore(m_ctx.device(), &si, nullptr, &s);
+    for (VkSemaphore s : m_presentSems)
+        vkDestroySemaphore(m_ctx.device(), s, nullptr);
+    m_presentSems.assign(m_swapchain.imageCount(), VK_NULL_HANDLE);
+    for (VkSemaphore& s : m_presentSems)
         vkCreateSemaphore(m_ctx.device(), &si, nullptr, &s);
 }
 
@@ -46,20 +117,20 @@ bool App::createOffscreen(uint32_t w, uint32_t h)
         ImGui_ImplVulkan_RemoveTexture((VkDescriptorSet)m_sceneTexId);
         m_sceneTexId = 0;
     }
-    m_offscreen = vf::makeImage3D(
-        m_ctx, w, h, 1, VK_FORMAT_R8G8B8A8_UNORM,
+    m_offscreen = vf::makeImage2D(
+        m_ctx, w, h, VK_FORMAT_R8G8B8A8_UNORM,
         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-    m_taaHistory[0] = vf::makeImage3D(
-        m_ctx, w, h, 1, VK_FORMAT_R8G8B8A8_UNORM,
+    m_taaHistory[0] = vf::makeImage2D(
+        m_ctx, w, h, VK_FORMAT_R8G8B8A8_UNORM,
         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
             VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    m_taaHistory[1] = vf::makeImage3D(
-        m_ctx, w, h, 1, VK_FORMAT_R8G8B8A8_UNORM,
+    m_taaHistory[1] = vf::makeImage2D(
+        m_ctx, w, h, VK_FORMAT_R8G8B8A8_UNORM,
         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
             VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    m_taaResolved = vf::makeImage3D(
-        m_ctx, w, h, 1, VK_FORMAT_R8G8B8A8_UNORM,
+    m_taaResolved = vf::makeImage2D(
+        m_ctx, w, h, VK_FORMAT_R8G8B8A8_UNORM,
         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
             VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     vf::destroyImage3D(m_ctx, m_hdr);
@@ -91,6 +162,18 @@ bool App::createOffscreen(uint32_t w, uint32_t h)
         m_ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    // These are used as GENERAL before anything has moved them there (the
+    // history is read on the first anti-aliased frame), so they start there.
+    if (m_galb.img && m_gmat.img && m_taaHistory[0].img && m_taaHistory[1].img)
+        m_ctx.immediateSubmit([&](VkCommandBuffer cmd) {
+            for (VkImage img : { m_galb.img, m_gmat.img, m_taaHistory[0].img,
+                                 m_taaHistory[1].img })
+                vf::transitionImage(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT,
+                                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                                    VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                    VK_ACCESS_2_MEMORY_WRITE_BIT);
+        });
     // --mode 3dgs OIT targets. All are colour-attachment + storage images:
     // the splat pass renders into them, the composite pass reads them as
     // storage. LAZY: the 3dgs mode is opt-in, so these four full-res RGBA16F
@@ -153,7 +236,7 @@ bool App::createOffscreen(uint32_t w, uint32_t h)
         m_expoPass.updateDescriptors(m_hdr.view);
     // A resize during an active 3DGS session must bring the lazy targets back
     // at the new extent before the next frame renders.
-    if (m_renderMode == RenderMode::Dgs && !ensureOitTargets())
+    if (softRimMode(m_renderMode) && !ensureOitTargets())
         return false;
     m_taaFirstFrame = true;
     m_taaHistoryIdx = 0;
@@ -201,7 +284,7 @@ void App::handleResize()
     vkDeviceWaitIdle(m_ctx.device());
     glm::ivec2 fbs = m_window.framebufferSize();
     if (!m_swapchain.recreate(uint32_t(fbs.x), uint32_t(fbs.y)) ||
-        !createOffscreen(m_swapchain.extent().width, m_swapchain.extent().height))
+        !createOffscreen(offscreenExtent().width, offscreenExtent().height))
         spdlog::error("resize failed");
     else if (getenv("VF_TRACE"))
         spdlog::info("swapchain recreate: {}x{} framebuffer, {} swapchain images",
@@ -312,8 +395,16 @@ void App::uploadLightSources()
     m_previewLightsHold = false;
 }
 
+
 bool App::initVulkan()
 {
+    // Several of these fail without a word of their own; the log is all there is
+    // to go on when it happens.
+    const auto step = [](bool ok, const char* what) {
+        if (!ok)
+            spdlog::critical("vulkan init: {} failed", what);
+        return ok;
+    };
     if (!m_ctx.init(m_window.handle(), true))
         return false;
 
@@ -332,6 +423,8 @@ bool App::initVulkan()
     }
     if (!m_swapchain.init(m_ctx, uint32_t(fb.x), uint32_t(fb.y), policy))
         return false;
+    beginLoadingScreen();
+    showLoading("Loading the world", 0.02f);
 
     // chunked-SVO world synthesis (single render path) ---------------------
     // layered world is the single source: the SVO is synthesized directly
@@ -340,7 +433,8 @@ bool App::initVulkan()
         m_manifestPath = vf::voxel::scenery::root() + "/world.json";
         const std::string& manifestPath = m_manifestPath;
         if (!m_studio.active) {
-            if (!m_layers.load(manifestPath)) {
+            if (!loadInBackground("Loading the world", 0.02f, 0.30f,
+                                  [&] { return m_layers.load(manifestPath); })) {
                 spdlog::critical("cannot load {} - run 'ninja -C build world' to bake assets",
                                  manifestPath);
                 return false;
@@ -352,7 +446,7 @@ bool App::initVulkan()
                          vf::voxel::GRID_N * vf::voxel::GRID_N * vf::voxel::GRID_N,
                          double(st.memoryBytes) / (1024.0 * 1024.0));
             {
-                if (!m_svoPass.init(m_ctx))
+                if (!step(m_svoPass.init(m_ctx), "SVO pass"))
                     return false;
                 const auto& g = m_layers.gpu();
                 m_svoPass.setWorld(g);
@@ -363,22 +457,25 @@ bool App::initVulkan()
             m_pushB = glm::vec4(vf::voxel::WORLD, vf::voxel::VOXEL, float(vf::voxel::GRID_N), 0);
         } else {
             // Studio mode: skip the world bake; bind neutral textures below.
-            if (!m_svoPass.init(m_ctx)) return false;
+            if (!step(m_svoPass.init(m_ctx), "SVO pass")) return false;
             m_pushB = glm::vec4(vf::voxel::WORLD, vf::voxel::VOXEL, float(vf::voxel::GRID_N), 0);
         }
     }
 
+    showLoading("Preparing the graphics", 0.30f);
     // field-derived GPU textures (terrain heights/materials + object shadows)
     if (!m_studio.active) {
-        if (!uploadTerrainTexture() || !uploadObjVolTexture())
+        if (!step(uploadTerrainTexture(), "terrain texture upload") ||
+            !step(uploadObjVolTexture(), "object volume upload"))
             return false;
     } else {
         // Studio: create 1x1 neutral textures so the micro pass has valid views.
         const glm::vec2 neutralH { 0.f, 0.f }; // y=0, mat=0
-        m_heightImg = vf::makeImage3D(m_ctx, 1, 1, 1,
+        m_heightImg = vf::makeImage2D(m_ctx, 1, 1,
                                       VK_FORMAT_R32G32_SFLOAT,
                                       VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                          VK_IMAGE_USAGE_STORAGE_BIT);
+                                          VK_IMAGE_USAGE_STORAGE_BIT |
+                                          VK_IMAGE_USAGE_SAMPLED_BIT);
         vf::uploadToImage3D(m_ctx, m_heightImg, &neutralH, sizeof(neutralH));
         m_ctx.immediateSubmit([&](VkCommandBuffer cmd) {
             vf::transitionImage(cmd, m_heightImg.img, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -396,7 +493,8 @@ bool App::initVulkan()
         m_objVolImg = vf::makeImage3D(m_ctx, 1, 1, 1,
                                       VK_FORMAT_R8_SNORM,
                                       VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                          VK_IMAGE_USAGE_STORAGE_BIT);
+                                          VK_IMAGE_USAGE_STORAGE_BIT |
+                                          VK_IMAGE_USAGE_SAMPLED_BIT);
         vf::uploadToImage3D(m_ctx, m_objVolImg, neutralOv.data(), neutralOv.size());
         m_ctx.immediateSubmit([&](VkCommandBuffer cmd) {
             vf::transitionImage(cmd, m_objVolImg.img, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -410,11 +508,12 @@ bool App::initVulkan()
         m_microSvoPass.setObjVolumeView(m_objVolImg.view);
     }
 
-    if (!m_taaPass.init(m_ctx))
+    showLoading("Preparing the graphics", 0.42f);
+    if (!step(m_taaPass.init(m_ctx), "TAA pass"))
         return false;
-    if (!m_postPass.init(m_ctx))
+    if (!step(m_postPass.init(m_ctx), "post pass"))
         return false;
-    if (!m_splatPass.init(m_ctx))
+    if (!step(m_splatPass.init(m_ctx), "splat pass"))
         return false;
     // Coverage-aware transparent edges, opt-in: one extra full geometry pass
     // counting overlapping disks in the stencil byte so the opaque base seal
@@ -431,7 +530,7 @@ bool App::initVulkan()
     // SVO worlds. Initialised here so its descriptor set exists before any
     // setter writes to it (the same ordering trap that makes a silently unbound
     // lamp read as "the manifest entry does nothing").
-    if (!m_microSvoPass.init(m_ctx))
+    if (!step(m_microSvoPass.init(m_ctx), "micro-object pass"))
         return false;
     m_microSvoPass.updateDescriptors(m_hdr, m_gpos, m_gnorm);
     m_microSvoPass.setHeightmapView(m_heightImg.view);
@@ -440,7 +539,7 @@ bool App::initVulkan()
     // It follows the micro overlay and composites into the same HDR image, so
     // it has to be initialised before the micro objects are loaded (the
     // cards are uploaded to it).
-    if (!m_furPass.init(m_ctx))
+    if (!step(m_furPass.init(m_ctx), "fur pass"))
         return false;
     m_furPass.updateDescriptors(m_hdr, m_gpos);
     m_furPass.setHeightmapView(m_heightImg.view);
@@ -448,24 +547,27 @@ bool App::initVulkan()
     // Load the separate micro SVO worlds now that the pass and its shared
     // resources exist. Independent of the world bake above: these objects are
     // never part of the world record set.
+    showLoading("Preparing the graphics", 0.48f);
     loadMicroObjects();
+    showLoading("Preparing the graphics", 0.54f);
 
     // photorealism passes
-    if (!m_ssrPass.init(m_ctx)) return false;
-    if (!m_ssaoPass.init(m_ctx)) return false;
-    if (!m_volFogPass.init(m_ctx)) return false;
-    if (!m_motionBlurPass.init(m_ctx)) return false;
-    if (!m_dofPass.init(m_ctx)) return false;
-    if (!m_expoPass.init(m_ctx)) return false;
-    if (!m_oitPass.init(m_ctx)) return false;
+    if (!step(m_ssrPass.init(m_ctx), "SSR pass")) return false;
+    if (!step(m_ssaoPass.init(m_ctx), "SSAO pass")) return false;
+    if (!step(m_volFogPass.init(m_ctx), "fog pass")) return false;
+    if (!step(m_motionBlurPass.init(m_ctx), "motion blur pass")) return false;
+    if (!step(m_dofPass.init(m_ctx), "depth of field pass")) return false;
+    if (!step(m_expoPass.init(m_ctx), "exposure pass")) return false;
+    if (!step(m_oitPass.init(m_ctx), "transparency pass")) return false;
     m_expoPass.updateDescriptors(m_hdr.view);
     // post.comp reads the meter's SSBO at binding 4. Set it after BOTH passes
     // exist: writing a descriptor of a set that has not been created yet is a
     // silent no-op, and a meter whose value never reaches the shader looks
     // exactly like a flag that does nothing.
     m_postPass.setExposureBuffer(m_expoPass.exposureBuffer());
-    if (!m_envPass.init(m_ctx)) return false;
+    if (!step(m_envPass.init(m_ctx), "environment pass")) return false;
 
+    showLoading("Preparing the graphics", 0.58f);
     // optional PNG texture atlas (world.json "textures" table; a missing
     // table is not an error - the palette path stays bit-exact). Both
     // pipelines must be initialised before the descriptors are written.
@@ -513,7 +615,8 @@ bool App::initVulkan()
         }
     }
 
-    if (!createOffscreen(m_swapchain.extent().width, m_swapchain.extent().height))
+    if (!step(createOffscreen(offscreenExtent().width, offscreenExtent().height),
+              "offscreen targets"))
         return false;
 
     // Hard-edge fit and crease bridges are baked into the stream. Read launch
@@ -533,15 +636,34 @@ bool App::initVulkan()
         m_renderMode = RenderMode::Svo;
     else if (m_args.mode == "3dgs" || m_args.mode == "dgs")
         m_renderMode = RenderMode::Dgs;
+    else if (m_args.mode == "hybrid")
+        m_renderMode = RenderMode::Hybrid;
     else
         m_renderMode = RenderMode::Splats;
     if (m_args.mode != "splat" && m_args.mode != "svo" &&
-        m_args.mode != "3dgs" && m_args.mode != "dgs")
-        spdlog::warn("--mode '{}' unknown (use splat|svo|3dgs), defaulting to splat",
-                     m_args.mode);
+        m_args.mode != "3dgs" && m_args.mode != "dgs" && m_args.mode != "hybrid")
+        spdlog::warn("--mode '{}' unknown (use splat|svo|3dgs|hybrid), "
+                     "defaulting to splat", m_args.mode);
+    // The player's saved renderer decides which surfels the first bake makes
+    // (reading it later would bake the world twice).
+    if (m_game.active) {
+        vf::game::Settings saved;
+        saved.renderer = m_renderMode == RenderMode::Svo ? vf::game::Renderer::Voxels
+                         : m_renderMode == RenderMode::Dgs
+                             ? vf::game::Renderer::Gaussians
+                         : m_renderMode == RenderMode::Hybrid
+                             ? vf::game::Renderer::Hybrid
+                             : vf::game::Renderer::Surfels;
+        if (vf::game::loadSettings(m_game.settingsFile, saved))
+            m_renderMode =
+                saved.renderer == vf::game::Renderer::Voxels      ? RenderMode::Svo
+                : saved.renderer == vf::game::Renderer::Gaussians ? RenderMode::Dgs
+                : saved.renderer == vf::game::Renderer::Hybrid    ? RenderMode::Hybrid
+                                                                  : RenderMode::Splats;
+    }
     // createOffscreen() ran before the mode was parsed, so a startup --mode
     // 3dgs is the one path where the lazy targets must be created explicitly.
-    if (m_renderMode == RenderMode::Dgs && !ensureOitTargets())
+    if (softRimMode(m_renderMode) && !step(ensureOitTargets(), "OIT targets"))
         return false;
     // A headless --mode svo run never rasterizes surfels, so the ~2 s bake is
     // skipped (interactive SVO still builds them: the F flip to splats needs
@@ -549,8 +671,10 @@ bool App::initVulkan()
     const bool headlessAtInit = m_args.selftest || m_args.smokeFrames > 0 ||
                                 !m_args.shot.empty() || !m_args.shots.empty();
     // Both Splats and Dgs rasterize surfels; only SVO can skip the bake.
-    if (m_renderMode != RenderMode::Svo || !headlessAtInit)
+    if (m_renderMode != RenderMode::Svo || !headlessAtInit) {
+        showLoading("Building the landscape", 0.64f);
         rebuildSurfels();
+    }
 
     // LiveEditor first-touch seeding: splice from the GPU's current chunk run
     // (base surfels) instead of re-baking the whole chunk, so painting starts
@@ -573,6 +697,7 @@ bool App::initVulkan()
                         size_t(n - parentCount) * sizeof(vf::voxel::Surfel));
         return range;
     });
+    showLoading("Almost there", 0.98f);
     if (!m_studio.active) loadStoreOverlay(); // restore the async-saved live-edit overlay, if any
 
     // VF_DUMP_CHUNK=N: read one chunk's base surfels back from the GPU and
@@ -608,7 +733,6 @@ bool App::initVulkan()
         VkFenceCreateInfo fi { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
         fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         vkCreateSemaphore(m_ctx.device(), &si, nullptr, &f.imageAvailable);
-        vkCreateSemaphore(m_ctx.device(), &si, nullptr, &f.renderDone);
         vkCreateFence(m_ctx.device(), &fi, nullptr, &f.inFlight);
 
         VkCommandBufferAllocateInfo ai { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
@@ -630,6 +754,7 @@ bool App::initVulkan()
         spdlog::warn("timestamp query pool unavailable - GPU profiling disabled");
     }
     m_ctx.savePipelineCache(); // every pipeline exists now
+    endLoadingScreen();
     return true;
 }
 
@@ -646,22 +771,31 @@ void App::destroy()
     vkDeviceWaitIdle(m_ctx.device());
     for (auto& f : m_frames) {
         vkDestroySemaphore(m_ctx.device(), f.imageAvailable, nullptr);
-        vkDestroySemaphore(m_ctx.device(), f.renderDone, nullptr);
         vkDestroyFence(m_ctx.device(), f.inFlight, nullptr);
     }
     for (VkSemaphore s : m_acquireSems)
+        vkDestroySemaphore(m_ctx.device(), s, nullptr);
+    for (VkSemaphore s : m_presentSems)
         vkDestroySemaphore(m_ctx.device(), s, nullptr);
     m_frames.clear();
     if (m_framePool)
         vkDestroyCommandPool(m_ctx.device(), m_framePool, nullptr);
 
+    m_relightPass.destroy();
     m_svoPass.destroy();
     m_splatPass.destroy();
     m_taaPass.destroy();
     m_postPass.destroy();
-    m_expoPass.destroy();  // owns an SSBO + descriptors (the other FX passes'
-                            // destroy() calls are a pre-existing shutdown gap)
+    m_expoPass.destroy();
     m_oitPass.destroy();
+    m_microSvoPass.destroy();
+    m_furPass.destroy();
+    m_ssrPass.destroy();
+    m_ssaoPass.destroy();
+    m_volFogPass.destroy();
+    m_motionBlurPass.destroy();
+    m_dofPass.destroy();
+    m_envPass.destroy();
     if (m_profPool)
         vkDestroyQueryPool(m_ctx.device(), m_profPool, nullptr);
     vf::destroyImage3D(m_ctx, m_objVolImg);

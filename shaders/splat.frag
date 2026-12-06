@@ -1,5 +1,12 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
+#ifdef VF_MOBILE
+// Textures are sampled with screen-space derivatives after discards. A plain
+// discard also ends the helper pixels those derivatives need, which shows as
+// dark speckle on AMD and may on phone GPUs; demote keeps them alive.
+#extension GL_EXT_demote_to_helper_invocation : require
+#define discard demote
+#endif
 #define SPLAT_BACKEND 1
 #include "common_surfel.glsl"
 // Voxelforge Gaussian-surfel rasterizer (fragment stage).
@@ -250,7 +257,9 @@ void main()
     // the seal threshold stops being a threshold at all — measured: seal
     // thresholds 0.65/0.8/0.9 all produced the same frame).
     const float alphaKernel = sp.uSplat2.y * exp(-0.5 * d2 / sigma2);
-    float alpha = alphaKernel * edge;
+    // a face square (the vertex stage already cut the quad to it) is opaque
+    const bool exact = surfelIsExactFace(vMat.x);
+    float alpha = exact ? 1.0 : alphaKernel * edge;
     // The opacity of a lone disk is a Gaussian from its centre to its rim (a
     // disk with a few neighbours keeps a solid middle and fades outside it).
     // The faded part stays out of the depth buffer and the solid passes, so
@@ -285,7 +294,10 @@ void main()
     if ((PASS_MODE == 1 || PASS_MODE == 5) && sp.uSplat.w < 0.5 && alpha < 0.004)
         discard;
 
-    bool isWater = surfelIsWater(vMat.w);
+    // Only the water and OIT pipelines are ever given water surfels. PASS_MODE
+    // is a specialization constant, so the solid pipelines compile without the
+    // water path, which a phone GPU pays for on every pixel even when unused.
+    bool isWater = (PASS_MODE == 0 || PASS_MODE == 5) && surfelIsWater(vMat.w);
     float aoBaked = surfelBakedAo(vMat.w);
     vec3 col;
     // Guidance lane payloads, filled in the branch that knows them. Defaults
@@ -418,6 +430,8 @@ void main()
         t = tW;
         q = pw;
     } else {
+        if (exact)
+            hitType = kHitSolidFace;
         uint mId = uint(vMat.x + 0.5);
         vec3 alb = kPalette[clamp(mId, 0u, 56u)];
         vec2 rr = vec2(vMat.y, vMat.z) / 255.0;
@@ -455,11 +469,13 @@ void main()
         // baked with it, and re-evaluating the gate per fragment would tear
         // the terminator along the surfel boundaries.
         float shB = ((gRenderFlags & 2) != 0 && dot(n, kSunDir) > 0.02) ? surfelBakedShadow(vShade.w) : 1.0;
-        // The splat sun shadow is BAKED at the last full bake's sun. If a day
-        // clock moves the sun without a re-bake (game mode), fade the stale
-        // shadow toward lit instead of leaving it pointing the wrong way.
-        // uSplat3.z = 1 at the bake direction, so editors are untouched.
-        shB = mix(1.0, shB, sp.uSplat3.z);
+        // The splat sun shadow is BAKED at the last full bake's sun;
+        // uSplat3.z says how far the shown sun still matches it (1 = fully).
+        // Under cover (no open sky above) a stale shadow fades to NO sun, since
+        // "lit" would remove the roof; and a surface turned from the sun gets
+        // none either, or its bumped normal catches it with no shadow test.
+        if (surfelIsObject(vMat.w) && surfelBakedSky(vShade.w) < 0.5 && (gRenderFlags & 2) != 0)
+            shB = dot(n, kSunDir) > 0.02 ? surfelBakedShadow(vShade.w) * sp.uSplat3.z : 0.0;
         float aoB = ((gRenderFlags & 1) != 0) ? clamp(aoBaked, 0.0, 1.0) : 1.0;
         vec3 bentB = normalize(vShade.xyz);
         vec3 albEff = alb;  // the albedo shadeSurfel actually shaded with
@@ -482,7 +498,7 @@ void main()
         gLight = col;  // captured HERE: the fog/mist composite below is a
                        // property of the atmosphere between eye and surface,
                        // not of this surface's light response
-        gRough = rr.y;
+        gRough = uTex.matTex[mId].w >= 0.0 ? 2.0 : rr.y; // 2 = grass: no SSR
         gRefl = rr.x;
         float fog = 1.0 - exp(-t * 0.0016);
         vec3 fc = fogColor(rd, q);
@@ -561,7 +577,7 @@ void main()
         // pass draws the full radial gradient (alpha 1 at centre -> 0 at edge)
         // instead of a hard opaque disk. The seal is what otherwise paints
         // every (even rim) fragment at alpha 1, hiding the gradient.
-        if (sp.uSplat2.w > 0.0 || sp.uSplat3.x > 0.0)
+        if (!exact && (sp.uSplat2.w > 0.0 || sp.uSplat3.x > 0.0))
             discard;
         // uSplat3.x = base-seal alpha threshold (VF_SPLAT_SEAL_ALPHA, 0 =
         // seal everything = the previous behaviour exactly).
@@ -603,7 +619,7 @@ void main()
         // sealAlpha is the run-time threshold (uSplat3.x / VF_SPLAT_SEAL_ALPHA,
         // 0 = seal everything = the old behaviour exactly); see the shared
         // common_surfel.glsl note on why it cannot be a literal here.
-        if (sealAlpha > 0.0 && alphaKernel < sealAlpha)
+        if (!exact && sealAlpha > 0.0 && alphaKernel < sealAlpha)
             discard;
         oHdr = vec4(col, 1.0);
     } else if (PASS_MODE == 6) {

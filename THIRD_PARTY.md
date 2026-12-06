@@ -12,6 +12,7 @@ These keep their own licences; the project licence does not cover them.
 | [miniaudio](https://github.com/mackron/miniaudio) | public domain or MIT-0 |
 | [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) | MIT |
+| [meshoptimizer](https://github.com/zeux/meshoptimizer) | MIT |
 | [Spatial Audio Framework](https://github.com/leomccormack/Spatial_Audio_Framework) (core modules only) | ISC |
 | stb and other headers in `external/` | see each file |
 | OpenBLAS, LAPACK(E), Vulkan loader (system libraries, not shipped) | BSD / Apache-2.0 |
@@ -24,7 +25,8 @@ The full licence texts are in the `licenses/` folder of the release archive.
 |---|---|---|
 | Building, ship and survival models | [Quaternius](https://quaternius.com) | CC0 |
 | Photos behind the house and barn textures | [ambientCG](https://ambientcg.com) | CC0 |
-| Foliage cards | [3DTexel](https://3dtexel.com/atlases/) | CC0 |
+| Foliage cards and the meadow plant sheets | [3DTexel](https://3dtexel.com/atlases/) | CC0 |
+| Interface type (Noto Serif, Noto Serif Display) | [Google Noto fonts](https://github.com/googlei18n/noto-fonts) | SIL Open Font License 1.1, text in `assets/fonts/LICENSE-OFL.txt` |
 | Sound effects | see the [audio credits](scenery/LighthouseIsle/audio/CREDITS.md) | CC0 |
 | Music | generated with Suno on the owner's paid account | project licence, subject to Suno's terms |
 | Spoken lines | synthesised with CosyVoice 3 from reference voices the owner generated with Suno Premium | project licence, subject to Suno's terms |

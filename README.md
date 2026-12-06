@@ -3,15 +3,19 @@
 A small first-person adventure: you are washed ashore on an island with a dark
 lighthouse. It runs on the Voxelforge engine (Vulkan, voxels drawn as surfels).
 
-![The island seen from the sea](docs/images/castaway_evening.png)
+![The island seen from the sea](docs/images/castaway_evening.jpg)
 
-![Sheep grazing between the trees](docs/images/castaway_animals.png)
+![Sheep grazing between the trees](docs/images/castaway_animals.jpg)
 
 | Main menu | Sound options |
 |---|---|
-| ![Main menu](docs/images/castaway_title.png) | ![Sound options](docs/images/castaway_options.png) |
+| ![Main menu](docs/images/castaway_title.jpg) | ![Sound options](docs/images/castaway_options.jpg) |
 
-![The whole island from above](docs/images/isle_day.png)
+![The whole island from above](docs/images/isle_day.jpg)
+
+| The screen while you play | The backpack | The mission book |
+|---|---|---|
+| ![Quest scroll, needs, tool bar](docs/images/castaway_hud.jpg) | ![Tools, satchel and actions](docs/images/castaway_bag.jpg) | ![Missions with their steps](docs/images/castaway_book.jpg) |
 
 ## Download (Linux x86_64)
 
@@ -46,9 +50,14 @@ OpenBLAS and LAPACKE. Other libraries are downloaded by CMake.
 | mouse | look |
 | `Shift` | run |
 | `Space` | jump; swim up in water |
-| `E` or `Enter` | use: pick up, operate |
-| left mouse button (held) | dig, once you have the tool for it |
+| `E` or `Enter` | use: pick up, operate, cook at the fire |
+| left mouse button (held) | use the tool in your hand: dig, break rock, chop wood |
+| `1`-`9`, mouse wheel | take a tool in hand (the same number again puts it away) |
+| `I` or `Tab` | the backpack: tools, what you carry, drink, eat, the torch |
+| `J` | the mission book |
 | `L` | torch, once you have one |
+| `Q` | drink from a full bottle |
+| `F` | break open a coconut, or grill corn at a burning fire |
 | `Esc` | pause menu and options |
 | `F11` | fullscreen on or off |
 

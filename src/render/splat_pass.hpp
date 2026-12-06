@@ -78,7 +78,7 @@ public:
     // segment split. Returns the total copied count.
     uint32_t readChunkSurfels(uint32_t chunk, std::vector<uint8_t>& out,
                               uint32_t* edgeCount = nullptr);
-    // Depth target follows the offscreen extent (D24_UNORM_S8_UINT; the
+    // Depth target follows the offscreen extent (m_depthFormat; the
     // stencil aspect is unused, kept from the removed core/stencil pipes).
     bool recreateDepth(uint32_t w, uint32_t h);
     void updateDescriptors(VkImageView hdrView, VkImageView gposView,
@@ -89,6 +89,8 @@ public:
     // Kernel tuning: y = Gaussian variance sigma2 (normalized disk units),
     // z = quad half-size. x = buried flag, managed via setBuried (not
     // setParams); the global opacity lives in uSplat2.y (VF_SPLAT_OPACITY).
+    // Peak alpha of a disk's Gaussian: 0.9 in the editor, 1 while playing.
+    void setOpacity(float v) { m_opacity = v; }
     void setParams(float sigma2, float extent)
     {
         m_params.y = sigma2;
@@ -195,6 +197,11 @@ public:
 
     size_t surfelCount() const { return m_count; }
     uint32_t waterStart() const { return m_waterStart; }
+    // For the relight pass: the surfel buffer, the slots that carry a baked
+    // sun shadow (all before the water), and a count of CPU rewrites of them.
+    VkBuffer surfelBuffer() const { return m_surfelBuf; }
+    uint32_t sunSlots() const { return m_waterStart; }
+    uint64_t surfelGeneration() const { return m_surfelGeneration; }
     const Image3D& depthImage() const { return m_depth; }
 
 private:
@@ -202,6 +209,7 @@ private:
     bool createCullPipeline();
     bool initTileResources(const Context& ctx);
     bool createBlackEnv(const Context& ctx);
+    void bindBlackEnv(VkDescriptorSet set) const; // bindings 11/12
     bool createDepthResources(uint32_t w, uint32_t h);
     void recordTile(VkCommandBuffer cmd, const RaymarchPush& push, VkExtent2D extent,
                     uint32_t nDraws);
@@ -228,6 +236,7 @@ private:
     VkDescriptorPool m_pool = VK_NULL_HANDLE;
     VkDescriptorSet m_set = VK_NULL_HANDLE;
     VkPipeline m_skyPipe = VK_NULL_HANDLE;
+    VkPipeline m_skyFlatPipe = VK_NULL_HANDLE; // the same, for rendering without depth
     VkPipeline m_prepassPipe = VK_NULL_HANDLE;
     VkPipeline m_opaqueBasePipe = VK_NULL_HANDLE;
     // --mode 3dgs OIT pipelines: sky->backdrop (1 attachment) and the
@@ -295,6 +304,9 @@ private:
     VkBuffer m_surfelBuf = VK_NULL_HANDLE;
     VmaAllocation m_surfelAlloc = VK_NULL_HANDLE;
     Image3D m_depth {};
+    VkImageView m_depthSampleView = VK_NULL_HANDLE; // depth aspect only
+    VkFormat m_depthFormat = VK_FORMAT_UNDEFINED; // chosen per GPU in init()
+    bool floatDepth() const { return m_depthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT; }
     Buffer m_paramsBuf {}; // persistently mapped 2xvec4 kernel-tuning UBO
     // Brush hover preview: persistently mapped 4xvec4 UBO (bind 13). The
     // metadata lane optionally restricts tint/debug to one owning layer.
@@ -326,7 +338,10 @@ private:
     // Hi-Z build pipeline (own layout/set — splat_hiz.comp has different bindings)
     VkDescriptorSetLayout m_hizSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool m_hizPool = VK_NULL_HANDLE;
-    VkDescriptorSet m_hizSet = VK_NULL_HANDLE;
+    // One set per mip, written once in createDepthResources: binding 8 is that
+    // mip's storage view, 9 the previous mip's. Never rewritten while a
+    // command buffer is recording (every dispatch would see the last write).
+    VkDescriptorSet m_hizSets[kMaxHiZMips] = {};
     VkPipelineLayout m_hizLayout = VK_NULL_HANDLE;
     VkPipeline m_hizPipe = VK_NULL_HANDLE;
     // ---- end occlusion culling ----
@@ -342,6 +357,13 @@ private:
     // bytes and already ~130 MB at 1080p.
     static constexpr uint32_t kMaxChunkDraws = 16 * 16 * 16;
     Buffer m_drawCmds[3] {};
+    // The cull reads this frame's selection and writes this frame's draw
+    // commands: set 1 of its own layout, one per m_cmdSlot, never rewritten.
+    // (Rewriting them in m_set while recording invalidated the command buffer.)
+    VkDescriptorSetLayout m_cullSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool m_cullSetPool = VK_NULL_HANDLE;
+    VkDescriptorSet m_cullSets[3] {};
+    VkPipelineLayout m_cullLayout = VK_NULL_HANDLE;
     uint32_t m_cmdSlot = 0;
     // Water indirect commands (same triple-buffering); filled alongside the
     // opaque commands so off-screen lake chunks are never rasterized.
@@ -388,6 +410,7 @@ private:
     void refreshEnvCache();
     glm::vec4 m_params { 0.0f, 0.5f, 1.02f, 0.0f };
     float m_radiusScale = 1.0f;
+    float m_opacity = 0.9f;
     float m_splatEdgeStart = 0.0f;
     float m_splatSealAlpha = 0.0f;
     float m_softRims = 0.0f;
@@ -397,6 +420,7 @@ private:
 
     size_t m_count = 0;
     uint32_t m_waterStart = 0;
+    uint64_t m_surfelGeneration = 0;
     // Paged opaque layout: chunk c owns slots [m_chunkStart[c], +m_chunkCount[c])
     // inside a capacity of m_chunkCap[c]; [m_opaqueCap, ...) holds the LOD ring
     // and water tail regions (absolute ranges shifted on relayout). Empty

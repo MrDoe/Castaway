@@ -78,20 +78,32 @@ struct MicroWorld {
     vec4 arot1;
     vec4 arot2;
     vec4 apivot;
-    // The SKELETON: x = the bone count. The bones themselves follow, in the
+    // The SKELETON: x = the bone count while posed (0 in the rest pose). The bones themselves follow, in the
     // world table - their segments and joints never change, and the gait
     // rewrites only their rotations.
     vec4 bones;
     MicroBone bone[12];
 };
-layout(std140, set = 0, binding = 7) readonly uniform WorldTable {
-    MicroWorld uWorlds[32]; // = MAX_MICRO_WORLDS = kMicroMaxWorlds
-    ivec4 uWorldInfo; // x = world count, yzw = pad
+layout(std140, set = 0, binding = 7) readonly buffer WorldTable {
+    MicroWorld uWorlds[160]; // = MAX_MICRO_WORLDS = kMicroMaxWorlds
+    ivec4 uWorldInfo; // x = world count, y = finest voxel size (float bits)
 } wt;
 
 // ---- shared-model resources (same texture views the other passes use) ------
+// A VERTEX stage that includes this file defines VF_MICRO_VERTEX first and so
+// does NOT declare these two images. Adreno 810's shader compiler
+// (libllvm-qgl, driver V@0800.46) segfaults in vkCreateGraphicsPipelines when
+// the fragment stage uses a storage image at a binding the vertex stage of the
+// same pipeline also declares - even when the vertex stage never touches it.
+// micro_mesh.vert never reads either image, so the declarations were pure
+// poison there. (Found on the device: a bare imageLoad in the fragment stage
+// crashed at bindings 8 and 42 and passed at 41, the one binding the vertex
+// shader did not declare; dropping the vertex-stage declarations made the
+// unmodified fragment shader compile.)
+#ifndef VF_MICRO_VERTEX
 layout(set = 0, binding = 8, rg32f) uniform readonly highp image2D uHeight;
 layout(set = 0, binding = 9, r8_snorm) uniform readonly highp image3D uObjVol;
+#endif
 
 layout(push_constant) uniform PC {
     vec4 camPos;
@@ -111,7 +123,7 @@ const uint kSolid = 0xFFFFFFFEu;
 const int BRICK_N = 8;
 const int BRICK_WORDS = BRICK_N * BRICK_N * BRICK_N * 2;
 const float kWaterLevel = -0.9;
-const int MAX_MICRO_WORLDS = 32;
+const int MAX_MICRO_WORLDS = 160;
 
 struct MBases {
     uint node;

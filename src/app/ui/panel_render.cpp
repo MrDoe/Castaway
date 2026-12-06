@@ -25,16 +25,27 @@ void App::drawPanelRender()
 
     if (groupHeader("render.backend", "BACKEND")) {
         if (ImGui::BeginTable("RendererButtons", 2, ImGuiTableFlags_SizingStretchSame)) {
-            const bool splats = m_renderMode == RenderMode::Splats;
-            if (actionButton("Gaussian surfels", splats, ImVec2(-1.0f, kUiRowH + 2.0f)))
-                m_renderMode = RenderMode::Splats;
+            struct Backend {
+                RenderMode mode;
+                const char* label;
+            };
             ImGui::TableNextColumn();
-            if (actionButton("SVO reference", !splats, ImVec2(-1.0f, kUiRowH + 2.0f)))
-                m_renderMode = RenderMode::Svo;
+            int column = 0;
+            for (const Backend& b : { Backend { RenderMode::Splats, "Gaussian surfels" },
+                                      Backend { RenderMode::Svo, "SVO reference" },
+                                      Backend { RenderMode::Dgs, "3DGS" },
+                                      Backend { RenderMode::Hybrid, "Hybrid" } }) {
+                if (column++)
+                    ImGui::TableNextColumn();
+                if (actionButton(b.label, m_renderMode == b.mode,
+                                 ImVec2(-1.0f, kUiRowH + 2.0f)) &&
+                    (!softRimMode(b.mode) || ensureOitTargets()))
+                    setRenderMode(b.mode);
+            }
             ImGui::EndTable();
         }
-        hintLine("Gaussian surfels are the production path; the SVO backend is "
-                 "the pixel reference.");
+        hintLine("3DGS fades lonely voxels out as soft Gaussians; Hybrid keeps "
+                 "one-voxel sticks solid. SVO is the pixel reference.");
         groupEnd();
     }
 
@@ -309,12 +320,13 @@ void App::drawPanelRender()
                 requestWorldReload();
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Reduce only opaque parents on genuine voxel edges; "
-                                  "smooth curvature keeps full coverage. Rebuilds.");
+                                  "smooth curvature keeps full coverage. Above 0.25 "
+                                  "only corners shrink further. Rebuilds.");
             if (ImGui::Checkbox("Interpolate crease splats", &m_edgeFill))
                 requestWorldReload();
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Bridge the crease between a shrunk parent and its "
-                                  "neighbour. Off by default: with edgeShrink 0.25 "
+                                  "neighbour. Off by default: at edgeShrink 0.25 "
                                   "turning this off moves ~1.2%% of pixels by >12 at "
                                   "the house view (a coverage/complexity trade, not "
                                   "a free off switch). Rebuilds.");
@@ -345,7 +357,7 @@ void App::drawPanelRender()
                                   "on the hamlet (inside the rerun noise floor). "
                                   "Rebuilds.");
             ImGui::EndDisabled();
-        } else if (m_renderMode == RenderMode::Dgs) {
+        } else if (softRimMode(m_renderMode)) {
             controlRow("3DGS edge softness", [&] {
                 ImGui::SetNextItemWidth(-1.0f);
                 ImGui::SliderFloat("##oitEdge", &m_oitEdgeOpacity, 0.0f, 1.0f,

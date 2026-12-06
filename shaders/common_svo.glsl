@@ -647,7 +647,8 @@ vec3 shadeTerrain(vec3 p, vec3 rd, vec3 alb, vec2 rr, vec3 ro)
 
     float ndl = max(dot(n, kSunDir), 0.0);
 
-    vec3 amb = skyIrradiance(bent) * (0.28 + 0.30 * ao) * skyAmb;
+    vec3 amb = skyIrradiance(bent) * (0.12 + 0.14 * ao)
+               * (1.0 + 0.8 * clamp(n.y, 0.0, 1.0)) * skyAmb * dayAmbient(enclosed);
     // Moon takes over from the sun at night; scaled by skyAmb so a cave still
     // gets almost none of it (the lamp inside is what should read).
     amb += moonLight(n, ao) * skyAmb;
@@ -660,7 +661,7 @@ vec3 shadeTerrain(vec3 p, vec3 rd, vec3 alb, vec2 rr, vec3 ro)
     // would be a reason to drop the fallback, not to retune the gain).
     vec3 irr = irradianceVolume(p);
     // daylight takes the lamps' share of the bounce too, back to the stand-in
-    vec3 standIn = (alb * 0.65 + vec3(0.10, 0.09, 0.07)) * fold;
+    vec3 standIn = (alb * 0.65 + vec3(0.10, 0.09, 0.07)) * fold * groundBounceLight();
     vec3 bounce = (any(greaterThan(irr, vec3(0.0)))
                        ? mix(standIn, alb * irr, lampGain(enclosed))
                        : standIn) * (0.3 + 0.7 * ao) * skyAmb;
@@ -675,7 +676,7 @@ vec3 shadeTerrain(vec3 p, vec3 rd, vec3 alb, vec2 rr, vec3 ro)
     vec3 spec = pbrSpec(n, V, kSunDir, f0, rough);
 
     // IBL: image-based lighting contribution for realistic ambient
-    vec3 ibl = iblContribution(n, V, f0, rough) * (0.28 + 0.30 * ao) * skyIbl;
+    vec3 ibl = iblContribution(n, V, f0, rough) * (0.12 + 0.14 * ao) * skyIbl;
 
     vec3 col = alb * (1.0 - fAvg) * (sunCol() * ndl * sh + amb + bounce + ibl)
              + spec * sunCol() * ndl * sh

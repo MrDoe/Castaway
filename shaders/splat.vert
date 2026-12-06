@@ -63,6 +63,7 @@ layout(location = 8) out vec4 vShade; // xyz = baked bent normal, w = baked shad
 layout(location = 9) out float vTex;  // per-surfel texture override (0 = material slot)
 layout(location = 10) flat out float vSoft; // how far this lone disk fades, 0..1
 layout(constant_id = 1) const int PASS_MODE = 0; // see splat.frag
+layout(constant_id = 2) const int FLOAT_DEPTH = 0; // the depth buffer is a float one
 const float kLoneReach = 0.8; // the same constant as splat.frag
 
 layout(constant_id = 0) const int SKY_MODE = 0;
@@ -84,7 +85,13 @@ void main()
         gl_Position = vec4(ndc, 0.5, 1.0);
         return;
     }
-    Surfel s = uSurfels[uCompact[gl_InstanceIndex]];
+    // The depth prepass and the coverage pass (PASS_MODE 3) draw BEFORE this
+    // frame's cull has written uCompact, so the list there still describes the
+    // previous view: they read the whole chunk run instead. Through the list
+    // they missed what a turn had just brought into view, and the EQUAL-tested
+    // base pass then left the sky showing through it for a frame.
+    const uint index = PASS_MODE == 3 ? uint(gl_InstanceIndex) : uCompact[gl_InstanceIndex];
+    Surfel s = uSurfels[index];
     vec3 c = s.pos_rU.xyz;
     vec3 n = normalize(s.normal_rV.xyz);
 
@@ -126,8 +133,10 @@ void main()
     // collapse when viewed from below the eaves, leaving see-through slits
     // between steps unless both sides render.
     float facing = dot(n, pc.camPos.xyz - c);
+    bool exact = surfelIsExactFace(s.mat_ao.x);
     bool foliage = abs(s.mat_ao.x - 8.0) < 0.5;
-    bool thinShell = foliage || abs(s.mat_ao.x - 7.0) < 0.5;
+    // a face square is closed geometry: its backface never has to cover a gap
+    bool thinShell = !exact && (foliage || abs(s.mat_ao.x - 7.0) < 0.5);
     vec2 corner = vec2((gl_VertexIndex & 1) == 0 ? -1.0 : 1.0,
                        (gl_VertexIndex & 2) == 0 ? -1.0 : 1.0);
     float extent = max(sp.uSplat.z, 1.0);
@@ -143,6 +152,14 @@ void main()
     if (PASS_MODE == 6)
         extent *= mix(1.0, kLoneReach, soft);
     vec3 q = c + (t * (corner.x * rU) + b * (corner.y * rV)) * extent;
+    if (exact) {
+        // the quad IS the face; the radii only keep the fragment's disk test
+        // true everywhere on it
+        float h = kExactFaceHalf * pc.b.y;
+        q = c + (t * corner.x + b * corner.y) * h;
+        rU = rV = 2.0 * h;
+        soft = 0.0;
+    }
     if (facing < 0.0 && sp.uSplat.w < 0.5 && sp.uSplat.x < 0.5 && !thinShell)
         q = c;
 
@@ -189,5 +206,10 @@ void main()
     // have pulled the water plane toward the camera and let it occlude the
     // shore it should be behind. The plane depth is the water's true depth.
     float dep = 1.0 - exp(-max(vz, 0.0) * 0.02);
+    // The band passes sit uSplat2.z / 2 in front of the prepass depth. With
+    // 24-bit depth the rasterizer's depth bias does that; a float buffer scales
+    // that bias with the depth value, so there the offset is applied here.
+    if (FLOAT_DEPTH == 1 && (PASS_MODE == 1 || PASS_MODE == 6))
+        dep = max(dep - 0.5 * sp.uSplat2.z, 0.0);
     gl_Position = vec4(ndc * w, dep * w, w);
 }

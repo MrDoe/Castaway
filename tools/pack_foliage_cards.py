@@ -10,7 +10,7 @@ its atlas layer index (layers 23+, after the 23 material slots).
 The renderer's cardPass() samples these with clamped UVs over crossed quads,
 replacing the procedural tuftAlpha() silhouette when render bit 13 is on.
 
-Source: ~/plantcards-texel/ (54 CC0 maps, SOURCE.md).
+Source: /home/christoph/code/plantcards-texel/ (54 CC0 maps, SOURCE.md).
 Re-run this whenever the downloaded set changes; the atlas loader reads the
 cards/ folder at startup.
 
@@ -69,7 +69,7 @@ def pack(src_dir, out_dir, size, cards):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--src", default="~/plantcards-texel/maps")
+    ap.add_argument("--src", default="/home/christoph/code/plantcards-texel/maps")
     ap.add_argument("--out", default=None,
                     help="output dir (default: <repo>/assets/textures/cards)")
     ap.add_argument("--size", type=int, default=512)

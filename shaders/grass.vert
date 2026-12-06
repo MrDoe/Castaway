@@ -31,6 +31,7 @@ layout(location = 1) out vec3 vN;
 layout(location = 2) out vec2 vUV;
 layout(location = 3) flat out vec4 vCard; // layer, alpha, material id, tone
 layout(location = 4) flat out float vEnergy; // ink conservation on widen
+layout(location = 5) flat out vec3 vTint;    // the colour of the blades of this stretch of meadow
 
 const float kMinCardPx = 1.5;
 
@@ -109,6 +110,7 @@ void main()
     vN = n;
     vUV = vec2(us * 0.5 + 0.5, s);
     vCard = vec4(layer, alpha, tintM.w, seed);
+    vTint = tintM.xyz;
     vEnergy = energy;
 
     const vec3 rel = pos - pc.camPos.xyz;
@@ -116,5 +118,6 @@ void main()
     const float vx = dot(rel, pc.camRight.xyz);
     const float vy = dot(rel, pc.camUp.xyz);
     const vec2 ndc = vec2(vx / (vz * pc.a.x * pc.a.y), -vy / (vz * pc.a.x));
-    gl_Position = vec4(ndc * vz, 0.0, vz);
+    // leaf.vert's depth, so that a tree card in front hides the blade
+    gl_Position = vec4(ndc * vz, vz * vz / (abs(vz) + 1.0), vz);
 }

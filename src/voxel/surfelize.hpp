@@ -54,6 +54,13 @@ struct MicroOccluder {
 float microShadow(const std::vector<MicroOccluder>& occ, glm::vec3 ro,
                   glm::vec3 rd);
 
+// The sun as the surfel bake sees it, for geometry that is not in the field (a
+// micro mesh): the share, 0..1, of a few exact rays from the place `p` that
+// reach the sun. It depends on the place alone, not on which way a face turns:
+// the world's shade is the same on a plank and in the groove beside it (the
+// object's own shadows and N.L do the rest).
+float bakedSunVisibility(const VoxelField& field, glm::vec3 p, glm::vec3 sunDir);
+
 struct SurfelParams {
     // In-plane radius (m). Sets the Gaussian kernel footprint: baseRadius
     // 0.14 (1.4 cells) makes the cell corner (0.0707 m off-centre) sit at
@@ -64,8 +71,10 @@ struct SurfelParams {
     // helps; cost is overdraw.
     float baseRadius = 1.4f * VOXEL;
     // Radius reduction for opaque object parents on genuine hard edges only
-    // (two or more non-opposite exposed lattice faces). Smooth curvature keeps
-    // its coverage radius. The app exposes this as VF_EDGE_SHRINK.
+    // (two or more non-opposite exposed lattice faces). True corners (three
+    // open faces) take the whole value, plain edges at most 0.25. Smooth
+    // curvature keeps its coverage radius. The app exposes this as
+    // VF_EDGE_SHRINK.
     float edgeShrink = 0.0f;
     // Add small tangent-aligned bridges on the geometric crease. They live in
     // the always-on base+edge range, not the distance-culled micro tail, so a
@@ -163,6 +172,16 @@ struct SurfelParams {
     // (mat 8) is exempt. Default OFF (unit tests pin exact base values); the
     // app enables it (VF_ANISO=0 disables).
     bool anisotropy = false;
+    // Solid object sticks one voxel thick (posts, braces, rails; at most two
+    // voxels wide, foliage excepted) render as their real voxel faces: one
+    // square surfel per exposed face (see isExactFaceCell). Everything wider or
+    // thicker stays splats. A disk cannot stand for a stick - it is several
+    // times wider - so this is on everywhere; off only for tests of the disk
+    // rules on small synthetic shapes.
+    bool exactThinFaces = true;
+    // 3DGS: those faces are not squares but long splats lying along the stick
+    // (one per exposed face, solid in the middle, soft at the rim).
+    bool gaussianSticks = false;
     // Drop splats that no other splat reaches (they render as specks hanging
     // in space), UNLESS the cell is a genuinely single solid voxel in space -
     // a lone voxel IS meant to be visible. Requires the whole surfel set to be
@@ -181,15 +200,32 @@ struct Surfel {
     glm::vec4 pos_rU;     // xyz = world position (m), w = radiusU (m, along tangent)
     glm::vec4 normal_rV;  // xyz = geometric surface normal, w = radiusV (m)
     glm::vec4 bent_sh;    // xyz = baked bent (AO) normal;
-                          // w  = baked shadow + 2*exactSky (see surfelize.cpp:
-                          //      object disks carry a 0/1 sky verdict so the
-                          //      fragment can skip the 0.4 m object-volume
-                          //      march; terrain/water leave it 0 and w < 1.5)
+                          // w  = baked shadow + 2*state (see surfelize.cpp:
+                          //      object disks carry 1 = sees open sky, 2 =
+                          //      indoors, 0 = under cover; terrain/water leave
+                          //      it 0 and w < 1.5)
     glm::vec4 mat_ao;     // x=mat(float), y=refl, z=rough, w=packed AO metadata
     glm::vec4 tan_aspect; // xyz = in-plane tangent (unit; radiusU runs along it),
                           // w = per-cell texture override (integer part), plus
                           // the lone-disk level as a fraction. Zero xyz = isotropic.
 };
+
+// ---- exact voxel faces ----------------------------------------------------
+// A surfel flagged with mat_ao.x = material + kSurfelExactFaceFlag is not a
+// disk: it is the square voxel face centred on it, spanned by its tangent and
+// normal x tangent. The renderers draw exactly that square, opaque. The radius
+// stored with it covers the square's corners, so everything that treats surfels
+// as disks (culling, picking, audits) stays conservative. Every material reader
+// rounds, so the fraction does not change the material.
+// Keep the GLSL contract in shaders/common_surfel.glsl in sync.
+inline constexpr float kSurfelExactFaceFlag = 0.375f;
+inline constexpr float kSurfelExactFaceRadius = 0.75f * VOXEL;
+
+inline bool surfelIsExactFace(float packedMat)
+{
+    const float f = packedMat - std::floor(packedMat);
+    return f > 0.3f && f < 0.45f;
+}
 
 // ---- lone disks -----------------------------------------------------------
 // A disk with few neighbours facing the same way has an edge nothing covers; the
@@ -356,6 +392,11 @@ struct SurfelSet {
     // splat reached and whose cell was not a lone voxel).
     size_t droppedFloating = 0;
 };
+
+// A voxel whose texture override is this slot (no material ever uses it) is
+// solid and casts its shadow, but gets no surfels: the shade leaves inside a
+// tree crown, whose look comes from the leaf cards.
+inline constexpr uint8_t kShadowOnlyTex = 57;
 
 // Build one parent surfel per outer voxel surface cell from the
 // records-derived field, plus enabled hard-edge bridges. Uses only the public

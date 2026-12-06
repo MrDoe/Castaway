@@ -70,7 +70,10 @@ layout(push_constant) uniform PC {
     vec4 limits;   // x=max stops
 } pc;
 
-shared uint s_hist[BINS];
+// One element longer than the buffer's array on purpose: with the same type the
+// compiler gives this one the buffer's layout decorations, which shared memory
+// may not have.
+shared uint s_hist[BINS + 1];
 
 int binOf(float luma)
 {
@@ -86,17 +89,20 @@ void main()
     if (mode == MODE_FINALISE) {
         if (all(equal(gl_GlobalInvocationID.xyz, uvec3(0)))) {
             uint total = 0u;
-            double weighted = 0.0;
+            // Summed in bins and in float: phone GPUs (Adreno) have no 64-bit
+            // floats, and half-integer bin positions stay exact here.
+            float weighted = 0.0;
             for (int i = 0; i < BINS; ++i) {
                 const uint n = expo.hist[i];
                 total += n;
-                // Bin CENTRE in log2 space, not the bin index: using the index
-                // would bias the meter by the 12-stop offset of the interval.
-                weighted += double(n) * (LO_LOG + (double(i) + 0.5) *
-                                         ((HI_LOG - LO_LOG) / double(BINS)));
+                // Bin CENTRE, not the bin index: using the index would bias
+                // the meter by half a bin.
+                weighted += float(n) * (float(i) + 0.5);
             }
             if (total > 0u) {
-                const float avgLog = float(weighted / double(total));
+                // back to log2 space, offset by the interval's start
+                const float avgLog = LO_LOG + (weighted / float(total)) *
+                                     ((HI_LOG - LO_LOG) / float(BINS));
                 // Exposure is the gain that maps the measured mean to the key.
                 // Do this subtraction in LOG space: exp2(key - avgLog) is the
                 // same answer with half the range and none of the overflow.

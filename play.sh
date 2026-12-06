@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
-# Build if needed, then play. Extra arguments go to the game (--new-game, --windowed).
+# Play Castaway, the game on scenery/LighthouseIsle (docs/game.md).
+#   ./play.sh              continue (or start) the game
+#   ./play.sh --new-game   set the current save aside and start over
+# Extra arguments are passed to voxelforge. VF_SCENERY_GAME picks another
+# scenery with a game.json.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-[[ -f "$ROOT/build/build.ninja" ]] ||
-  cmake -S "$ROOT" -B "$ROOT/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
-ninja -C "$ROOT/build" voxelforge vf_shaders
-exec "$ROOT/build/voxelforge" --game --scenery LighthouseIsle "$@"
+BUILD_DIR="${BUILD_DIR:-build}"
+
+if [[ ! -f "$ROOT/$BUILD_DIR/build.ninja" ]]; then
+  cmake -S "$ROOT" -B "$ROOT/$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
+fi
+ninja -C "$ROOT/$BUILD_DIR" voxelforge vf_shaders
+
+exec "$ROOT/$BUILD_DIR/voxelforge" --game \
+  --scenery "${VF_SCENERY_GAME:-LighthouseIsle}" "$@"

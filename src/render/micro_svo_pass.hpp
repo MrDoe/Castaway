@@ -18,6 +18,7 @@
 #include "rhi/resources.hpp"
 #include "render/svo_pass.hpp" // RaymarchPush (same camera push layout)
 #include "voxel/micro_svo.hpp"
+#include "voxel/mesh_lod.hpp"
 #include "voxel/worldfile.hpp"
 #include <cstdint>
 #include <vector>
@@ -55,9 +56,11 @@ public:
     // offset and a rotation about a pivot. Same contract as the Move offset
     // and the Rotate preview - the field stays in the baked frame and the
     // transform is applied when it is sampled, so a walk costs no re-bake.
-    // `active` clears it (the object is static again).
+    // `active` clears it (the object is static again). `light` says how it is
+    // lit: 0 = marched per pixel, 1 = from what was baked per vertex (doors),
+    // 2 = baked and indoors (the barn's room furniture).
     void setWorldAnimation(size_t worldIndex, glm::vec3 offset, glm::mat3 R,
-                           glm::vec3 pivot, bool active);
+                           glm::vec3 pivot, bool active, float light = 0.0f);
 
     // Rewrite the SKELETON's bone rotations of one micro world. The gait
     // drives them every frame; the segments and the joints stay as they were
@@ -87,6 +90,17 @@ public:
     //
     // Call AFTER setMicroWorlds, which resets every world's flags.
     bool setMesh(size_t worldIndex, const std::vector<glm::vec4>& verts);
+    // All mesh corners in one buffer, for the relight pass; the count of
+    // uploads tells it when they were rewritten.
+    VkBuffer meshVertexBuffer() const { return m_meshVertsBuf.buf; }
+    uint32_t meshVertexCount() const { return uint32_t(m_meshVertsBuf.bytes / sizeof(glm::vec4)); }
+    uint64_t meshGeneration() const { return m_meshGeneration; }
+    // False when the driver refused the mesh pipelines: every world then stays
+    // on the traced field.
+    bool meshAvailable() const
+    {
+        return m_meshPipeline != VK_NULL_HANDLE && m_meshDepthPipeline != VK_NULL_HANDLE;
+    }
 
     bool empty() const { return m_worldCount == 0; }
     size_t worldCount() const { return m_worldCount; }
@@ -123,7 +137,8 @@ private:
         VmaAllocation alloc = VK_NULL_HANDLE;
         size_t bytes = 0;
     };
-    bool uploadSsbo(Ssbo& s, const void* data, size_t bytes);
+    bool uploadSsbo(Ssbo& s, const void* data, size_t bytes,
+                    VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     void destroySsbo(Ssbo& s);
     void bindMicroBuffers();
     bool ensureMeshDepth(uint32_t slot, uint32_t w, uint32_t h);
@@ -149,11 +164,20 @@ private:
     // concatenated. Separate from the bricks because the field has to be
     // CONTINUOUS across brick boundaries (see MicroWorld::field).
     Ssbo m_field;
-    // The RASTER MESH worlds' vertices, all objects concatenated:
-    // vec4(rest.xyz, bone + 1). A world's slice is addressed with the draw's
-    // firstVertex, so one buffer and one pipeline serve every object.
-    Ssbo m_meshVertsBuf;
-    std::vector<std::vector<glm::vec4>> m_meshVerts;
+    // The RASTER MESH worlds' vertices and indices, all objects concatenated.
+    // A vertex is vec4(rest.xyz, packed word), welded; every level of detail of
+    // a world indexes the same slice, which the draw addresses with
+    // vertexOffset, so one buffer pair and one pipeline serve every object.
+    Ssbo m_meshVertsBuf, m_meshIndexBuf;
+    uint64_t m_meshGeneration = 0;
+    struct MeshWorld {
+        voxel::MeshLods lods; // empty for a traced world
+        uint32_t vertexBase = 0, indexBase = 0;
+    };
+    std::vector<MeshWorld> m_meshWorlds;
+    // Screen-space error a coarser level may have, in rendered pixels; 0 keeps
+    // full detail. Phones only by default: desktop output stays exactly as is.
+    float m_lodPixels = 0.0f;
     size_t m_meshWorldCount = 0;
     // Per-frame-slot depth attachment (D32, linear), kMeshSlots of them. It
     // exists only so a mesh occludes itself and the other mesh objects; the

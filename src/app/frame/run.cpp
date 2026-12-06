@@ -92,6 +92,20 @@ void App::setSunTime(float hours)
                  disp, e, a);
 }
 
+void App::shutdownImGui()
+{
+    if (!ImGui::GetCurrentContext())
+        return;
+    vkDeviceWaitIdle(m_ctx.device());
+    if (m_uiSampler) {
+        vkDestroySampler(m_ctx.device(), m_uiSampler, nullptr);
+        m_uiSampler = VK_NULL_HANDLE;
+    }
+    ImGui_ImplVulkan_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
+    ImGui::DestroyContext();
+}
+
 int App::run(const Args& args)
 {
     // Every slice below reads the arguments through m_args, so publish them
@@ -214,6 +228,8 @@ int App::run(const Args& args)
     m_editable.ensureManifest();
     if (!initVulkan()) {
         spdlog::critical("vulkan init failed");
+        endLoadingScreen();
+        shutdownImGui();
         destroy();
         return 1;
     }
@@ -222,7 +238,8 @@ int App::run(const Args& args)
     if (const int rc = runStartupTestHooks())
         return rc;
 
-    initImGui();
+    if (!ImGui::GetCurrentContext()) // the loading screen may have made it
+        initImGui();
     // The per-frame state has to exist before the env overrides run, because
     // VF_HUD_SHOT fills a field of it.
     FrameInputs fx;
@@ -247,6 +264,7 @@ int App::run(const Args& args)
     while (!m_window.shouldClose()) {
         m_window.pollEvents();
 
+
         auto now = std::chrono::steady_clock::now();
         float dt = std::chrono::duration<float>(now - last).count();
         last = now;
@@ -269,6 +287,9 @@ int App::run(const Args& args)
             m_window.clearResized();
             handleResize();
         }
+        applyResolutionScale(); // a new choice in Options; usually a no-op
+        if (m_grassCardsOn != ((m_renderFlags & (1 << 13)) != 0))
+            rebuildGrassCards(); // the grass switch changed
         runPreInputTestHooks();
         pollWorldAndTextures(dt);
         // The micro objects' autonomous behaviours (a walking animal). The
@@ -286,7 +307,9 @@ int App::run(const Args& args)
                 }
             }
         }
-        updateMicroBehaviours(dt);
+        // (a scripted playthrough steps them as it steps the player, so a door
+        // is where the script expects it at any frame rate)
+        updateMicroBehaviours(m_game.active && m_game.scripted ? 1.0f / 60.0f : dt);
         // The studio's clock belongs to its TARGET (the layer named by
         // --anim-layer), not to index 0 - which is the vase.
         if (m_studio.active && !m_studio.pinned) {
@@ -316,17 +339,7 @@ int App::run(const Args& args)
                 }
             }
         }
-        // VF_TEST_ROTATE_LIVE is a synthetic, PERSISTENT preview state. It is
-        // hoisted here because two consumers need it - processInput (which must
-        // not treat a synthetic pose as a live drag) and the post-input hook
-        // that seeds it.
-        const char* testRotateLive = getenv("VF_TEST_ROTATE_LIVE");
-        const bool rotateLiveTest = testRotateLive && *testRotateLive;
-        // One flag, three consumers: updateCamera READS it (and freezes the
-        // view), processInput and handleHotkeys are gated by it. All three must
-        // see the same value for the same frame, so it travels in fx instead
-        // of each slice re-reading io.WantTextInput while the UI is rebuilt
-        // in between.
+
         if (m_game.active) {
             // game mode owns input: no editor camera, brush or hotkeys
             fx.textCaptures = false;
@@ -334,6 +347,15 @@ int App::run(const Args& args)
             if (m_game.quit)
                 break;
         } else {
+            // VF_TEST_ROTATE_LIVE is a synthetic, PERSISTENT preview state.
+            // It is hoisted here because two consumers need it - processInput
+            // (which must not treat a synthetic pose as a live drag) and the
+            // post-input hook that seeds it.
+            const char* testRotateLive = getenv("VF_TEST_ROTATE_LIVE");
+            const bool rotateLiveTest = testRotateLive && *testRotateLive;
+            // One flag, three consumers: updateCamera READS it (and freezes
+            // the view), processInput and handleHotkeys are gated by it. It
+            // travels in fx so the slices cannot disagree mid-frame.
             fx.textCaptures = updateCamera(dt);
             processInput(fx.textCaptures, rotateLiveTest);
             runPostInputTestHooks(testRotateLive);
@@ -341,10 +363,25 @@ int App::run(const Args& args)
             handleHotkeys(fx.textCaptures, fx.headlessRun);
         }
 
+        // F12 in game and editor alike. VF_TEST_SCREENSHOT=n takes one at
+        // frame n of an automated run.
+        const bool f12 = !fx.headlessRun &&
+                         glfwGetKey(m_window.handle(), GLFW_KEY_F12) == GLFW_PRESS;
+        if (f12 && !m_screenshotKey)
+            m_screenshotPending = true;
+        m_screenshotKey = f12;
+        if (const char* at = getenv("VF_TEST_SCREENSHOT");
+            at && m_frameIdx == uint64_t(atoi(at)))
+            m_screenshotPending = true;
+
         FrameSync& fr = waitFrameSlot();
         // VF_HUD_SHOT needs the interactive path (it draws the UI); in an
         // automated run that path renders into the unmapped window.
-        const int rc = fx.headlessRun && !fx.hudShotFrame
+        // VF_TEST_WINDOW_PATH sends every frame of an automated run that way,
+        // to time (with VF_TRACE) what a player's frames cost.
+        static const bool windowPath = getenv("VF_TEST_WINDOW_PATH") != nullptr;
+        const int rc = fx.headlessRun && !fx.hudShotFrame && !m_screenshotPending &&
+                               !windowPath
                            ? recordHeadlessFrame(fr)
                            : recordInteractiveFrame(fr, fx);
         if (rc == kFrameDone)
@@ -359,13 +396,7 @@ int App::run(const Args& args)
 
     vkDeviceWaitIdle(m_ctx.device());
     shutdownGame();
-    if (m_uiSampler) {
-        vkDestroySampler(m_ctx.device(), m_uiSampler, nullptr);
-        m_uiSampler = VK_NULL_HANDLE;
-    }
-    ImGui_ImplVulkan_Shutdown();
-    ImGui_ImplGlfw_Shutdown();
-    ImGui::DestroyContext();
+    shutdownImGui();
     destroy();
     return m_game.exitStatus;
 }

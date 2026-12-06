@@ -51,7 +51,7 @@ constexpr Volume kVolumes[] = {
 };
 
 constexpr Renderer kRenderers[] = { Renderer::Surfels, Renderer::Voxels,
-                                    Renderer::Gaussians };
+                                    Renderer::Gaussians, Renderer::Hybrid };
 
 } // namespace
 
@@ -61,8 +61,16 @@ const char* rendererName(Renderer r)
     case Renderer::Surfels: return "surfels";
     case Renderer::Voxels: return "voxels";
     case Renderer::Gaussians: return "3dgs";
+    case Renderer::Hybrid: return "hybrid";
     }
     return "surfels";
+}
+
+RenderSize renderSize(uint32_t screenWidth, uint32_t screenHeight, float scale)
+{
+    const float s = std::clamp(scale, kMinResolutionScale, kMaxResolutionScale);
+    return { std::max(uint32_t(float(screenWidth) * s), 1u),
+             std::max(uint32_t(float(screenHeight) * s), 1u) };
 }
 
 bool* Settings::option(const std::string& name)
@@ -86,6 +94,16 @@ bool Settings::setRenderer(const std::string& name)
     for (Renderer r : kRenderers)
         if (name == rendererName(r)) {
             renderer = r;
+            return true;
+        }
+    return false;
+}
+
+bool Settings::setMusicTrack(const std::string& name)
+{
+    for (const char* known : { "auto", "title", "explore", "win" })
+        if (name == known) {
+            musicTrack = name;
             return true;
         }
     return false;
@@ -124,6 +142,9 @@ std::string Settings::toJson() const
     for (const Switch& s : kSwitches)
         root.set(s.name, Json::makeBool(this->*s.field));
     root.set("renderer", Json::makeString(rendererName(renderer)));
+    root.set("musicTrack", Json::makeString(musicTrack));
+    root.set("resolutionScale", Json::makeNumber(resolutionScale));
+    root.set("timeOfDay", Json::makeNumber(timeOfDay));
     root.set("splatSize", Json::makeNumber(splatSize));
     root.set("furDensity", Json::makeNumber(furDensity));
     root.set("furLength", Json::makeNumber(furLength));
@@ -145,6 +166,15 @@ bool Settings::fromJson(const std::string& text)
             this->*s.field = v->boolean(this->*s.field);
     if (const Json* v = root.find("renderer"))
         setRenderer(v->str());
+    if (const Json* v = root.find("musicTrack"))
+        setMusicTrack(v->str());
+    if (const Json* v = root.find("resolutionScale"))
+        resolutionScale = std::clamp(float(v->num(resolutionScale)), kMinResolutionScale,
+                                     kMaxResolutionScale);
+    if (const Json* v = root.find("timeOfDay")) {
+        const float t = float(v->num(timeOfDay));
+        timeOfDay = t < 0.0f ? -1.0f : std::min(t, kLastTimeOfDay);
+    }
     if (const Json* v = root.find("splatSize"))
         splatSize = std::clamp(float(v->num(splatSize)), kMinSplatSize, kMaxSplatSize);
     if (const Json* v = root.find("furDensity"))
