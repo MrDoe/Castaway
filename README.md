@@ -50,6 +50,7 @@ OpenBLAS and LAPACKE. Other libraries are downloaded by CMake.
 | mouse | look |
 | `Shift` | run |
 | `Space` | jump; swim up in water |
+| `C` or `Ctrl` (held) | dive in deep water |
 | `E` or `Enter` | use: pick up, operate, cook at the fire |
 | left mouse button (held) | use the tool in your hand: dig, break rock, chop wood |
 | `1`-`9`, mouse wheel | take a tool in hand (the same number again puts it away) |
@@ -60,6 +61,13 @@ OpenBLAS and LAPACKE. Other libraries are downloaded by CMake.
 | `F` | break open a coconut, or grill corn at a burning fire |
 | `Esc` | pause menu and options |
 | `F11` | fullscreen on or off |
+
+An Xbox-style gamepad works too: left stick walk, right stick look, `A` jump, `B` dive,
+`X` use, `Y` backpack, right trigger work the tool, left trigger run, bumpers change
+tools, `Start` pause, `Back` mission book; on the d-pad the torch (up), a drink (down)
+and a meal (left).
+
+There are three saved games, chosen under **Saved games** on the main menu.
 
 ## Licence
 

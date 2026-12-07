@@ -115,6 +115,22 @@ void App::drawGameHud()
         }
     }
 
+    // ---- the breath, below the surface ---------------------------------------------
+    // A meter with a picture and a number, not only a colour; it shows while the air is not full.
+    if (playing && g.data.dive.enabled && g.air < 0.999f) {
+        const float w = 300.f * u, row = 34.f * u, pad = 14.f * u;
+        const float top = margin + (showClock || g.data.needs.enabled
+                                        ? pad * 2.f + (showClock ? row + 9.f * u : 0.f) +
+                                              (g.data.needs.enabled ? 2.f * row + 9.f * u : 0.f) - 9.f * u + 12.f * u
+                                        : 0.f);
+        const ImVec2 a(screen.x - margin - w, top), b(screen.x - margin, top + pad * 2.f + row);
+        ui::panel(dl, a, b, u, ui::Surface::Plate);
+        ui::meter(dl, ImVec2(a.x + pad, a.y + pad), ImVec2(b.x - pad, a.y + pad + row), g.air,
+                  IM_COL32(120, 200, 238, 255), ui::Icon::Bubbles, g.air < 0.3f, g.time, u);
+        ui::text(dl, body, fs * 0.8f, ImVec2(a.x + pad + row * 1.2f, a.y + pad + row * 0.5f - fs * 0.52f), ui::kInk,
+                 "Air  " + std::to_string(int(std::lround(g.air * 100.f))) + "%");
+    }
+
     if (playing) {
         // ---- the crosshair and what it points at ----------------------------
         const ImVec2 mid(screen.x * 0.5f, screen.y * 0.5f);
@@ -362,6 +378,7 @@ void App::drawGameHud()
         press(g.started ? "Continue" : "Start", "continue", ui::Icon::Compass, true);
         if (g.started)
             press("New game", "newgame", ui::Icon::Book);
+        press("Saved games", "slots", ui::Icon::Bag);
         press("Options", "options", ui::Icon::Cog);
         press("Quit", "quit");
         ui::endMenu(u);
@@ -394,6 +411,16 @@ void App::drawGameHud()
         press("New game", "newgame", ui::Icon::Book);
         press("Main menu", "title");
         press("Save and quit", "quit");
+        ui::endMenu(u);
+        break;
+    case GameScreen::Slots:
+        ui::beginMenu("##game-slots", screen, narrow, "Saved games", u);
+        ui::focusOnOpen();
+        for (size_t i = 0; i < g.slotText.size(); ++i) {
+            const std::string action = "slot " + std::to_string(i + 1);
+            press(g.slotText[i].c_str(), action.c_str(), ui::Icon::Book, int(i) + 1 == g.slot);
+        }
+        press("Back", "back");
         ui::endMenu(u);
         break;
     case GameScreen::ConfirmNew:

@@ -30,7 +30,7 @@ layout(std430, set = 0, binding = 10) readonly buffer MField { uint uMField[]; }
 //   geo  = (voxelSize m, gridN, chunkM m, _)
 //   base = (gridBase into uMGrid, chunkInfoBase into uMChunkInfo, dimX, dimZ)
 //   lo/hi= world-space AABB of the object (early-out + march bounds);
-//          lo.w = this world's offset into uMField, in cells;
+//          lo.w = this world's offset into uMField, in cells, as bits (+0x40000000);
 //          hi.w = 1 when the world is RASTER-OWNED (its geometry is a posed
 //                 mesh and this field is only the rest-pose shading texture)
 // The node/child/brick bases are NOT here: they are folded into each world's
@@ -85,7 +85,7 @@ struct MicroWorld {
     MicroBone bone[12];
 };
 layout(std140, set = 0, binding = 7) readonly buffer WorldTable {
-    MicroWorld uWorlds[160]; // = MAX_MICRO_WORLDS = kMicroMaxWorlds
+    MicroWorld uWorlds[256]; // = MAX_MICRO_WORLDS = kMicroMaxWorlds
     ivec4 uWorldInfo; // x = world count, y = finest voxel size (float bits)
 } wt;
 
@@ -123,7 +123,7 @@ const uint kSolid = 0xFFFFFFFEu;
 const int BRICK_N = 8;
 const int BRICK_WORDS = BRICK_N * BRICK_N * BRICK_N * 2;
 const float kWaterLevel = -0.9;
-const int MAX_MICRO_WORLDS = 160;
+const int MAX_MICRO_WORLDS = 256;
 
 struct MBases {
     uint node;

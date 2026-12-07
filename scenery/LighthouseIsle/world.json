@@ -2212,7 +2212,7 @@
    "meshUp": "y"
   },
   {
-   "file": "micro/isle_barn_eaves.vxw",
+   "file": "micro/isle_barn_eaves.vxw", "behaviour": "baked",
    "role": "micro",
    "name": "isle_barn_eaves",
    "pos": [
@@ -2228,7 +2228,7 @@
    "meshUp": "y"
   },
   {
-   "file": "micro/isle_barn_stones.vxw",
+   "file": "micro/isle_barn_stones.vxw", "behaviour": "baked",
    "role": "micro",
    "name": "isle_barn_stones",
    "pos": [
@@ -2244,7 +2244,7 @@
    "meshUp": "y"
   },
   {
-   "file": "micro/isle_barn_fence_left.vxw",
+   "file": "micro/isle_barn_fence_left.vxw", "behaviour": "baked",
    "role": "micro",
    "name": "isle_barn_fence_left",
    "pos": [
@@ -2260,7 +2260,7 @@
    "meshUp": "y"
   },
   {
-   "file": "micro/isle_barn_fence_back.vxw",
+   "file": "micro/isle_barn_fence_back.vxw", "behaviour": "baked",
    "role": "micro",
    "name": "isle_barn_fence_back",
    "pos": [
@@ -2409,6 +2409,756 @@
    "meshSource": "micro/isle_barn_door_back.stl",
    "meshUp": "y",
    "behaviour": "hinge barn_back -7.910 -0.100 100 1.4"
+  },
+  {
+   "file": "micro/isle_reef_1.vxw",
+   "role": "micro",
+   "name": "isle_reef_1",
+   "pos": [
+    -11.4,
+    -3.318,
+    -43.56
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_reef_2.vxw",
+   "role": "micro",
+   "name": "isle_reef_2",
+   "pos": [
+    -11.67,
+    -4.361,
+    -46.32
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_reef_3.vxw",
+   "role": "micro",
+   "name": "isle_reef_3",
+   "pos": [
+    -11.75,
+    -5.724,
+    -49.11
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_reef_4.vxw",
+   "role": "micro",
+   "name": "isle_reef_4",
+   "pos": [
+    -11.5,
+    -5.696,
+    -51.54
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_reef_5.vxw",
+   "role": "micro",
+   "name": "isle_reef_5",
+   "pos": [
+    -7.93,
+    -3.146,
+    -43.85
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_reef_6.vxw",
+   "role": "micro",
+   "name": "isle_reef_6",
+   "pos": [
+    -7.52,
+    -4.517,
+    -46.67
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_reef_7.vxw",
+   "role": "micro",
+   "name": "isle_reef_7",
+   "pos": [
+    -7.85,
+    -5.708,
+    -49.31
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_reef_8.vxw",
+   "role": "micro",
+   "name": "isle_reef_8",
+   "pos": [
+    -7.68,
+    -5.717,
+    -51.36
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_reef_9.vxw",
+   "role": "micro",
+   "name": "isle_reef_9",
+   "pos": [
+    -14.45,
+    -4.301,
+    -45.95
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_reef_10.vxw",
+   "role": "micro",
+   "name": "isle_reef_10",
+   "pos": [
+    -14.25,
+    -5.698,
+    -49.86
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_reef_11.vxw",
+   "role": "micro",
+   "name": "isle_reef_11",
+   "pos": [
+    -5.18,
+    -4.065,
+    -45.69
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_reef_12.vxw",
+   "role": "micro",
+   "name": "isle_reef_12",
+   "pos": [
+    -4.93,
+    -5.704,
+    -49.87
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_seagrass_1.vxw",
+   "role": "micro",
+   "name": "isle_seagrass_1",
+   "pos": [
+    -1.5,
+    -1.831,
+    -40.53
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_seagrass_2.vxw",
+   "role": "micro",
+   "name": "isle_seagrass_2",
+   "pos": [
+    6.44,
+    -2.01,
+    -42.03
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_seagrass_3.vxw",
+   "role": "micro",
+   "name": "isle_seagrass_3",
+   "pos": [
+    14.5,
+    -1.568,
+    -41.47
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true
+  },
+  {
+   "file": "micro/isle_fish_banner_1.vxw",
+   "role": "micro",
+   "name": "isle_fish_banner_1",
+   "pos": [
+    -8.0,
+    -2.55,
+    -45.4
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.90 0.28 0 0.08"
+  },
+  {
+   "file": "micro/isle_fish_banner_2.vxw",
+   "role": "micro",
+   "name": "isle_fish_banner_2",
+   "pos": [
+    -7.86,
+    -2.67,
+    -45.3
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.99 0.28 11 0.08"
+  },
+  {
+   "file": "micro/isle_fish_banner_3.vxw",
+   "role": "micro",
+   "name": "isle_fish_banner_3",
+   "pos": [
+    -7.72,
+    -2.79,
+    -45.2
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 1.08 0.28 22 0.08"
+  },
+  {
+   "file": "micro/isle_fish_banner_4.vxw",
+   "role": "micro",
+   "name": "isle_fish_banner_4",
+   "pos": [
+    -8.0,
+    -2.91,
+    -45.1
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 1.17 0.28 33 0.08"
+  },
+  {
+   "file": "micro/isle_fish_banner_5.vxw",
+   "role": "micro",
+   "name": "isle_fish_banner_5",
+   "pos": [
+    -7.86,
+    -3.03,
+    -45.4
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.90 0.28 44 0.08"
+  },
+  {
+   "file": "micro/isle_fish_banner_6.vxw",
+   "role": "micro",
+   "name": "isle_fish_banner_6",
+   "pos": [
+    -7.72,
+    -2.55,
+    -45.3
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.99 0.28 55 0.08"
+  },
+  {
+   "file": "micro/isle_fish_banner_7.vxw",
+   "role": "micro",
+   "name": "isle_fish_banner_7",
+   "pos": [
+    -8.0,
+    -2.67,
+    -45.2
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 1.08 0.28 66 0.08"
+  },
+  {
+   "file": "micro/isle_fish_banner_8.vxw",
+   "role": "micro",
+   "name": "isle_fish_banner_8",
+   "pos": [
+    -7.86,
+    -2.79,
+    -45.1
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 1.17 0.28 77 0.08"
+  },
+  {
+   "file": "micro/isle_fish_banner_9.vxw",
+   "role": "micro",
+   "name": "isle_fish_banner_9",
+   "pos": [
+    -7.72,
+    -2.91,
+    -45.4
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.90 0.28 88 0.08"
+  },
+  {
+   "file": "micro/isle_fish_banner_10.vxw",
+   "role": "micro",
+   "name": "isle_fish_banner_10",
+   "pos": [
+    -8.0,
+    -3.03,
+    -45.3
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.99 0.28 99 0.08"
+  },
+  {
+   "file": "micro/isle_fish_banner_11.vxw",
+   "role": "micro",
+   "name": "isle_fish_banner_11",
+   "pos": [
+    -7.86,
+    -2.55,
+    -45.2
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 1.08 0.28 110 0.08"
+  },
+  {
+   "file": "micro/isle_fish_clown_12.vxw",
+   "role": "micro",
+   "name": "isle_fish_clown_12",
+   "pos": [
+    -6.8,
+    -2.75,
+    -43.0
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.22 0.17 0 0.05"
+  },
+  {
+   "file": "micro/isle_fish_clown_13.vxw",
+   "role": "micro",
+   "name": "isle_fish_clown_13",
+   "pos": [
+    -6.8,
+    -2.89,
+    -43.35
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.29 0.17 95 0.05"
+  },
+  {
+   "file": "micro/isle_fish_clown_14.vxw",
+   "role": "micro",
+   "name": "isle_fish_clown_14",
+   "pos": [
+    -6.8,
+    -2.75,
+    -43.7
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.36 0.17 190 0.05"
+  },
+  {
+   "file": "micro/isle_fish_clown_15.vxw",
+   "role": "micro",
+   "name": "isle_fish_clown_15",
+   "pos": [
+    -6.8,
+    -2.89,
+    -44.05
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.43 0.17 285 0.05"
+  },
+  {
+   "file": "micro/isle_fish_anthias_16.vxw",
+   "role": "micro",
+   "name": "isle_fish_anthias_16",
+   "pos": [
+    -9.5,
+    -1.8,
+    -43.2
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.35 0.30 0 0.12"
+  },
+  {
+   "file": "micro/isle_fish_anthias_17.vxw",
+   "role": "micro",
+   "name": "isle_fish_anthias_17",
+   "pos": [
+    -9.75,
+    -1.96,
+    -44.4
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.41 0.30 47 0.12"
+  },
+  {
+   "file": "micro/isle_fish_anthias_18.vxw",
+   "role": "micro",
+   "name": "isle_fish_anthias_18",
+   "pos": [
+    -10.0,
+    -2.12,
+    -45.6
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.47 0.30 94 0.12"
+  },
+  {
+   "file": "micro/isle_fish_anthias_19.vxw",
+   "role": "micro",
+   "name": "isle_fish_anthias_19",
+   "pos": [
+    -9.5,
+    -2.28,
+    -43.2
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.53 0.30 141 0.12"
+  },
+  {
+   "file": "micro/isle_fish_anthias_20.vxw",
+   "role": "micro",
+   "name": "isle_fish_anthias_20",
+   "pos": [
+    -9.75,
+    -1.8,
+    -44.4
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.59 0.30 188 0.12"
+  },
+  {
+   "file": "micro/isle_fish_anthias_21.vxw",
+   "role": "micro",
+   "name": "isle_fish_anthias_21",
+   "pos": [
+    -10.0,
+    -1.96,
+    -45.6
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.65 0.30 235 0.12"
+  },
+  {
+   "file": "micro/isle_fish_anthias_22.vxw",
+   "role": "micro",
+   "name": "isle_fish_anthias_22",
+   "pos": [
+    -9.5,
+    -2.12,
+    -43.2
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.71 0.30 282 0.12"
+  },
+  {
+   "file": "micro/isle_fish_anthias_23.vxw",
+   "role": "micro",
+   "name": "isle_fish_anthias_23",
+   "pos": [
+    -9.75,
+    -2.28,
+    -44.4
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.77 0.30 329 0.12"
+  },
+  {
+   "file": "micro/isle_fish_anthias_24.vxw",
+   "role": "micro",
+   "name": "isle_fish_anthias_24",
+   "pos": [
+    -10.0,
+    -1.8,
+    -45.6
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.83 0.30 16 0.12"
+  },
+  {
+   "file": "micro/isle_fish_blue_25.vxw",
+   "role": "micro",
+   "name": "isle_fish_blue_25",
+   "pos": [
+    -6.7,
+    -2.4,
+    -42.0
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.45 0.40 0 0.15"
+  },
+  {
+   "file": "micro/isle_fish_blue_26.vxw",
+   "role": "micro",
+   "name": "isle_fish_blue_26",
+   "pos": [
+    -9.3,
+    -2.65,
+    -43.5
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.52 0.40 61 0.15"
+  },
+  {
+   "file": "micro/isle_fish_blue_27.vxw",
+   "role": "micro",
+   "name": "isle_fish_blue_27",
+   "pos": [
+    -6.7,
+    -2.9,
+    -45.0
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.59 0.40 122 0.15"
+  },
+  {
+   "file": "micro/isle_fish_blue_28.vxw",
+   "role": "micro",
+   "name": "isle_fish_blue_28",
+   "pos": [
+    -9.3,
+    -2.4,
+    -46.5
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.66 0.40 183 0.15"
+  },
+  {
+   "file": "micro/isle_fish_blue_29.vxw",
+   "role": "micro",
+   "name": "isle_fish_blue_29",
+   "pos": [
+    -6.7,
+    -2.65,
+    -48.0
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.73 0.40 244 0.15"
+  },
+  {
+   "file": "micro/isle_fish_blue_30.vxw",
+   "role": "micro",
+   "name": "isle_fish_blue_30",
+   "pos": [
+    -9.3,
+    -2.9,
+    -49.5
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.80 0.40 305 0.15"
+  },
+  {
+   "file": "micro/isle_fish_angel_31.vxw",
+   "role": "micro",
+   "name": "isle_fish_angel_31",
+   "pos": [
+    -8.4,
+    -2.45,
+    -42.6
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.55 0.22 30 0.10"
+  },
+  {
+   "file": "micro/isle_fish_angel_32.vxw",
+   "role": "micro",
+   "name": "isle_fish_angel_32",
+   "pos": [
+    -7.4,
+    -3.1,
+    -44.2
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.70 0.24 210 0.10"
+  },
+  {
+   "file": "micro/isle_fish_grouper_33.vxw",
+   "role": "micro",
+   "name": "isle_fish_grouper_33",
+   "pos": [
+    -6.7,
+    -3.7,
+    -46.6
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 0.50 0.12 300 0.05"
+  },
+  {
+   "file": "micro/isle_turtle.vxw",
+   "role": "micro",
+   "name": "isle_turtle",
+   "pos": [
+    -15.0,
+    -2.8,
+    -46.0
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 3.0 0.45 30 0.30"
+  },
+  {
+   "file": "micro/isle_ray.vxw",
+   "role": "micro",
+   "name": "isle_ray",
+   "pos": [
+    -2.0,
+    -3.0,
+    -46.0
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 3.4 0.8 200 0.25"
+  },
+  {
+   "file": "micro/isle_shark.vxw",
+   "role": "micro",
+   "name": "isle_shark",
+   "pos": [
+    -6.5,
+    -2.2,
+    -47.2
+   ],
+   "rot": 0.0,
+   "rotX": 0.0,
+   "rotZ": 0.0,
+   "enabled": true,
+   "behaviour": "swim 3.6 0.65 150 0.20"
   }
  ],
  "treeCards": {
@@ -2568,13 +3318,13 @@
    "scale": 0.6
   },
   {
-   "file": "textures/dark_green_grass_dense_natural_meadow_topdown_vie_1_seamless.png",
+   "file": "textures/isle_meadow_ground.png",
    "mat": 0,
    "scale": 2.6,
    "card": "meadow"
   },
   {
-   "file": "textures/coastal_grass_sandy_soil_sparse_green_tufts_beach__1_seamless.png",
+   "file": "textures/isle_meadow_coastal.png",
    "mat": 1,
    "scale": 2.6,
    "card": "meadow"

@@ -145,7 +145,7 @@ add_library(vf_game STATIC src/game/json.cpp
                           src/game/game_data.cpp
                           src/game/player.cpp
                           src/game/game_state.cpp src/game/dig.cpp src/game/settings.cpp
-                          src/game/well.cpp
+                          src/game/well.cpp src/game/gamepad.cpp
                           src/audio/synth.cpp src/audio/clip.cpp
                           src/audio/mixer.cpp src/audio/spatial.cpp
                           src/audio/miniaudio_impl.cpp)
