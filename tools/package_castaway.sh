@@ -38,9 +38,12 @@ LAUNCHER
 chmod +x "$root/castaway.sh" "$root/voxelforge"
 # the committed assets and scenery (git ls-files: no saves, no overlays, no scratch)
 git ls-files -z assets scenery | tar --null -T - -cf - | tar -xf - -C "$root"
-cp README.md "$root/README.md"
+# the guide with its pictures, the game's own licence and the list of sources
+cp README.md LICENSE.md THIRD_PARTY.md "$root/"
+mkdir -p "$root/docs/images"
+git ls-files -z docs/images | xargs -0 cp -t "$root/docs/images"
 for pair in spdlog:LICENSE glfw:LICENSE.md glm:copying.txt imgui:LICENSE.txt miniaudio:LICENSE \
-            saf:LICENSE.md vma:LICENSE.txt meshoptimizer:LICENSE.md h264bsd:LICENSE.md; do
+            saf:LICENSE.md vma:LICENSE.txt meshoptimizer:LICENSE.md h264bsd:LICENSE.md cgltf:LICENSE; do
   dep="${pair%%:*}"; file="${pair#*:}"
   src="$build/_deps/$dep-src/$file"
   [[ -f "$src" ]] || src="$(ls "$build/_deps/$dep-src"/LICENSE* "$build/_deps/$dep-src"/license* 2>/dev/null | head -1)"
