@@ -142,7 +142,7 @@ void App::loadMicroObjects()
     std::vector<std::string> behaviourFiles;
     std::vector<bool> hollowLayers;
     std::vector<std::string> commandFiles;
-    std::vector<float> layerScales;
+    std::vector<float> layerScales, layerRots;
     std::vector<vf::voxel::MicroRig> microRigs;
     std::vector<vf::voxel::MicroWorld> worlds;
     // A layer whose manifest names a `meshSource` is drawn from its MESH, not
@@ -775,6 +775,7 @@ void App::loadMicroObjects()
         hollowLayers.push_back(l.hollow);
         commandFiles.push_back(l.command);
         layerScales.push_back(p.scale);
+        layerRots.push_back(l.rotDeg);
         // The FUR CARDS. A micro object whose material grows fur (21,
         // `fleece`) gets a coat of hair cards; the vase and the urn do not,
         // and the fur pass stays empty for them.
@@ -954,6 +955,9 @@ void App::loadMicroObjects()
             // it (derived from the object's own voxels).
             if (i < microRigs.size())
                 b.rig = microRigs[i];
+            // (the animals start facing anywhere; she faces as the manifest says)
+            if (oc.layerFile == m_sophiaFile)
+                b.heading = glm::radians(layerRots[i]) - std::atan2(b.rig.forward.x, b.rig.forward.z);
             // a moving thing must not leave its shadow baked where it started
             m_microOccluders[i].castsBaked = false;
         }

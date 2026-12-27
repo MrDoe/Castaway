@@ -1450,11 +1450,14 @@ void App::updateMicroBehaviours(float dt)
                 lastWalked = walked;
                 if (m_game.sitting) {
                     b.command = vf::voxel::MicroBehaviour::Command::Stop;
-                    // hips on the ground, so the folded legs lie below the view
-                    // (on a log: hips on its top, which is where he stands)
+                    // on a log: hips on its top, which is where he stands; on the
+                    // ground: on the floor one sees, not the voxel over it
                     const bool bench = heSitsOnLog();
-                    if (!staged) // (else already measured from the eyes)
-                        b.offset.y -= (bench ? 0.84f : 0.62f) * playerSize(m_game.data.player.eye);
+                    if (!staged) { // (else already measured from the eyes)
+                        b.offset.y -= (bench ? 0.84f : 0.74f) * playerSize(m_game.data.player.eye);
+                        if (!bench)
+                            b.offset.y -= std::clamp(feet.y - supportTopAt(feet.x, feet.z, feet.y, int(i)), 0.f, 0.15f);
+                    }
                     {
                         b.poseRot.assign(b.rig.bones.size(), glm::mat3(1.f));
                         auto setPose = [&](const char* nm, glm::vec3 deg) {
@@ -1466,16 +1469,16 @@ void App::updateMicroBehaviours(float dt)
                                             ? deg * 0.5f
                                             : deg);
                         };
-                        // Floor sit, legs crossed: thighs forward+out, shins
-                        // folded back under, hands resting toward the knees.
+                        // On the ground: his knees drawn up and a little apart, his
+                        // soles before him, his hands on his knees.
                         setPose("thigh_l", bench ? glm::vec3(-104.f, -8.f, 0.f)
-                                                 : glm::vec3(-95.f, -38.f, 14.f));
+                                                 : glm::vec3(-138.f, -10.f, 6.f));
                         setPose("thigh_r", bench ? glm::vec3(-104.f, 8.f, 0.f)
-                                                 : glm::vec3(-95.f, 38.f, -14.f));
-                        setPose("shin_l", glm::vec3(bench ? 104.f : 128.f, 0.f, 0.f));
-                        setPose("shin_r", glm::vec3(bench ? 104.f : 128.f, 0.f, 0.f));
-                        setPose("foot_l", glm::vec3(-18.f, 0.f, 0.f));
-                        setPose("foot_r", glm::vec3(-18.f, 0.f, 0.f));
+                                                 : glm::vec3(-138.f, 10.f, -6.f));
+                        setPose("shin_l", glm::vec3(bench ? 104.f : 82.f, 0.f, 0.f));
+                        setPose("shin_r", glm::vec3(bench ? 104.f : 82.f, 0.f, 0.f));
+                        setPose("foot_l", glm::vec3(bench ? -18.f : 40.f, 0.f, 0.f));
+                        setPose("foot_r", glm::vec3(bench ? -18.f : 40.f, 0.f, 0.f));
                         setPose("spine", glm::vec3(9.f, 0.f, 0.f));
                         setPose("chest", glm::vec3(7.f, 0.f, 0.f));
                         const float turn = std::clamp(glm::degrees(headYaw), -80.f, 80.f);

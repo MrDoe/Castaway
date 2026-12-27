@@ -274,6 +274,7 @@ struct SophiaMind {
     glm::vec3 poseLastOffset { 0.f }, poseFromOffset { 0.f };
     const void* poseClip = nullptr;
     float poseFade = 0.f;        // seconds of it left
+    float poseFadeLength = 1.f;  // of this many
 };
 
 // One scripted playthrough (see game_script.cpp for the commands).

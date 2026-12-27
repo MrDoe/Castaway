@@ -108,6 +108,12 @@ float App::supportTopAt(float x, float z, float nearY, int skipMicro)
         return terr; // heightfield above the window (or invalid): settle to it
     const bool terrIn = terr > lo;
     const float scanLo = terrIn ? terr + 0.12f : lo;
+    //  - but for the floor of a thing one gets into (a layer that is `hollow`:
+    //    the dinghy): that is where she sits, however close the sand under it.
+    bool boat = false;
+    for (int c = 0; c < ncand && terrIn; ++c)
+        boat = boat || m_microOccluders[cand[c]].closes;
+    const float floorLo = boat ? terr + 0.02f : scanLo;
     const auto worldCellAt = [this](const glm::vec3& p) {
         // Foliage (mat 8) is not ground: a walker must never come to rest on
         // a canopy the support scan mistook for a floor.
@@ -120,14 +126,14 @@ float App::supportTopAt(float x, float z, float nearY, int skipMicro)
         return (cell.solid && cell.mat != 8) ? c : glm::ivec3(-1);
     };
     float prevAir = hi + 0.05f;
-    for (float y = hi; y >= scanLo; y -= 0.05f) {
+    for (float y = hi; y >= floorLo; y -= y > scanLo ? 0.05f : 0.02f) {
         const glm::vec3 p(x, y, z);
-        const glm::ivec3 wc = worldCellAt(p);
+        const glm::ivec3 wc = y >= scanLo ? worldCellAt(p) : glm::ivec3(-1);
         if (wc.x >= 0)
             return (float(wc.y + 1) * vf::voxel::VOXEL - 0.5f * vf::voxel::WORLD);
         int micro = -1;
         for (int c = 0; c < ncand; ++c)
-            if (microFieldSolidAt(cand[c], p)) {
+            if ((y >= scanLo || m_microOccluders[cand[c]].closes) && microFieldSolidAt(cand[c], p)) {
                 micro = int(cand[c]);
                 break;
             }

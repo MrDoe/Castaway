@@ -1428,7 +1428,8 @@ void App::updateGame(float dt)
         }
         const vf::voxel::SolidTest solid = gameSolid(g.player.pos);
         // geometry can arrive around the body (a layer hot-reload): lift it out
-        if (!g.player.onTrunk &&
+        // (not off his seat: the dinghy's tubes stand round him there)
+        if (!g.player.onTrunk && !g.sitting &&
             vf::game::boxBlocked(solid, g.player.pos, g.data.player.radius,
                                  g.data.player.height))
             g.player.unstick(solid, g.data.player);
@@ -1458,7 +1459,7 @@ void App::updateGame(float dt)
                                              : vf::game::leanOverShoulder(m_camera.yaw - g.sitYaw, m_camera.pitch);
             const float ahead = vf::game::kNeckToEyes + lean;
             m_camera.pos = g.sitPos + glm::vec3(std::cos(m_camera.yaw) * ahead,
-                                                g.data.player.eye * 0.62f + lean,
+                                                g.data.player.eye * seatedEye(heSitsOnLog()) + lean,
                                                 std::sin(m_camera.yaw) * ahead);
         }
         if (g.staging) {

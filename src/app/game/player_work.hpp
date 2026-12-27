@@ -8,6 +8,8 @@ namespace vf::app {
 inline constexpr float kSophiaMadeAt = 1.15f, kPlayerMadeAt = 1.6f;
 inline float sophiaSize(float scale) { return scale / kSophiaMadeAt; }
 inline float playerSize(float eye) { return eye / kPlayerMadeAt; }
+// His eyes over his seat, as a share of their height as he stands: on the log, on the ground.
+inline float seatedEye(bool log) { return log ? 0.62f : 0.50f; }
 
 inline constexpr float kWorkStroke = 0.62f; // one blow that can be watched (s)
 inline constexpr float kWorkImpact = 0.55f * kWorkStroke; // from the swing's start to the hit

@@ -34,6 +34,7 @@ constexpr float kEaseIn = 0.9f;    // s from where it lay to where her hands hav
 constexpr float kSettles = 0.45f;  // s from her hands to its place at her hip
 constexpr float kStrapUp = 0.022f; // m the strap lies over the measured ground
 constexpr float kPoseFade = 0.3f;  // s from one pose into the next
+constexpr float kSitDown = 0.9f;   // s from standing onto the ground
 
 float eased(float t)
 {
@@ -442,8 +443,10 @@ void App::sophiaBagShow(float dt)
 }
 
 // A clip begins and ends at once: over a few frames her joints go from where
-// they were to where it has them. (Only where she keeps her place: from sitting
-// to standing there is a clip.)
+// they were to where it has them. Sitting down on the ground takes her longer.
+// From sitting to standing there is a clip, whose place for her body counts from
+// the ground she sits on: there her body stays where it is, and what it counts
+// from moves.
 void App::sophiaFadePose(Behaviour& b, float dt)
 {
     SophiaMind& m = m_game.mind;
@@ -460,11 +463,22 @@ void App::sophiaFadePose(Behaviour& b, float dt)
         m.poseClip = clip;
         return;
     }
-    if (clip != m.poseClip && m.poseLast.size() == n &&
-        glm::distance(b.bodyOffset, m.poseLastOffset) < 0.12f) {
-        m.poseFrom = m.poseLast;
-        m.poseFromOffset = m.poseLastOffset;
-        m.poseFade = kPoseFade;
+    const auto isClip = [&](const void* p, const char* name) {
+        for (const auto& c : m_microClips[size_t(m_sophiaMicro)])
+            if (c.get() == p)
+                return c->name == name;
+        return false;
+    };
+    if (clip != m.poseClip && m.poseLast.size() == n) {
+        const bool rises = isClip(clip, "stand") || isClip(m.poseClip, "stand");
+        const bool sits = !rises && isClip(clip, "sit");
+        if (rises)
+            b.offset += b.rot * (m.poseLastOffset - b.bodyOffset);
+        if (rises || sits || glm::distance(b.bodyOffset, m.poseLastOffset) < 0.12f) {
+            m.poseFrom = m.poseLast;
+            m.poseFromOffset = rises ? b.bodyOffset : m.poseLastOffset;
+            m.poseFade = m.poseFadeLength = sits ? kSitDown : kPoseFade;
+        }
     }
     m.poseClip = clip;
     std::vector<glm::mat3> local(n);
@@ -473,7 +487,7 @@ void App::sophiaFadePose(Behaviour& b, float dt)
         local[k] = up >= 0 ? glm::transpose(b.boneRot[size_t(up)]) * b.boneRot[k] : b.boneRot[k];
     }
     if (m.poseFade > 0.f && m.poseFrom.size() == n) {
-        const float w = eased(1.f - m.poseFade / kPoseFade);
+        const float w = eased(1.f - m.poseFade / m.poseFadeLength);
         m.poseFade -= dt;
         for (size_t k = 0; k < n; ++k)
             local[k] = glm::mat3_cast(glm::slerp(m.poseFrom[k], glm::quat_cast(local[k]), w));

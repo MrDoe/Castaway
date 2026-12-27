@@ -431,7 +431,7 @@ void App::gamePlacePlayer()
         g.sitYaw = glm::radians(g.data.openingYawDeg);
         g.sitting = true;
         g.player.settleView();
-        m_camera.pos = seat + glm::vec3(0.f, g.data.player.eye * 0.62f, 0.f);
+        m_camera.pos = seat + glm::vec3(0.f, g.data.player.eye * seatedEye(false), 0.f);
         m_camera.yaw = g.sitYaw;
         m_camera.pitch = -0.2f;
         g.openingTalkIn = g.data.openingTalkAfter;

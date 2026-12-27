@@ -9,7 +9,7 @@
   "spawn": { "pos": [-3.9, -0.8, -36.9], "yaw": 180 },
   // A new game opens with both still sitting in the limp dinghy as she comes in through the
   // shallows, her bow on the sand: he aft, she at the bow and turned to him; the first talk starts by itself.
-  "opening": { "seat": [-6.0, -37.99], "yaw": 50, "talkAfter": 4 },
+  "opening": { "seat": [-5.93, -38.12], "yaw": 62, "talkAfter": 4 },
   // The game starts at 17:00; a game minute passes in 0.6 seconds. Dusk is from
   // 17:30 on; the evening goes on by itself into the night, which holds until he
   // sleeps. Lighting the great lamp hurries it along.
@@ -530,7 +530,7 @@
       "effects": [ { "sound": "drawer" }, { "message": "@drawer_open" } ]
     },
     {
-      "id": "sophia_talk", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_talk", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Talk to her",
       "effects": [
         { "message": "@dinghy_ashore" },
@@ -543,7 +543,7 @@
     // the "facts" into her own words, in answer to "he"; without one her recordings
     // play and the "message" is shown.
     {
-      "id": "sophia_hint", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_hint", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Ask her about the island",
       "needs": ["done:sophia_talk"],
       "effects": [],
@@ -555,7 +555,7 @@
       }
     },
     {
-      "id": "sophia_plan", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_plan", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Plan with her",
       "needs": ["done:sophia_talk"],
       "missing": "@talk_first",
@@ -571,7 +571,7 @@
       }
     },
     {
-      "id": "sophia_water", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_water", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Show her the bottle",
       "needs": ["item:bottle"],
       "missing": "She eyes your empty hands. 'Bring me something worth filling first.'",
@@ -587,7 +587,7 @@
       }
     },
     {
-      "id": "sophia_keeper", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_keeper", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Tell her about the tape",
       "needs": ["done:radio"],
       "missing": "She shrugs at the sea. 'No tape, no keeper stories. The cottage radio first.'",
@@ -603,7 +603,7 @@
       }
     },
     {
-      "id": "sophia_lamp", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_lamp", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Plan the lamp",
       "needs": ["done:windmill"],
       "missing": "She shakes her head. 'No power, no lamp. The windmill first.'",
@@ -619,7 +619,7 @@
       }
     },
     {
-      "id": "sophia_evening", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_evening", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Talk with her",
       "overChat": true,
       "needs": ["sophia_evening_ready"],
@@ -636,7 +636,7 @@
     },
     // the fire-side courtship: each opens once its moment holds
     {
-      "id": "sophia_fire_ask", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_fire_ask", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Ask her about home",
       "overChat": true,
       "needs": ["love:warm", "fire:lit"],
@@ -645,7 +645,7 @@
       "effects": []
     },
     {
-      "id": "sophia_fire_ask_his", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_fire_ask_his", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Tell her about your home",
       "overChat": true,
       "needs": ["love:warm", "fire:lit", "done:sophia_fire_ask"],
@@ -654,7 +654,7 @@
       "effects": []
     },
     {
-      "id": "sophia_fire_silence", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_fire_silence", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Sit in silence with her",
       "overChat": true,
       "needs": ["love:close", "fire:lit", "done:sophia_fire_ask_his"],
@@ -662,7 +662,7 @@
       "effects": []
     },
     {
-      "id": "sophia_share_meal", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_share_meal", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Share your meal with her",
       "overChat": true,
       "needs": ["done:cooked", "love:close"],
@@ -671,7 +671,7 @@
       "effects": []
     },
     {
-      "id": "sophia_kiss", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_kiss", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Kiss her",
       "overChat": true,
       "repeat": true,
@@ -682,7 +682,7 @@
       "effects": [ { "flag": "done:sophia_kiss" }, { "stage": "kiss" } ]
     },
     {
-      "id": "sophia_hug", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_hug", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Hug her",
       "overChat": true,
       "repeat": true,
@@ -694,7 +694,7 @@
       "effects": [ { "stage": "hug" } ]
     },
     {
-      "id": "sophia_arm", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_arm", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Put your arm around her",
       "overChat": true,
       "repeat": true,
@@ -706,7 +706,7 @@
       "effects": [ { "stage": "arm" } ]
     },
     {
-      "id": "sophia_ambient", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_ambient", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Talk with her",
       "needs": ["done:sophia_talk"],
       "missing": "@talk_first",
@@ -722,7 +722,7 @@
     {
       // (with the AI chat there, only the two entries marked withChat are in her ring: all
       // else is said and asked for by talking to her)
-      "id": "sophia_livechat", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.8,
+      "id": "sophia_livechat", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.8,
       "prompt": "Talk freely", "withChat": true,
       "needs": ["done:sophia_talk"],
       "missing": "@talk_first",
@@ -730,7 +730,7 @@
     },
     {
       // opens the bag: what becomes of a gift stands in sophia.give
-      "id": "sophia_give", "layer": "sophia", "pos": [-5.6, 0.0, -37.35], "radius": 0.7,
+      "id": "sophia_give", "layer": "sophia", "pos": [-5.68, 0.0, -36.99], "radius": 0.7,
       "prompt": "Give her ...", "withChat": true, "repeat": true,
       "effects": []
     },
@@ -1258,8 +1258,8 @@
         "spot": [18.0, -4.2], "face": [18.0, -2.0], "message": "@she_waits_windmill" },
       { "id": "go_fire", "label": "camp fire", "needs": ["done:sophia_talk"], "goto": true, "hint": "go to the camp fire and wait beside it when he asks you to (or says to meet him there)", "phrases": ["campfire", "camp fire", "bonfire", "go to the fire", "fire pit"],
         "spot": [-5.66, -17.19], "face": [-6.5, -16.0], "clip": "bench", "message": "@she_sits_fire" },
-      { "id": "go_jetty", "label": "jetty", "needs": ["done:sophia_talk"], "goto": true, "hint": "go to the jetty on the north shore and wait at its root when he asks you to (or says to meet him there)", "phrases": ["jetty", "pier", "dock"],
-        "spot": [-2.0, -18.6], "face": [-2.0, -24.5], "clip": "sit", "message": "@she_sits_jetty" },
+      { "id": "go_jetty", "label": "jetty", "needs": ["done:sophia_talk"], "goto": true, "hint": "go to the jetty on the north shore and sit on the sand before it when he asks you to (or says to meet him there)", "phrases": ["jetty", "pier", "dock"],
+        "spot": [-2.15, -28.4], "face": [-2.15, -40.0], "clip": "sit", "message": "@she_sits_jetty" },
       // Her morning swim off the north beach, or when he asks and she feels like it: through the points
       // (x, z) and back to the last one. It wets her hair, and she brushes it where she comes ashore.
       { "id": "swim", "needs": ["done:sophia_talk"], "idleOk": true, "hint": "go for a swim off the north beach", "phrases": ["swim", "bathe", "a dip", "into the sea", "into the water", "schwimm", "baden"],
@@ -1340,7 +1340,7 @@
         "message": "@she_sits_fire" },
       { "id": "sit_jetty", "label": "jetty", "needs": ["done:sophia_talk"], "goto": true, "idleOk": true, "eases": { "tired": "" },
         "hint": "sit at the jetty looking at the sea for a while", "phrases": ["look at the sea", "watch the sea"],
-        "spot": [-2.0, -18.6], "face": [-2.0, -24.5], "clip": "sit", "holdSeconds": 120,
+        "spot": [-2.15, -28.4], "face": [-2.15, -40.0], "clip": "sit", "holdSeconds": 120,
         "why": ["'I want to look at the sea for a while. The jetty, if you need me.'"],
         "message": "@she_sits_jetty" },
       // moments close together: each has its hearts, the hug and the arm their moment as well
