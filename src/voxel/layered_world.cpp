@@ -321,7 +321,9 @@ bool LayeredWorld::parseAndComputeDirty(bool& outFull, std::vector<int>& outDirt
         return sig;
     };
 
-    addSig(m_manifestPath);
+    // by its name in `dir`: a relative path would get the folder twice, count as
+    // changed on every poll and rebuild the world without end (binary releases)
+    addSig(m_manifestPath.substr(dir.size()));
 
     // per-layer record AABB + enabled-state + content signature, used to
     // derive the dirty chunk set for incremental rebuilds.
@@ -637,6 +639,18 @@ bool LayeredWorld::parseAndComputeDirty(bool& outFull, std::vector<int>& outDirt
     return true;
 }
 
+bool LayeredWorld::changed(const Signature& s)
+{
+    std::error_code ec;
+    const auto sz = static_cast<unsigned long long>(std::filesystem::file_size(s.path, ec));
+    return ec || sigOf(s.path) != s.mtime || sz != s.size;
+}
+
+bool LayeredWorld::changedOnDisk() const
+{
+    return std::any_of(m_signatures.begin(), m_signatures.end(), changed);
+}
+
 LayeredWorld::ReloadResult LayeredWorld::reloadIfChanged(glm::vec3 cam)
 {
     if (!m_loaded)
@@ -652,10 +666,7 @@ LayeredWorld::ReloadResult LayeredWorld::reloadIfChanged(glm::vec3 cam)
     if (m_rebuildRunning)
         return kNone;
     for (const Signature& s : m_signatures) {
-        std::error_code ec;
-        unsigned long long sz = static_cast<unsigned long long>(
-            ec ? 0ull : std::filesystem::file_size(s.path, ec));
-        if (ec || sigOf(s.path) != s.mtime || sz != s.size) {
+        if (changed(s)) {
             spdlog::info("layered_world: '{}' changed on disk, rebuilding", s.path);
             bool full = true;
             std::vector<int> dirty;

@@ -63,6 +63,8 @@ public:
     // when a background rebuild was kicked (poll consumeRebuild() each frame).
     enum ReloadResult { kNone, kSyncDone, kStartedAsync };
     ReloadResult reloadIfChanged(glm::vec3 cam);
+    // Has the manifest or a layer file changed since it was read?
+    bool changedOnDisk() const;
 
     // Force a (camera-priority) rebuild, e.g. after a GUI layer toggle.
     void requestReload(glm::vec3 cam, bool full = true);
@@ -212,6 +214,7 @@ private:
         unsigned long long mtime = 0;                      // nanoseconds since epoch
         unsigned long long size = 0;
     };
+    static bool changed(const Signature& s);
     std::vector<Signature> m_signatures;
 
     // parsed-layer cache: file -> (content sig, records). Reloads re-parse only
