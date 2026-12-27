@@ -95,8 +95,6 @@ An Xbox-style gamepad works too: left stick walk, right stick look, `A` jump, `B
 tools, `Start` pause, `Back` mission book; on the d-pad the torch (up), a drink (down)
 and a meal (left).
 
-There are three saved games, chosen under **Saved games** on the main menu.
-
 ## Licence
 
 Free for private and other noncommercial use, **no commercial use**:
