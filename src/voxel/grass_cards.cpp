@@ -73,13 +73,47 @@ int grassBiomeAt(float x, float z, int mat, float blur)
     return bn < 0.54f ? 0 : bn < 0.62f ? 1 : bn < 0.70f ? 2 : 3;
 }
 
+bool grassFreshAt(float x, float z, float blur)
+{
+    return vnoise(x, z, 24.0f, 812u) + blur * 0.12f > 0.69f;
+}
+
 bool grassStalksAt(float x, float z)
 {
     return vnoise(x, z, 38.0f, 555u) > 0.73f;
 }
 
+int grassKindAt(float x, float z, float blur)
+{
+    const float n = vnoise(x, z, 21.0f, 941u) + blur * 0.10f;
+    const float m = vnoise(x, z, 27.0f, 977u) + blur * 0.10f;
+    return n > 0.62f ? kSoftGrassLayer : n < 0.34f ? kBroadGrassLayer : m > 0.63f ? kEarsGrassLayer : kOldGrassLayer;
+}
+
+float grassHeightAt(float x, float z)
+{
+    // broad patches with a fairly quick change between them, and a little unrest in each
+    const float n = vnoise(x, z, 15.0f, 601u);
+    const float step = std::clamp((n - 0.30f) / 0.40f, 0.0f, 1.0f);
+    const float patch = step * step * (3.0f - 2.0f * step);
+    return 0.60f + 0.78f * patch + 0.24f * (vnoise(x, z, 3.5f, 602u) - 0.5f);
+}
+
+float grazedAt(const GrassPasture& pasture, float x, float z)
+{
+    float most = 0.0f;
+    const float ragged = 0.30f * (vnoise(x, z, 2.6f, 603u) - 0.5f);
+    for (const glm::vec4& g : pasture.grounds) {
+        const float d = std::hypot(x - g.x, z - g.y) / std::max(g.z, 0.1f) + ragged;
+        const float k = std::clamp((1.0f - d) / 0.35f, 0.0f, 1.0f);
+        most = std::max(most, g.w * k * k * (3.0f - 2.0f * k));
+    }
+    return most;
+}
+
 std::vector<GrassCard> buildGrassCards(const GrassCardLayerFn& layerForCard,
-                                       float spacing, int perCell, const glm::vec4* region)
+                                       float spacing, int perCell, const glm::vec4* region,
+                                       const GrassPasture& pasture)
 {
     std::vector<GrassCard> out;
     const HeightMap& hm = sharedHeightmap();
@@ -126,13 +160,22 @@ std::vector<GrassCard> buildGrassCards(const GrassCardLayerFn& layerForCard,
         // In some stretches (about a third of the isle) the old ground cover grows in
         // place of most of it: the nandina stalks, dense, with only a few flowers.
         const bool stalks = grassStalksAt(x, z);
-        if (sheet && hash01(id, 11u) > (stalks ? 0.4f : 1.0f) * bio.sheetDensity * 0.27f *
-                                          (0.35f + 1.1f * vnoise(x, z, 9.0f, 90u))) {
-            const float share = stalks ? 0.6f : bio.oldShare * 0.75f * (0.55f + 0.9f * vnoise(x, z, 14.0f, 77u));
-            if (hash01(id, 15u) >= share)
-                continue;
+        const bool fresh = grassFreshAt(x, z, hash01(id, 18u) - 0.5f);
+        // Where the sheep are, the meadow is bitten down, and most of its flowers with it.
+        const float grazed = grazedAt(pasture, x, z);
+        if (grazed > 0.9f)
+            continue; // trodden or burnt bare
+        const float tall = grassHeightAt(x, z) * (1.0f - grazed);
+        bool turf = false;
+        if (sheet && hash01(id, 11u) > (stalks ? 0.4f : 1.0f) * bio.sheetDensity * (fresh ? 0.17f : 0.27f) *
+                                          (0.35f + 1.1f * vnoise(x, z, 9.0f, 90u)) * (1.0f - 1.4f * grazed)) {
+            const bool leafy = stalks && grazed < 0.1f; // (sheep leave no thicket)
+            const float share = leafy ? 0.6f : std::max(bio.oldShare * 0.74f * (0.65f + 0.8f * vnoise(x, z, 14.0f, 77u)), 1.5f * grazed);
             sheet = false;
-            cardLayer = stalks ? kNandinaLayer : kOldGrassLayer;
+            // between the tufts no bare ground: a low, dense turf
+            turf = hash01(id, 15u) >= share;
+            cardLayer = turf ? kSoftGrassLayer
+                        : leafy ? kNandinaLayer : grassKindAt(x, z, hash01(id, 21u) - 0.5f);
         }
 
         const glm::vec2 g = hm.gradient(x, z);
@@ -140,11 +183,24 @@ std::vector<GrassCard> buildGrassCards(const GrassCardLayerFn& layerForCard,
         const float ang = hash01(id, 2u) * 6.2831853f;
         // Wide length/width ranges: a meadow has tall seed heads and short
         // cut blades side by side, not a uniform carpet.
-        float len = (0.20f + 0.62f * hash01(id, 3u) * hash01(id, 3u)) *
-                    (sheet ? 1.0f : bio.oldLen);
+        float len = ((fresh ? 0.24f : 0.20f) + (fresh ? 0.78f : 0.62f) * hash01(id, 3u) * hash01(id, 3u)) *
+                    (sheet ? 1.0f : bio.oldLen * tall);
         float wid = 0.018f + 0.050f * hash01(id, 4u);
         float lean = 0.05f + 0.28f * hash01(id, 5u);
         float layerCode = float(cardLayer);
+        if (cardLayer == kOldGrassLayer) {
+            // one of its three tufts of fine blades (tools/draw_grass_tufts.py), a
+            // third as wide as tall like the picture's, some slimmer, some fuller
+            wid = len * (0.24f + 0.18f * hash01(id, 4u));
+            layerCode += float(5 + int(2.999f * hash01(id, 19u))) * 0.125f;
+        } else if (cardLayer >= kSoftGrassLayer && cardLayer <= kBroadGrassLayer) {
+            if (turf)
+                len = (0.10f + 0.09f * hash01(id, 3u)) * (0.75f + 0.25f * tall);
+            else if (cardLayer == kEarsGrassLayer)
+                len = std::max(len * 1.10f, 0.30f * tall);
+            wid = turf ? len * (0.75f + 0.50f * hash01(id, 4u)) : len * (0.34f + 0.20f * hash01(id, 4u));
+            layerCode += float(5 + int(2.999f * hash01(id, 19u))) * 0.125f;
+        }
         if (sheet) {
             // One table for both sheets: plant, weight, height range (m). Cells
             // are square, so a card is as wide as it is tall.
@@ -176,7 +232,7 @@ std::vector<GrassCard> buildGrassCards(const GrassCardLayerFn& layerForCard,
             size_t k = 0;
             for (float acc = w[0]; k + 1 < kN && pick >= acc; acc += w[++k]) {}
             const Plant& pl = kPlants[k];
-            len = pl.lo + (pl.hi - pl.lo) * hash01(id, 3u);
+            len = (pl.lo + (pl.hi - pl.lo) * hash01(id, 3u)) * (0.35f + 0.65f * tall);
             wid = len * (0.75f + 0.5f * hash01(id, 13u));
             lean = (pl.lo > 0.5f ? 0.22f : 0.10f) * hash01(id, 5u);
             const int variant = hash01(id, 14u) < 0.5f ? pl.layerA : pl.layerB;
@@ -200,10 +256,16 @@ std::vector<GrassCard> buildGrassCards(const GrassCardLayerFn& layerForCard,
         // and some dark tufts: about one card in three is dried out, one in six is dark.
         glm::vec3 tone(0.92f, 1.00f, 0.78f); // the green of the living blades
         const float dry = hash01(id, 17u);
-        if (dry < 0.32f)
+        if (turf)
+            tone = glm::vec3(0.62f, 0.78f, 0.52f) * (dry < 0.12f ? glm::vec3(1.7f, 1.4f, 1.3f) : glm::vec3(1.0f)); // in the others' shade
+        else if (dry < 0.32f)
             tone = glm::vec3(1.70f, 1.52f, 1.22f); // dry, grey-beige straw
         else if (dry > 0.84f)
             tone = glm::vec3(0.52f, 0.86f, 0.62f); // dark green tufts
+        // the fresh stretches: no straw, and bright enough to undo grass.frag's olive
+        // (its multiplier is 0.27 0.28 0.38 where it was 0.84 0.92 0.76)
+        if (fresh && !turf)
+            tone = glm::vec3(3.11f, 3.29f, 2.00f);
         c.tintMat = glm::vec4(bio.tint[0] * tone.x * (0.90f + 0.20f * hash01(id, 7u)),
                               bio.tint[1] * tone.y * (0.94f + 0.12f * hash01(id, 8u)),
                               bio.tint[2] * tone.z * (0.88f + 0.24f * hash01(id, 9u)), float(mat));

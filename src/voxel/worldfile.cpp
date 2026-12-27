@@ -521,6 +521,30 @@ bool loadManifest(const std::string& path, std::vector<WorldLayer>& out)
                         j.str(layer.meshSource);
                     else if (k == "meshUp")
                         j.str(layer.meshUp);
+                    else if (k == "fur")
+                        j.str(layer.fur);
+                    else if (k == "variant")
+                        j.str(layer.variant);
+                    else if (k == "hollow")
+                        j.boolean(layer.hollow);
+                    else if (k == "looks") {
+                        if (!j.eat('['))
+                            return false;
+                        while (!j.peek(']')) {
+                            std::string look;
+                            if (!j.str(look))
+                                return false;
+                            layer.looks.push_back(std::move(look));
+                            if (!j.eat(','))
+                                break;
+                        }
+                        j.eat(']');
+                    }
+                    else if (k == "weathered") {
+                        if (!j.num(layer.weathered))
+                            return false;
+                        layer.weathered = glm::clamp(layer.weathered, 0.f, 1.f);
+                    }
                     else if (k == "pos") {
                         if (!j.eat('['))
                             return false;
@@ -1133,6 +1157,63 @@ WindTuning loadWindTuning(const std::string& path)
     return out;
 }
 
+PastureTuning loadPastureTuning(const std::string& path)
+{
+    PastureTuning out;
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f)
+        return out;
+    std::string text;
+    char buf[4096];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
+        text.append(buf, n);
+    std::fclose(f);
+
+    Json j{ text };
+    if (!j.eat('{'))
+        return out;
+    while (!j.peek('}') && j.i < text.size()) {
+        std::string key;
+        if (!j.str(key) || !j.eat(':'))
+            break;
+        if (key == "pasture" && j.eat('{')) {
+            while (!j.peek('}') && j.i < text.size()) {
+                std::string k;
+                float v = 0.0f;
+                if (!j.str(k) || !j.eat(':'))
+                    return out;
+                if (k == "flock" && j.str(out.flock)) {
+                } else if (k == "radius" && j.num(v))
+                    out.radius = std::clamp(v, 0.5f, 60.0f);
+                else if (k == "cut" && j.num(v))
+                    out.cut = std::clamp(v, 0.0f, 0.9f);
+                else if (k == "trodden" && j.eat('[')) {
+                    while (j.eat('[')) {
+                        std::array<float, 4> spot { 0.f, 0.f, 1.f, 0.4f };
+                        for (float& s : spot)
+                            if (j.num(s))
+                                j.eat(',');
+                        out.trodden.push_back(spot);
+                        if (!j.eat(']') || !j.eat(','))
+                            break;
+                    }
+                    j.eat(']');
+                }
+                else
+                    j.skipValue();
+                if (!j.eat(','))
+                    break;
+            }
+            break;
+        }
+        j.skipValue();
+        if (!j.eat(','))
+            break;
+    }
+    return out;
+}
+
 bool loadSunManifest(const std::string& path, float& elev, float& azim)
 {
     std::FILE* f = std::fopen(path.c_str(), "rb");
@@ -1532,6 +1613,29 @@ bool writeManifest(const std::string& path, const std::vector<WorldLayer>& layer
             std::fprintf(f, ", \"meshSource\": \"%s\"", l.meshSource.c_str());
         if (!l.meshUp.empty())
             std::fprintf(f, ", \"meshUp\": \"%s\"", l.meshUp.c_str());
+        if (!l.fur.empty())
+            std::fprintf(f, ", \"fur\": \"%s\"", l.fur.c_str());
+        // `weathered` is LOADED by parseWorldLayer, so it must be written
+        // here too, or one app rewrite silently cleans the survivor back up.
+        if (l.weathered > 0.f)
+            std::fprintf(f, ", \"weathered\": %.2f", l.weathered);
+        if (l.hollow)
+            std::fprintf(f, ", \"hollow\": true");
+        if (!l.looks.empty()) {
+            std::fprintf(f, ", \"looks\": [");
+            for (size_t k = 0; k < l.looks.size(); ++k)
+                std::fprintf(f, "%s\"%s\"", k ? ", " : "", l.looks[k].c_str());
+            std::fprintf(f, "]");
+        }
+        if (!l.variant.empty()) { // a name somebody typed: any character may stand in it
+            std::string name;
+            for (char c : l.variant) {
+                if (c == '"' || c == '\\')
+                    name.push_back('\\');
+                name.push_back(c);
+            }
+            std::fprintf(f, ", \"variant\": \"%s\"", name.c_str());
+        }
         std::fprintf(f, " }%s\n", i + 1 < layers.size() ? "," : "");
     }
     std::fprintf(f, "  ]");
@@ -1853,8 +1957,6 @@ std::string uiSettingsToJson(const UiSettings& u)
     std::string b;
     uiNum(b, "renderFlags", u.renderFlags);
     uiStr(b, "backend", u.backend);
-    uiNum(b, "taa", u.taa);
-    uiNum(b, "volFog", u.volFog);
     uiNum(b, "motionBlur", u.motionBlur);
     uiNum(b, "dof", u.dof);
     uiNum(b, "linearFx", u.linearFx);
@@ -1970,7 +2072,6 @@ bool loadUiManifest(const std::string& path, UiSettings& out)
             return true;
         };
         if (field("renderFlags", out.renderFlags) ||
-            field("taa", out.taa) || field("volFog", out.volFog) ||
             field("motionBlur", out.motionBlur) || field("dof", out.dof) ||
             field("linearFx", out.linearFx) || field("autoExposure", out.autoExposure) ||
             field("exposure", out.exposure) || field("tonemapLook", out.tonemapLook) ||
@@ -2026,7 +2127,6 @@ bool mergeUiManifest(const std::string& path, const UiSettings& patch)
         if (!p.empty()) dst = p;
     };
     num(patch.renderFlags, cur.renderFlags); str(patch.backend, cur.backend);
-    num(patch.taa, cur.taa); num(patch.volFog, cur.volFog);
     num(patch.motionBlur, cur.motionBlur); num(patch.dof, cur.dof);
     num(patch.linearFx, cur.linearFx); num(patch.autoExposure, cur.autoExposure);
     num(patch.exposure, cur.exposure); num(patch.tonemapLook, cur.tonemapLook);

@@ -108,7 +108,7 @@ void App::runPreInputTestHooks()
                     const int i1 = (axis + 1) % 3;
                     const int i2 = (axis + 2) % 3;
                     const glm::ivec2 fb = viewportLogical();
-                    const float tanHalf = tanHalfFov60();
+                    const float tanHalf = viewTanHalfFov();
                     const float th = glm::radians(deg);
                     const glm::vec2 m0 = projectScreen(
                         giz.centre + giz.radius * giz.axis[i1], m_camera,
@@ -386,6 +386,27 @@ void App::runPreInputTestHooks()
                 m_layers.field().sampleWorld(vf::voxel::voxelCenter(v)).mat;
             m_hasSelection = true;
             spdlog::info("VF_TEST_SELECT {} {} {}", v.x, v.y, v.z);
+        }
+    }
+
+    // VF_TEST_SAVE_ANIM="layer[,clip]": run the world editor's
+    // save-pose-as-animation on a micro layer (the same entry point as the
+    // World panel's button), so a UI-only feature has a headless gate. Fires
+    // once the micro objects are built; loadMicroObjects() inside the save
+    // rebuilds them, so a --shot afterwards renders the clip-held pose.
+    if (const char* testSaveAnim = getenv("VF_TEST_SAVE_ANIM");
+        testSaveAnim && *testSaveAnim && m_layers.loaded() && !m_microBehaviours.empty()) {
+        static bool done = false;
+        if (!done) {
+            done = true;
+            std::string layer(testSaveAnim);
+            std::string clip = "pose";
+            if (const size_t comma = layer.find(','); comma != std::string::npos) {
+                clip = layer.substr(comma + 1);
+                layer.resize(comma);
+            }
+            if (!savePoseAsAnimation(layer, clip))
+                spdlog::warn("VF_TEST_SAVE_ANIM: save failed for '{}'", layer);
         }
     }
 

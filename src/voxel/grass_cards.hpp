@@ -19,8 +19,9 @@ namespace vf::voxel {
 // tools/pack_plant_sheet.py): four plants in a 2x2 grid. A card standing on it
 // picks one plant and is sized for it; the choice rides in the fractional part
 // of GrassCard::rootLayer.w, (cell + 1) / 8, which grass.frag unpacks.
-// The original grass tuft card ("grass" in cards.json), which the meadow sheets
-// are mixed with: it fills the ground between the sheets' clumps.
+// The grass tufts ("grass" in cards.json, tools/draw_grass_tufts.py), which the
+// meadow sheets are mixed with: they fill the ground between the sheets' clumps.
+// Three of them side by side, cells 4..6 of the layer code.
 constexpr int kOldGrassLayer = 57;
 // The nandina card, the ground cover the isle wore for a long time: long thin stalks of
 // golden and green leaflets. It grows in stretches of its own ("old grass" regions).
@@ -34,10 +35,15 @@ constexpr int kWildSheetLayer = 68;
 // not one picture; the renderer mirrors cards on top of that.
 constexpr int kMeadowSheetLayerB = 69;
 constexpr int kWildSheetLayerB = 70;
-// the layers that ride along with the meadow sheet: the other sheets and the original grass
+// More grasses drawn like the first (tools/draw_grass_tufts.py --kind), three tufts each:
+// a dense hair-fine one, one with ripe ears, one with broad leaves. Each fills stretches of its own.
+constexpr int kSoftGrassLayer = 71;
+constexpr int kEarsGrassLayer = 72;
+constexpr int kBroadGrassLayer = 73;
+// the layers that ride along with the meadow sheet: the other sheets and the grasses between them
 inline bool isPlantSheetCompanion(int layer)
 {
-    return (layer >= 68 && layer <= 70) || layer == kOldGrassLayer || layer == kNandinaLayer;
+    return (layer >= 68 && layer <= kBroadGrassLayer) || layer == kOldGrassLayer || layer == kNandinaLayer;
 }
 
 // 64 B, four vec4s, matching the shader's gCards[] layout.
@@ -68,10 +74,25 @@ using GrassCardLayerFn = std::function<int(float x, float z, int mat,
 // Which kind of meadow grows at a place: 0 dry pasture, 1 flower meadow, 2 clover
 // lawn, 3 tall lush grass. `blur` (-0.05..0.05) roughens the borders.
 int grassBiomeAt(float x, float z, int mat, float blur);
+// Whether the meadow here wears the earlier fresh green (bright, a little taller, no
+// straw) instead of the olive one. `blur` as for grassBiomeAt.
+bool grassFreshAt(float x, float z, float blur);
 // Whether the old nandina stalks take the place of most of the meadow here.
 bool grassStalksAt(float x, float z);
+// The atlas layer of the grass that fills this stretch, and how tall the meadow
+// stands here against its usual (0.55 low .. 1.5 high): both in broad patches.
+int grassKindAt(float x, float z, float blur);
+float grassHeightAt(float x, float z);
+// Where the grass is kept low, by animals that graze or by feet: x, z, the radius (m)
+// and what share of the height is gone in the middle.
+struct GrassPasture {
+    std::vector<glm::vec4> grounds;
+};
+// The share of the height that is gone here; the edge of a ground is uneven.
+float grazedAt(const GrassPasture& pasture, float x, float z);
 std::vector<GrassCard> buildGrassCards(const GrassCardLayerFn& layerForCard,
                                        float spacing = 0.15f, int perCell = 3,
-                                       const glm::vec4* region = nullptr);
+                                       const glm::vec4* region = nullptr,
+                                       const GrassPasture& pasture = {});
 
 } // namespace vf::voxel

@@ -13,11 +13,14 @@
 // world/micro boundary fall out of a distance comparison instead of a depth
 // attachment, and it is why no edit to the splat or water pass is needed.
 #include "voxel/lamp_shadow.hpp"
+#include <cstddef>
+#include <cstring>
 #include <array>
 #include "rhi/context.hpp"
 #include "rhi/resources.hpp"
 #include "render/svo_pass.hpp" // RaymarchPush (same camera push layout)
 #include "voxel/micro_svo.hpp"
+#include "voxel/glb_mesh.hpp"
 #include "voxel/mesh_lod.hpp"
 #include "voxel/worldfile.hpp"
 #include <cstdint>
@@ -51,6 +54,9 @@ public:
     // show it - this is its only live rotation.
     void setWorldRotation(size_t worldIndex, glm::mat3 R, glm::vec3 pivot,
                           bool active);
+
+    // A lamp without power: nothing on this micro world glows.
+    void setWorldDark(size_t worldIndex, bool dark);
 
     // Set the AUTONOMOUS BEHAVIOUR's transform of one micro world: an
     // offset and a rotation about a pivot. Same contract as the Move offset
@@ -92,11 +98,94 @@ public:
     // All meshes at once, as (world index, corners): the shared buffer is built and
     // uploaded one time, not once per mesh.
     void setMeshes(const std::vector<std::pair<size_t, std::vector<glm::vec4>>>& meshes);
+    // The studio's reference projection for one world (studio_reference.cpp):
+    // three rows of the map from the REST vertex position (aPos) to homogeneous
+    // picture pixel coordinates, plus info = (mix, rest-world camera xyz). A
+    // mix of 0 disables the projection (the mesh shader leaves the albedo).
+    void setReferenceProjection(size_t worldIndex, const glm::vec4 rows[3],
+                                const glm::vec4& info);
+    // The studio's reference picture, sampled by the mesh projection (set 2).
+    // VK_NULL_HANDLE = the 1x1 black dummy.
+    void setReferenceTexture(VkImageView view);
     // All mesh corners in one buffer, for the relight pass; the count of
     // uploads tells it when they were rewritten.
     VkBuffer meshVertexBuffer() const { return m_meshVertsBuf.buf; }
     uint32_t meshVertexCount() const { return uint32_t(m_meshVertsBuf.bytes / sizeof(glm::vec4)); }
     uint64_t meshGeneration() const { return m_meshGeneration; }
+    // The glTF meshes (voxel/glb_mesh.hpp): worlds made `meshOnly`, drawn with
+    // their own vertex buffers in the mesh pass. All at once, at load.
+    struct GlbUpload {
+        size_t world = 0;
+        std::vector<voxel::GlbGpuVertex> verts;
+        std::vector<uint32_t> indices;
+        // The model's material textures (decoded already; null = untextured,
+        // the pass binds its white / flat-normal dummy instead).
+        std::shared_ptr<const voxel::GlbTexture> albedo;
+        std::shared_ptr<const voxel::GlbTexture> normal;
+        std::shared_ptr<const voxel::GlbTexture> orm; // G = roughness, A > 0.5 = present
+        // Face deformation anchors in the verts' rest frame (centre + patch
+        // radius in w; zero when the model has no such named joint).
+        glm::vec4 faceJaw { 0.f }, faceEyeL { 0.f }, faceEyeR { 0.f }, faceHead { 0.f };
+        // Further looks of the same figure (same bones, same textures), drawn
+        // instead while setGlbLook says so; the one above is look 0.
+        struct Look {
+            std::vector<voxel::GlbGpuVertex> verts;
+            std::vector<uint32_t> indices;
+            uint32_t unseenIndices = 0; // at their end, as below
+        };
+        std::vector<Look> looks;
+        // Further colour textures of the same surface (GlbModel::variants), and
+        // which is drawn to begin with; -1 = `albedo`. A null one is `albedo` too.
+        std::vector<std::shared_ptr<const voxel::GlbTexture>> variants;
+        int variant = -1;
+        // How many of `indices`, at their end, are the hull of a flame: drawn
+        // after every solid mesh, over what stands behind it.
+        uint32_t flameIndices = 0;
+        float flameWide = 0.f; // its half width at the foot
+        // Behind those, last of all: what only mirrors show (parts named
+        // "unseen_...": the head of the body seen from its own eyes) and a
+        // mirror's glass (parts named "mirror_...", one flat piece).
+        uint32_t unseenIndices = 0, mirrorIndices = 0;
+    };
+    // A mirror's glass, in the world: its middle, the way it faces, the points
+    // of its rim. MicroSvoPass::mirrors() lists those of the meshes set last.
+    struct Mirror {
+        glm::vec3 centre { 0.f }, normal { 0.f, 0.f, 1.f };
+        std::vector<glm::vec3> rim;
+    };
+    const std::vector<Mirror>& mirrors() const { return m_mirrors; }
+    // Each frame, before any record(): the mirror (index into mirrors()) whose
+    // picture is drawn this frame, or -1, and the eye of the main view.
+    void setMirrorFrame(int mirror, glm::vec3 eye)
+    {
+        m_mirrorNow = mirror;
+        m_mirrorEye = eye;
+        m_ownShadowDrawn = false;
+    }
+    // The mirror's view is done: the hdr picture's `area` becomes what its glass shows.
+    void takeMirrorPicture(VkCommandBuffer cmd, VkRect2D area);
+    // The part of the picture record() may draw in; an empty one is all of it.
+    void setWindow(VkRect2D window) { m_window = window; }
+    void setGlbLook(size_t world, int look);
+    // Draw the model with the texture of that variant; -1 = its standard one.
+    void setGlbVariant(size_t world, int variant);
+    void setGlbMeshes(const std::vector<GlbUpload>& meshes);
+    // Per-frame face params for one GLB world: (jaw angle, gaze yaw, gaze
+    // pitch, lid). Consumed by glb_mesh.vert's rest-space deformation.
+    void setFaceAnim(size_t world, glm::vec4 anim);
+    // How far she smiles (0..1): blends the model's _SMX/_SMY/_SMZ offsets in.
+    void setFaceSmile(size_t world, float smile);
+    // vec4 rows per world in the face table (glb_mesh.vert)
+    // (row 8: the own-shadow tile's centre and half size; row 9.x: its tile + 1, 0 = none)
+    static constexpr int kFaceRows = 11;
+    // Per-frame hair wind for one GLB world: (rest-space displacement
+    // vector at strength 1, gate) - consumed by glb_mesh.vert.
+    // light from above for one lying down (0: none), in face row 7.y
+    void setFaceHemi(size_t world, glm::vec3 hemi);
+    void setFaceWind(size_t world, glm::vec4 wind);
+    // row 10: her hair's momentum - xyz = tip lag in her rest frame scaled
+    // per metre below the crown, w > 0 while active (glb_mesh.vert)
+    void setHairSwing(size_t world, glm::vec4 swing);
     // False when the driver refused the mesh pipelines: every world then stays
     // on the traced field.
     bool meshAvailable() const
@@ -113,11 +202,30 @@ public:
     // here cannot disturb the splat/SVO sets.
     void updateDescriptors(const Image3D& hdrImage, const Image3D& gposImage,
                            const Image3D& gnormImage);
+    // The temporal anti-aliasing asks where the meshes were one frame ago
+    // (render flag bit 15 has them write it, taa_resolve.comp reads it).
+    void setMotionEnabled(bool on, const Image3D& hdr, const Image3D& gpos, const Image3D& gnorm);
+    void clearMotion(VkCommandBuffer cmd);
+    VkImageView motionView() const { return m_motion.view; }
     void setHeightmapView(VkImageView view) { m_heightView = view; }
     void setObjVolumeView(VkImageView view) { m_objVolView = view; }
     void setTexAtlas(VkImageView view, VkSampler sampler, VkBuffer tableUbo);
     void setIrrVolView(VkImageView view);
     void setLights(const vf::voxel::LightUBO& lights);
+    // Once a frame, before anything else of it is recorded.
+    void beginFrame() { m_rolled = m_tableFresh = false; }
+    // THE SUN MAP (micro_sun_map.cpp): the meshes seen along the sunlight, for
+    // the shadows they cast. `maps` gets the centre and half width of its two
+    // pictures, or zeros when none was drawn. Before the world is drawn.
+    static constexpr uint32_t kSunMaps = 2;
+    bool recordSunMap(VkCommandBuffer cmd, const RaymarchPush& push, uint32_t frameSlot,
+                      glm::vec4 maps[kSunMaps]);
+    VkDescriptorImageInfo sunMapInfo() const
+    {
+        return { m_sunMapSampler, m_sunMap.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL };
+    }
+    // Its copy of the lights (LightUBO): the frame writes its `figure` part anew.
+    VkBuffer lightsBuffer() const { return m_lightsBuf.buf; }
 
     // Record the overlay dispatch. Must run AFTER the main backend has written
     // its G-buffer for this frame: gpos is the depth reference the pass reads.
@@ -132,6 +240,10 @@ public:
     // their real slot; the default keeps a caller that has no slots (or no mesh
     // world) correct rather than silently sharing one.
     void record(VkCommandBuffer cmd, const RaymarchPush& push, uint32_t frameSlot = 0);
+    // Her hair's edge blurred across and loose strands beside it (hair_edge.comp),
+    // for the hair shells record() drew. Called after the fur / foliage cards,
+    // which would cover it, and before post; a no-op when record() drew none.
+    void recordHairEdge(VkCommandBuffer cmd, const RaymarchPush& push);
 
 private:
     struct Ssbo {
@@ -142,9 +254,15 @@ private:
     bool uploadSsbo(Ssbo& s, const void* data, size_t bytes,
                     VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     void destroySsbo(Ssbo& s);
+    bool uploadGlbTexture(const voxel::GlbTexture& tex, bool srgb, Image3D& out);
+    VkDescriptorSet makeGlbTexSet(VkImageView albedo, VkImageView normal, VkImageView orm);
+    VkDescriptorSet glbDummyTexSet();
+    void writeGlbRefSet();
+    void clearGlbTextures();
     void bindMicroBuffers();
     bool ensureMeshDepth(uint32_t slot, uint32_t w, uint32_t h);
     bool ensureMeshScene(uint32_t w, uint32_t h);
+    void ensureMotion(uint32_t w, uint32_t h);
 
     const Context* m_ctx = nullptr;
     VkPipelineLayout m_layout = VK_NULL_HANDLE;
@@ -171,6 +289,77 @@ private:
     // a world indexes the same slice, which the draw addresses with
     // vertexOffset, so one buffer pair and one pipeline serve every object.
     Ssbo m_meshVertsBuf, m_meshIndexBuf;
+    VkPipeline m_glbPipeline = VK_NULL_HANDLE;
+    VkPipeline m_glbDepthPipeline = VK_NULL_HANDLE;
+    VkPipeline m_glbFlamePipeline = VK_NULL_HANDLE;
+    // A posed figure's own sun shadow (her hair on her face, her head on her
+    // chest): the nearest figures drawn depth-only along the sunlight, one tile
+    // each, side by side in m_ownShadow (set 2, binding 1 of the shaded pass).
+    static constexpr uint32_t kOwnShadowTile = 2048;  // micro_rig.glsl kOwnShadowTile
+    static constexpr uint32_t kOwnShadowTiles = 2;
+    VkPipeline m_glbShadowPipeline = VK_NULL_HANDLE;
+#ifdef VF_MOBILE
+    static constexpr uint32_t kSunMapSize = 1024;
+#else
+    static constexpr uint32_t kSunMapSize = 2048;
+#endif
+    static constexpr float kSunMapHalf[kSunMaps] = { 7.f, 30.f }; // m
+    static constexpr float kSunMapDepth = 48.f;                   // m, sun_map.glsl kSunMapDepth
+    VkPipeline m_glbSunPipeline = VK_NULL_HANDLE, m_meshSunPipeline = VK_NULL_HANDLE;
+    VkSampler m_sunMapSampler = VK_NULL_HANDLE;
+    Image3D m_sunMap {};
+    bool createSunMap(const VkGraphicsPipelineCreateInfo& likeOwnShadow, VkShaderModule glbVert,
+                      VkShaderModule meshVert, const VkPipelineVertexInputStateCreateInfo& noInput);
+    bool createSunMapImage();
+    void destroySunMap();
+    // The hair's frayed edge: a pass over the picture after the meshes, which
+    // finds where a hair shell's pixels end and draws strands beside the edge
+    // (hair_edge.comp; glb_mesh.frag marks a hair shell's pixels alpha 2).
+    VkPipeline m_hairEdgePipeline = VK_NULL_HANDLE;
+    bool m_hairEdgeDue = false;   // record() drew a hair shell this frame
+    int m_hairEdgeRect[4] {};     // the meshes' rectangle, for recordHairEdge
+    Image3D m_ownShadow {};
+    Ssbo m_glbVertsBuf, m_glbIndexBuf;
+    struct GlbWorld {
+        uint32_t world, vertexBase, indexBase, indexCount;
+        uint32_t flameCount = 0; // of the indices right after those
+        uint32_t unseenCount = 0, mirrorCount = 0; // after the flame's, in this order
+        int mirror = -1; // its place in m_mirrors
+        bool hasShell = false;   // it has a hair shell: hair_edge.comp frays its edge
+        bool unseenShell = false; // ... among what only mirrors show
+        VkDescriptorSet texSet = VK_NULL_HANDLE; // set 1: the textures it is drawn with
+        VkDescriptorSet standardSet = VK_NULL_HANDLE;
+        std::vector<VkDescriptorSet> variantSets; // by variant
+        struct Run {
+            uint32_t vertexBase = 0, indexBase = 0, indexCount = 0, unseenCount = 0;
+        };
+        std::vector<Run> looks; // looks 1.. ; look 0 is the run above
+        int look = 0;
+    };
+    std::vector<GlbWorld> m_glbWorlds;
+    static GlbWorld lookOf(GlbWorld g); // the run of the look it wears
+    // Set 1 of the shaded GLB pipeline: the per-world material textures.
+    // The depth prepass keeps the plain set-0 layout (it has no fragment
+    // stage and reads no texture), so only the shaded pipeline binds these.
+    VkDescriptorSetLayout m_glbTexLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_glbLayout = VK_NULL_HANDLE;
+    VkDescriptorPool m_glbTexPool = VK_NULL_HANDLE;
+    VkSampler m_glbSampler = VK_NULL_HANDLE;
+    Image3D m_glbDummyAlbedo {}, m_glbDummyNormal {}, m_glbDummyOrm {};
+    VkDescriptorSet m_glbDummySet = VK_NULL_HANDLE;
+    // Set 2 of the shaded GLB pipeline: the studio's reference picture for
+    // the reference projection (studio_reference.cpp), one global set (the
+    // studio compares one picture at a time). Empty until the studio loads one.
+    VkDescriptorSetLayout m_glbRefLayout = VK_NULL_HANDLE;
+    VkDescriptorPool m_glbRefPool = VK_NULL_HANDLE;
+    VkDescriptorSet m_glbRefSet = VK_NULL_HANDLE;
+    Image3D m_glbRefDummy {};
+    VkImageView m_glbRefView = VK_NULL_HANDLE;
+    struct GlbTexRes {
+        Image3D albedo, normal, orm; // owned images; a null img means the dummy view
+        VkDescriptorSet set = VK_NULL_HANDLE;
+    };
+    std::vector<GlbTexRes> m_glbTexRes;
     uint64_t m_meshGeneration = 0;
     struct MeshWorld {
         voxel::MeshLods lods; // empty for a traced world
@@ -221,13 +410,49 @@ private:
     // same pinned pose, 96 % on the object's outline). Reading a snapshot
     // taken before the pass turns that into a plain read.
     Image3D m_meshScene {};
+    // What the mirror in view shows (set 2, binding 2 of the shaded glTF pass),
+    // as large as the picture; made when the first mirror is loaded.
+    Image3D m_mirrorPicture {};
+    std::vector<Mirror> m_mirrors;
+    int m_mirrorNow = -1;
+    bool m_ownShadowDrawn = false; // by the mirror's view: the same for the frame itself
+    glm::vec3 m_mirrorEye { 0.f };
+    VkRect2D m_window {}; // setWindow
+    bool ensureMirrorPicture();
     VkExtent2D m_meshSceneExtent { 0, 0 };
     // The live gpos image (set by updateDescriptors): the snapshot's copy
     // source. The view is not enough - vkCmdCopyImage needs the image.
     VkImage m_gposImage = VK_NULL_HANDLE;
-    // Per-world scale table (std140): 4 vec4 per world, world count in the
-    // first ivec4. Host-visible so setMicroWorlds can write it directly.
-    Buffer m_worldTable {};
+    VkImage m_hdrImage = VK_NULL_HANDLE; // the picture (hair_edge.comp copies it)
+    // A table the setters rewrite every frame while earlier frames are still
+    // being drawn. They write it in `mapped` (plain memory); record() hands the
+    // finished table to the GPU as part of its own frame. (Written straight into
+    // the memory the GPU reads, a frame could catch it half done: a thing the
+    // game places itself, as Sophia's bag, is first put back to its parking
+    // place and then to where it belongs, and was gone for that frame.)
+    struct FrameTable {
+        Buffer gpu {};
+        Buffer stage[kMeshSlots] {};
+        std::vector<glm::vec4> rows;
+        void* mapped = nullptr;
+        bool create(const Context& ctx, VkDeviceSize size);
+        void destroy(const Context& ctx);
+        // outside a render pass; `slot`: the frame's own, proved idle by its fence;
+        // `before`: gets what the table held until now
+        void upload(const Context& ctx, VkCommandBuffer cmd, uint32_t slot, VkBuffer before = VK_NULL_HANDLE);
+    };
+    // Per-world rows (std140), the world count behind them.
+    FrameTable m_worldTable;
+    // the table as it stood one frame ago (binding 16) and what the meshes make
+    // of it: from each pixel to where its surface was then (binding 42)
+    Buffer m_worldsBefore {};
+    bool m_rolled = false;     // done for this frame
+    bool m_tableFresh = false; // this frame's world table is with the GPU
+    void uploadWorldTable(VkCommandBuffer cmd, uint32_t slot);
+    Image3D m_motion {};
+    bool m_motionOn = false;
+    // Per-world face animation (binding 15): [anim, jaw, eyeL, eyeR] vec4s.
+    FrameTable m_faceTable;
     size_t m_worldCount = 0;
 
     VkImageView m_heightView = VK_NULL_HANDLE;

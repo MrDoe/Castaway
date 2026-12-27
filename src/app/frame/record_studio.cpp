@@ -105,6 +105,9 @@ void App::recordStudioFrame(VkCommandBuffer cmd, const vf::RaymarchPush& push)
         m_furPass.record(cmd, push);
         computeToCompute(cmd);
     }
+    // her hair's edge, over the fur and foliage cards drawn behind it
+    if (!m_microSvoPass.empty())
+        m_microSvoPass.recordHairEdge(cmd, push);
 
     const uint32_t profBase = uint32_t(m_frameIdx % kMaxFramesInFlight) * kProfMarks;
     auto profMark = [&](uint32_t mark) {
@@ -120,7 +123,12 @@ void App::recordStudioFrame(VkCommandBuffer cmd, const vf::RaymarchPush& push)
                         VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                         VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-    m_postPass.record(cmd, push, m_skyHdrGain);
+    m_postPass.record(cmd, push, uint32_t(m_frameIdx % kMaxFramesInFlight),
+                      m_skyHdrGain,
+                      { studioFloorY(), m_studio.showFloor ? 1.f : 0.f });
+    // the reference photograph's compare modes (overlay / diff / wipe) over
+    // the finished LDR frame; a no-op unless the mode and a camera are active
+    studioRefCompareDispatch(cmd);
     profMark(2);
 }
 

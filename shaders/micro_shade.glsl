@@ -19,6 +19,7 @@ layout(set = 0, binding = 14, rgba16f) uniform highp image2D uOutGNorm;
 
 #define VOXELFORGE_MICRO_BACKEND 1
 #include "common_base.glsl"
+#include "sun_map.glsl"
 #include "common_irradiance.glsl"
 
 // ---------------------------------------------------------------------------
@@ -73,6 +74,10 @@ float microReach(int w)
 
 float microMapWorld(int w, vec3 p, float voxel, int gridN, uint gridBase)
 {
+    // gridN 0: a glTF mesh (glb_mesh.vert) has no field, so nothing to meet
+    if (gridN == 0)
+        return 1e9;
+
     // The field lives in the BAKED frame, so the live transform previews map
     // the world point into it first (see microShadeToBaked: the rotation,
     // then the staged Move). The distance that comes back is a distance in the
@@ -146,9 +151,9 @@ float microVoxelSize()
 // WHICH worlds microMap evaluates, one bit each. A query first selects the
 // worlds it can meet at all; evaluating every object on the map at every step
 // of every ray made the cost grow with the number of objects anywhere.
-// 256 worlds = eight words (MAX_MICRO_WORLDS, micro_rig.glsl)
-uint gMicroMask[8] = uint[8](0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
-void microClearMask() { for (int k = 0; k < 8; ++k) gMicroMask[k] = 0u; }
+// 320 worlds = ten words (MAX_MICRO_WORLDS, micro_rig.glsl)
+uint gMicroMask[10] = uint[10](0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
+void microClearMask() { for (int k = 0; k < 10; ++k) gMicroMask[k] = 0u; }
 
 // The frame and the box a world is sampled in (see microMapWorld).
 bool microNearWorld(int w, vec3 p, float margin)
@@ -197,7 +202,7 @@ void microSelectRay(vec3 ro, vec3 rd, float maxDist)
 float microMap(vec3 p)
 {
     float d = 1e30;
-    for (int k = 0; k < 8; ++k)
+    for (int k = 0; k < 10; ++k)
         for (uint bits = gMicroMask[k]; bits != 0u; bits &= bits - 1u) {
             const int w = k * 32 + findLSB(bits);
             d = min(d, microMapWorld(w, p, wt.uWorlds[w].geo.x,
@@ -266,6 +271,12 @@ int gMicroPattern = 0; // the found cell's surface pattern, 0 = none
 bool microCellAppearance(int w, vec3 rest, vec3 restDir, float reachK, out vec3 albedo,
                          out vec2 rr, out uint matId)
 {
+    if (int(wt.uWorlds[w].geo.y) == 0) {
+        albedo = vec3(0.5);
+        rr = vec2(0.0, 1.0);
+        matId = 0u;
+        return false;
+    }
     albedo = vec3(0.5);
     rr = vec2(0.15, 0.9);
     matId = 0u;
@@ -520,7 +531,8 @@ float microVisibility(vec3 ro, vec3 rd, float maxDist)
 {
     microSelectRay(ro, rd, maxDist);
     if ((gMicroMask[0] | gMicroMask[1] | gMicroMask[2] | gMicroMask[3] |
-         gMicroMask[4] | gMicroMask[5] | gMicroMask[6] | gMicroMask[7]) == 0u)
+         gMicroMask[4] | gMicroMask[5] | gMicroMask[6] | gMicroMask[7] |
+         gMicroMask[8] | gMicroMask[9]) == 0u)
         return 1.0; // nothing on the way
     // ESCAPE THE SURFACE FIRST. The traced hit point sits fractionally INSIDE
     // the solid (the bisection keeps the inside sample), so a visibility ray
@@ -679,6 +691,7 @@ void microAO(vec3 p, vec3 n, out float ao, out vec3 bent)
 }
 
 float gMeshSun = -1.0; // set by micro_mesh.frag; -1 = march the coarse world
+float gLitSun = 1.0;   // the sun that shadeMicroLit last found reaching its point
 float gMeshAo = -1.0;  // the vertex occlusion baked at load; -1 = none
 
 // The LIGHTING of a micro surface, from what the path already resolved: the
@@ -689,6 +702,18 @@ float gMeshAo = -1.0;  // the vertex occlusion baked at load; -1 = none
 //
 // It is shared verbatim by both paths, so a rasterised animal and a traced vase
 // cannot drift apart in how they are lit.
+// a surface that brings its own occlusion (glb_mesh.frag); below 0 = march it
+float gGivenAo = -1.0;
+// glb_mesh.frag: this world's field is a coarse collision BOX, not geometry.
+// Marching it for self-shadow paints 5 cm acne blotches across a face at a
+// grazing sun (measured on Sophia); the world shadow still applies.
+float gSkipOwnShadow = 0.0;
+// glb_mesh.frag: the sun its figure's own shadow map lets through (1 = all)
+float gOwnSun = 1.0;
+// How far towards the sun a figure's own body reaches from p: the sun map leaves
+// that out, its own shadow covers it. Below 0 = work it out from the world's box.
+float gSelfReach = -1.0;
+
 vec3 shadeMicroLit(int w, vec3 p, vec3 occlP, vec3 n, vec3 rd, vec3 alb, vec2 rr,
                    uint mId)
 {
@@ -711,7 +736,7 @@ vec3 shadeMicroLit(int w, vec3 p, vec3 occlP, vec3 n, vec3 rd, vec3 alb, vec2 rr
     float sh = 1.0;
     if ((gRenderFlags & 2) != 0)
 #ifdef VF_MICRO_CHEAP_LIGHT
-        sh = gMeshSun >= 0.0 ? gMeshSun : worldShadow(p + n * (1.0 * vs), kSunDir);
+        sh = (gMeshSun >= 0.0 ? gMeshSun : worldShadow(p + n * (1.0 * vs), kSunDir)) * gOwnSun;
 #else
     {
         // An animal's skin is a staircase of its own cells: from one cell up, each
@@ -723,7 +748,7 @@ vec3 shadeMicroLit(int w, vec3 p, vec3 occlP, vec3 n, vec3 rd, vec3 alb, vec2 rr
         // reef, and the coarse world's 0.4 m cells drew dark squares on the coral.)
         const bool inSea = !door && p.y < kWaterLevel && underWater(p.xz);
         if (!inSea) {
-            sh = door ? 1.0 : softShadow(occlP + n * lift, kSunDir);
+            sh = (door || gSkipOwnShadow > 0.5) ? 1.0 : softShadow(occlP + n * lift, kSunDir);
             const vec3 from = p + n * (1.0 * vs);
             // A door is right against the wall: the coarse world this can march
             // painted it with blobs the wall does not have. Its mesh carries the
@@ -733,8 +758,18 @@ vec3 shadeMicroLit(int w, vec3 p, vec3 occlP, vec3 n, vec3 rd, vec3 alb, vec2 rr
             else
                 sh *= worldShadow(from, kSunDir);
         }
+        sh *= gOwnSun;
     }
 #endif
+    // (a figure shades the things about it; one with bones has its own shadows)
+    const vec2 figure = int(wt.uWorlds[w].bones.x) > 0 ? vec2(1.0) : figureShade(p, n);
+    sh *= figure.x;
+    // what the other meshes keep of the sun; one with bones leaves itself out
+    if (sh > 0.0 && dot(n, kSunDir) > 0.0)
+        sh *= sunMapVis(p, n, gSelfReach >= 0.0 ? gSelfReach
+                              : int(wt.uWorlds[w].bones.x) > 0
+                                  ? length(wt.uWorlds[w].hi.xyz - wt.uWorlds[w].lo.xyz) : 0.0);
+    gLitSun = sh;
 
     float ao = 1.0;
     vec3 bent = n;
@@ -744,7 +779,9 @@ vec3 shadeMicroLit(int w, vec3 p, vec3 occlP, vec3 n, vec3 rd, vec3 alb, vec2 rr
 
     float enclosed = 0.0;
 #else
-        if (door && gMeshAo >= 0.0)
+        if (gGivenAo >= 0.0)
+            ao = gGivenAo;
+        else if (door && gMeshAo >= 0.0)
             ao = gMeshAo;
         else
             microAO(occlP, n, ao, bent);
@@ -758,7 +795,8 @@ vec3 shadeMicroLit(int w, vec3 p, vec3 occlP, vec3 n, vec3 rd, vec3 alb, vec2 rr
     gSoftLampNormal = n;
     // A door stands in the open: its fine grain's occlusion in shade is not a
     // cave, and counting it as one took the blue sky out of the wall's shadow.
-    if (!door)
+    // (nor is a mesh's own occlusion: curls resting on curls are not a cave)
+    if (!door && gGivenAo < 0.0)
         enclosed = max(enclosed, aoShEnclosure(ao, sh));
     float skyAmb = mix(1.0, 0.16, enclosed);
     float skyIbl = mix(1.0, 0.04, enclosed);
@@ -811,7 +849,10 @@ vec3 shadeMicroLit(int w, vec3 p, vec3 occlP, vec3 n, vec3 rd, vec3 alb, vec2 rr
                exp(-depth * 0.55);
     }
     col += applyLights(p, n, V, rr, alb, enclosed);
-    col += emissiveTerm(p, n, mId, alb);
+    col += studioLamps(n, V, rr, alb);
+    col *= figure.y;
+    if (wt.uWorlds[w].bones.z < 0.5) // else a lamp without power
+        col += emissiveTerm(p, n, mId, alb);
     return col;
 }
 

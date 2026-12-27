@@ -2,6 +2,8 @@
 // prompts and messages, and the menus (bag, mission book, pause, options ...), in the
 // style of game_ui.hpp. It replaces the editor sidebar and its overlays.
 #include "app/app.hpp"
+#include "game/sophia_intent.hpp"
+#include "game/talk.hpp"
 
 #include "app/frame/frame.hpp"
 #include "app/game/game_ui.hpp"
@@ -14,6 +16,8 @@
 #include <cmath>
 #include <cstdio>
 #include <iterator>
+#include <cstdlib>
+#include <filesystem>
 #include <string>
 
 namespace vf {
@@ -48,6 +52,7 @@ ui::Icon iconOf(const vf::game::ItemDef& item)
 void App::drawGameHud()
 {
     GameRuntime& g = m_game;
+    g.naming = false; // (the name field says so, while it is there)
     const ImVec2 screen = ImGui::GetIO().DisplaySize;
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     const float u = ui::unit(screen);
@@ -57,6 +62,10 @@ void App::drawGameHud()
     ImFont* body = ui::body();
     ImFont* bold = ui::bold();
 
+    if (g.screen == GameScreen::Film) {
+        drawGameFilm();
+        return;
+    }
     if (!g.worldReady || g.reloadPending) {
         const ImVec2 mid(screen.x * 0.5f, screen.y * 0.5f);
         const std::string s = g.state.night ? "Night falls ..." : "Loading ...";
@@ -67,16 +76,22 @@ void App::drawGameHud()
         return;
     }
 
+    if (drawGameFadeIn())
+        return;
+    if ((g.staging && !g.talkLine) || g.shotCam.on) // the kiss has the screen to itself (and a script's picture)
+        return;
+    if (g.console)
+        drawGameConsole();
     const bool playing = g.screen == GameScreen::Playing;
     const bool showClock = g.data.clock.enabled && (playing || g.screen == GameScreen::Win);
 
-    // ---- top right: the hour and the two needs ------------------------------
+    // ---- top right: the hour, the two needs and tiredness --------------------
     if (showClock || (playing && g.data.needs.enabled)) {
         if (playing && g.state.weak()) // the view dims
             dl->AddRectFilled(ImVec2(0.f, 0.f), screen, IM_COL32(0, 0, 0, 90));
         const float w = 300.f * u, row = 34.f * u, gap = 9.f * u, pad = 14.f * u;
         const bool needs = playing && g.data.needs.enabled;
-        const float h = pad * 2.f + (showClock ? row + gap : 0.f) + (needs ? 2.f * row + gap : 0.f) - gap;
+        const float h = pad * 2.f + (showClock ? row + gap : 0.f) + (needs ? 3.f * (row + gap) : 0.f) - gap;
         const ImVec2 a(screen.x - margin - w, margin), b(screen.x - margin, margin + h);
         ui::panel(dl, a, b, u, ui::Surface::Plate);
         float y = a.y + pad;
@@ -98,43 +113,85 @@ void App::drawGameHud()
                 dl->AddCircleFilled(c, row * 0.3f, ImColor(226, 230, 244, 255));
                 dl->AddCircleFilled(ImVec2(c.x + row * 0.14f, c.y - row * 0.08f), row * 0.26f, ImColor(24, 18, 14, 255));
             }
-            ui::text(dl, bold, fs * 1.25f, ImVec2(a.x + pad + row * 0.9f, y + row * 0.5f - fs * 0.7f), ui::kInk, at);
+            ui::textBeside(dl, bold, fs * 1.25f, ImVec2(a.x + pad + row * 1.2f, c.y), ui::kInk, at);
+            // how close she is to him, in hearts: none to three (the affinity tiers)
+            if (playing && g.state.has("done:sophia_talk")) {
+                const int hearts = g.state.has("love:inlove") ? 3 : g.state.has("love:close") ? 2
+                                 : g.state.has("love:warm")   ? 1 : 0;
+                const float s = row * 0.62f;
+                for (int i = 0; i < 3; ++i) {
+                    const ImVec2 c(b.x - pad - s * 0.6f - float(2 - i) * s * 1.25f, y + row * 0.5f);
+                    const bool full = i < hearts;
+                    const ImU32 col = full ? IM_COL32(222, 64, 72, 255) : IM_COL32(120, 104, 92, 200);
+                    const auto heart = [&](float k, ImU32 cc) {
+                        const float r = s * 0.27f * k;
+                        dl->AddCircleFilled(ImVec2(c.x - s * 0.22f * k, c.y - s * 0.12f * k), r, cc, 16);
+                        dl->AddCircleFilled(ImVec2(c.x + s * 0.22f * k, c.y - s * 0.12f * k), r, cc, 16);
+                        dl->AddTriangleFilled(ImVec2(c.x - s * 0.47f * k, c.y - s * 0.04f * k),
+                                              ImVec2(c.x + s * 0.47f * k, c.y - s * 0.04f * k),
+                                              ImVec2(c.x, c.y + s * 0.46f * k), cc);
+                    };
+                    heart(1.f, full ? IM_COL32(90, 16, 20, 255) : IM_COL32(40, 32, 26, 255));
+                    heart(0.8f, col);
+                    if (!full)
+                        heart(0.55f, IM_COL32(40, 32, 26, 255));
+                }
+            }
             y += row + gap;
         }
         if (needs) {
-            const auto bar = [&](float level, ImU32 fill, ui::Icon ic, const char* name) {
-                ui::meter(dl, ImVec2(a.x + pad, y), ImVec2(b.x - pad, y + row), level, fill, ic, level < 0.25f,
-                          g.time, u);
-                const float h0 = row;
-                ui::text(dl, body, fs * 0.8f, ImVec2(a.x + pad + h0 * 1.2f, y + row * 0.5f - fs * 0.52f),
-                         ui::kInk, std::string(name) + "  " + std::to_string(int(std::lround(level * 100.f))) + "%");
+            const auto bar = [&](float level, ImU32 fill, ui::Icon ic, const char* name, bool danger) {
+                ui::meter(dl, ImVec2(a.x + pad, y), ImVec2(b.x - pad, y + row), level, fill, ic, danger, g.time, u);
+                ui::meterLabel(dl, ImVec2(a.x + pad, y), row, std::string(name) + "  " + std::to_string(int(std::lround(level * 100.f))) + "%", u);
                 y += row + gap;
             };
-            bar(g.state.thirst, ui::kWater, ui::Icon::Droplet, "Water");
-            bar(g.state.hunger, ui::kFood, ui::Icon::Food, "Food");
+            bar(g.state.thirst, ui::kWater, ui::Icon::Droplet, "Water", g.state.thirst < 0.25f);
+            bar(g.state.hunger, ui::kFood, ui::Icon::Food, "Food", g.state.hunger < 0.25f);
+            bar(g.state.tired, ui::kTired, ui::Icon::Sleep, "Tiredness", g.state.wornOut()); // this one fills up
         }
+    }
+
+    // ---- hers, below them, while he is with her ----------------------------------
+    // Water and food, tiredness and warmth, small: she looks after them herself.
+    const float mineEnd = margin + (showClock || g.data.needs.enabled
+                                        ? 28.f * u + (showClock ? 43.f * u : 0.f) +
+                                              (g.data.needs.enabled ? 129.f * u : 0.f) + 3.f * u
+                                        : 0.f);
+    float herEnd = mineEnd;
+    if (playing && g.data.sophiaBody.enabled && g.state.has("done:sophia_talk") && sophiaNear(9.f)) {
+        const float w = 300.f * u, row = 26.f * u, pad = 12.f * u, half = (w - 3.f * pad) * 0.5f;
+        const ImVec2 a(screen.x - margin - w, mineEnd);
+        herEnd = a.y + 2.f * pad + 3.f * row + 12.f * u;
+        ui::panel(dl, a, ImVec2(screen.x - margin, herEnd - 12.f * u), u, ui::Surface::Plate);
+        ui::text(dl, bold, fs * 0.9f, ImVec2(a.x + pad, a.y + pad * 0.7f), ui::kInk, "Sophia");
+        const vf::game::SophNeedInput in = sophiaNeeds();
+        const auto cell = [&](int at, float level, ImU32 fill, ui::Icon ic, const char* state) {
+            const ImVec2 p(a.x + pad + float(at % 2) * (half + pad), a.y + pad + row * 0.9f + float(at / 2) * (row + 5.f * u));
+            ui::meter(dl, p, ImVec2(p.x + half, p.y + row), level, fill, ic,
+                      vf::game::sophiaState(g.data.sophiaBody, in, state) > 0.f, g.time, u);
+        };
+        cell(0, g.state.her.water, ui::kWater, ui::Icon::Droplet, "thirsty");
+        cell(1, g.state.her.fed, ui::kFood, ui::Icon::Food, "hungry");
+        cell(2, in.tired, ui::kTired, ui::Icon::Sleep, "tired"); // fills up, like his
+        cell(3, g.state.her.warmth, IM_COL32(222, 104, 60, 255), ui::Icon::Fire, "cold");
     }
 
     // ---- the breath, below the surface ---------------------------------------------
     // A meter with a picture and a number, not only a colour; it shows while the air is not full.
     if (playing && g.data.dive.enabled && g.air < 0.999f) {
         const float w = 300.f * u, row = 34.f * u, pad = 14.f * u;
-        const float top = margin + (showClock || g.data.needs.enabled
-                                        ? pad * 2.f + (showClock ? row + 9.f * u : 0.f) +
-                                              (g.data.needs.enabled ? 2.f * row + 9.f * u : 0.f) - 9.f * u + 12.f * u
-                                        : 0.f);
+        const float top = herEnd;
         const ImVec2 a(screen.x - margin - w, top), b(screen.x - margin, top + pad * 2.f + row);
         ui::panel(dl, a, b, u, ui::Surface::Plate);
         ui::meter(dl, ImVec2(a.x + pad, a.y + pad), ImVec2(b.x - pad, a.y + pad + row), g.air,
                   IM_COL32(120, 200, 238, 255), ui::Icon::Bubbles, g.air < 0.3f, g.time, u);
-        ui::text(dl, body, fs * 0.8f, ImVec2(a.x + pad + row * 1.2f, a.y + pad + row * 0.5f - fs * 0.52f), ui::kInk,
-                 "Air  " + std::to_string(int(std::lround(g.air * 100.f))) + "%");
+        ui::meterLabel(dl, ImVec2(a.x + pad, a.y + pad), row, "Air  " + std::to_string(int(std::lround(g.air * 100.f))) + "%", u);
     }
 
     if (playing) {
         // ---- the crosshair and what it points at ----------------------------
         const ImVec2 mid(screen.x * 0.5f, screen.y * 0.5f);
-        const bool target = !g.prompt.empty();
+        const bool target = !g.prompt.empty() && !g.chatting; // chat owns the keyboard
         dl->AddCircleFilled(mid, (target ? 4.5f : 3.f) * u, IM_COL32(0, 0, 0, 170));
         dl->AddCircleFilled(mid, (target ? 3.2f : 1.8f) * u, target ? ui::kGold : ui::kInk);
         if (target)
@@ -159,7 +216,7 @@ void App::drawGameHud()
             if (glm::dot(at - m_camera.pos, m_camera.forward()) < 0.2f)
                 continue; // behind the view
             const glm::vec2 px = projectScreen(at + glm::vec3(0.f, 0.18f, 0.f), m_camera,
-                                               tanHalfFov60(), screenSize);
+                                               viewTanHalfFov(), screenSize);
             if (px.x < 0.f || px.y < 0.f || px.x > screen.x || px.y > screen.y)
                 continue;
             const float r = (7.f + 2.f * std::sin(g.time * 4.0f)) * u;
@@ -206,9 +263,17 @@ void App::drawGameHud()
             ui::keycap(dl, ImVec2(b.x - pad - textSize * 0.8f, b.y - pad - textSize * 0.4f), "J", textSize * 0.7f);
             ui::text(dl, body, textSize * 0.7f, ImVec2(b.x - pad - textSize * 3.9f, b.y - pad - textSize * 0.75f),
                      ui::kPaperDim, "Missions", 0.f, false);
+        }
 
-            // ---- top centre: the compass -------------------------------------
-            if (g.state.can("compass") && ob.hasMarker) {
+        // ---- top centre: the compass -----------------------------------------
+        {
+            const vf::game::ObjectiveDef* goal =
+                step < int(g.data.objectives.size()) ? &g.data.objectives[size_t(step)] : nullptr;
+            const vf::game::GoalHelp help =
+                vf::game::goalHelp(g.settings.guidance, g.data.guide, g.goalWatch.seconds);
+            if (goal && !(goal->hasMarker && help.mark))
+                goal = nullptr;
+            if (g.state.can("compass")) {
                 // north is +Z, east +X (yaw 0 looks east)
                 const float width = std::min(screen.x * 0.30f, 560.f * u), hh = 44.f * u;
                 const float x0 = screen.x * 0.5f - width * 0.5f, y0 = margin;
@@ -233,21 +298,23 @@ void App::drawGameHud()
                         continue;
                     ui::textCentred(dl, bold, fs * 0.95f, ImVec2(at(bearing), y0 + hh * 0.38f), ui::kInk, names[i]);
                 }
-                const glm::vec3 to = ob.marker - g.player.pos;
-                const float x = at(std::atan2(to.z, to.x));
-                const float cy = y0 + hh * 0.5f;
-                dl->AddQuadFilled(ImVec2(x, cy - 15.f * u), ImVec2(x + 8.f * u, cy), ImVec2(x, cy + 15.f * u),
-                                  ImVec2(x - 8.f * u, cy), ui::kGold);
-                dl->AddQuad(ImVec2(x, cy - 15.f * u), ImVec2(x + 8.f * u, cy), ImVec2(x, cy + 15.f * u),
-                            ImVec2(x - 8.f * u, cy), IM_COL32(60, 40, 10, 220), 1.5f * u);
-                const int metres = int(std::lround(glm::length(glm::vec2(to.x, to.z))));
-                ui::textCentred(dl, bold, fs * 0.9f, ImVec2(screen.x * 0.5f, y0 + hh + 18.f * u), ui::kGold,
-                                std::to_string(metres) + " m");
+                if (goal) {
+                    const glm::vec3 to = goal->marker - g.player.pos;
+                    const float x = at(std::atan2(to.z, to.x));
+                    const float cy = y0 + hh * 0.5f;
+                    dl->AddQuadFilled(ImVec2(x, cy - 15.f * u), ImVec2(x + 8.f * u, cy), ImVec2(x, cy + 15.f * u),
+                                      ImVec2(x - 8.f * u, cy), ui::kGold);
+                    dl->AddQuad(ImVec2(x, cy - 15.f * u), ImVec2(x + 8.f * u, cy), ImVec2(x, cy + 15.f * u),
+                                ImVec2(x - 8.f * u, cy), IM_COL32(60, 40, 10, 220), 1.5f * u);
+                    if (help.metres)
+                        ui::textCentred(dl, bold, fs * 0.9f, ImVec2(screen.x * 0.5f, y0 + hh + 18.f * u), ui::kGold,
+                                        std::to_string(int(std::lround(glm::length(glm::vec2(to.x, to.z))))) + " m");
+                }
             }
         }
 
         // ---- bottom left: what is carried in numbers --------------------------
-        {
+        if (!g.chatting) {
             struct Chip {
                 ui::Icon icon;
                 std::string text;
@@ -272,7 +339,7 @@ void App::drawGameHud()
         }
 
         // ---- bottom centre: the tool bar --------------------------------------
-        {
+        if (!g.chatting && !g.talkLine) {
             const std::vector<std::string> tools = g.state.tools(g.data);
             const bool torch = g.state.can("torch");
             const bool bottle = g.state.has("item:bottle");
@@ -316,10 +383,13 @@ void App::drawGameHud()
 
         // ---- the keys, for those with a keyboard --------------------------------
 #ifdef VF_MOBILE
-        drawTouchControls();
+        if (!g.chatting)
+            drawTouchControls();
 #else
-        {
+        if (!g.chatting && !g.talkLine) {
             std::string keys = "WASD walk   Shift run   Space jump   E use   I bag   J missions";
+            if (g.state.has("done:sophia_talk") && gameMayChat() && sophiaNear(g.data.sophiaTalk.hears))
+                keys += "   T talk";
             if (!g.state.heldTool(g.data).empty())
                 keys += "   Left mouse use the tool   1-9 or wheel change tool";
             for (const std::string& id : g.state.inventory)
@@ -346,18 +416,152 @@ void App::drawGameHud()
 
         // ---- messages, as banners ----------------------------------------------
         float y = screen.y * 0.66f;
-        for (const GameMessage& m : g.messages) {
-            const float size = fs * 1.02f, wrap = std::min(screen.x * 0.58f, 900.f * u);
-            const ImVec2 t = ui::measure(body, size, m.text, wrap);
-            const float w = t.x + 40.f * u, h = t.y + 20.f * u;
-            const float fade = std::clamp(m.ttl / 0.7f, 0.f, 1.f);
-            const ImVec2 a(screen.x * 0.5f - w * 0.5f, y);
-            ui::panel(dl, a, ImVec2(a.x + w, a.y + h), u, ui::Surface::Plate);
-            dl->AddRectFilled(a, ImVec2(a.x + 5.f * u, a.y + h), ui::kGold, 3.f * u);
-            ui::text(dl, body, size, ImVec2(a.x + 22.f * u, a.y + 10.f * u),
-                     IM_COL32(244, 236, 220, int(255 * fade)), m.text, wrap);
-            y += h + 8.f * u;
+        if (!g.chatting) {
+            for (const GameMessage& m : g.messages) {
+                const float size = fs * 1.02f, wrap = std::min(screen.x * 0.58f, 900.f * u);
+                const ImVec2 t = ui::measure(body, size, m.text, wrap);
+                const float w = t.x + 40.f * u, h = t.y + 20.f * u;
+                const float fade = std::clamp(m.ttl / 0.7f, 0.f, 1.f);
+                const ImVec2 a(screen.x * 0.5f - w * 0.5f, y);
+                ui::panel(dl, a, ImVec2(a.x + w, a.y + h), u, ui::Surface::Plate);
+                dl->AddRectFilled(a, ImVec2(a.x + 5.f * u, a.y + h), ui::kGold, 3.f * u);
+                ui::text(dl, body, size, ImVec2(a.x + 22.f * u, a.y + 10.f * u),
+                         IM_COL32(244, 236, 220, int(255 * fade)), m.text, wrap);
+                y += h + 8.f * u;
+            }
         }
+
+        // ---- subtitles: who speaks and what, for as long as it sounds -----------
+        if ((g.settings.subtitles || g.settings.voiceVolume <= 0.f) && !g.chatting) {
+            const auto [who, words] = gameSubtitle();
+            if (!words.empty()) {
+                const float size = fs * 1.05f, wrap = std::min(screen.x * 0.62f, 960.f * u);
+                const std::string line = who.empty() ? words : who + ": " + words;
+                const ImVec2 t = ui::measure(body, size, line, wrap);
+                const ImVec2 a(screen.x * 0.5f - t.x * 0.5f, screen.y - 132.f * u - t.y);
+                dl->AddRectFilled(ImVec2(a.x - 14.f * u, a.y - 8.f * u), ImVec2(a.x + t.x + 14.f * u, a.y + t.y + 8.f * u),
+                                  IM_COL32(0, 0, 0, 130), 6.f * u);
+                ui::text(dl, body, size, a, IM_COL32(250, 247, 240, 255), line, wrap);
+            }
+        }
+
+        // ---- live conversation with Sophia --------------------------------
+        static bool chatWasOpen = false;
+        if (g.chatting) {
+            const bool thinks = g.talk.turn == SophiaTalk::Turn::Thinking;
+            const std::string& problem = g.talk.problem;
+            const float pw = std::min(screen.x * 0.62f, 680.f * u);
+            const float fs2 = fs * 0.96f;
+            auto show = vf::game::chatTail(g.chatLog, 5);
+            const auto high = [&] {
+                float h = 62.f * u;
+                for (const auto& [who, text] : show)
+                    h += ui::measure(body, fs2, who + ": " + text, pw - 28.f * u).y + 5.f * u;
+                return h;
+            };
+            // the field below stays on the screen, whatever was said
+            while (show.size() > 1 && high() > screen.y - 184.f * u)
+                show.erase(show.begin());
+            float contentH = high();
+            if (thinks || !problem.empty())
+                contentH += 20.f * u;
+            const float ph = contentH + 46.f * u;
+            const ImVec2 a(screen.x * 0.5f - pw * 0.5f,
+                           std::max(margin, screen.y - ph - 96.f * u));
+            // The input field needs a REAL window: this HUD otherwise draws
+            // only to the foreground list, and a widget submitted with no
+            // current window never receives keyboard focus (typing did
+            // nothing). The plate goes on the window's draw list so it
+            // stays under the field; the transcript texts keep the fg list.
+            ImGui::SetNextWindowPos(a, ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(pw, ph), ImGuiCond_Always);
+            const bool chatWin = ImGui::Begin(
+                "##chatwin", nullptr,
+                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                    ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
+                    ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar |
+                    ImGuiWindowFlags_NoScrollWithMouse);
+            if (chatWin) {
+                ui::panel(ImGui::GetWindowDrawList(), a,
+                          ImVec2(a.x + pw, a.y + ph), u, ui::Surface::Plate);
+            }
+            ui::text(dl, body, fs, ImVec2(a.x + 14.f * u, a.y + 8.f * u), ui::kGold,
+                     "Talk with Sophia");
+            float cy = a.y + 32.f * u;
+            for (const auto& [who, text] : show) {
+                const std::string line = who + ": " + text;
+                const ImVec2 t = ui::measure(body, fs2, line, pw - 28.f * u);
+                ui::text(dl, body, fs2, ImVec2(a.x + 14.f * u, cy),
+                         who == "You" ? ui::kDim
+                                      : IM_COL32(244, 236, 220, 255),
+                         line, pw - 28.f * u);
+                cy += t.y + 5.f * u;
+            }
+            if (thinks)
+                ui::text(dl, body, fs2, ImVec2(a.x + 14.f * u, cy), ui::kDim,
+                         "Sophia is thinking...");
+            else if (!problem.empty())
+                ui::text(dl, body, fs2, ImVec2(a.x + 14.f * u, cy),
+                         IM_COL32(255, 150, 130, 255), problem);
+            auto& typed = g.talk.field;
+            const bool chatFresh = !chatWasOpen;
+            chatWasOpen = true;
+            if (chatWin) {
+                ImGui::SetCursorScreenPos(ImVec2(a.x + 14.f * u, a.y + ph - 40.f * u));
+                ImGui::SetNextItemWidth(pw - 28.f * u);
+                if (chatFresh)
+                    ImGui::SetKeyboardFocusHere(0);
+                if (ImGui::InputText("##chatsay", typed.data(), typed.size(),
+                                     ImGuiInputTextFlags_EnterReturnsTrue)) {
+                    if (sophiaHears(typed.data()))
+                        typed[0] = '\0';
+                    ImGui::SetKeyboardFocusHere(-1); // Enter takes it away: he goes on typing
+                }
+            }
+            ImGui::End();
+            ui::text(dl, body, fs * 0.8f,
+                     ImVec2(a.x + 14.f * u, a.y + ph - 15.f * u), ui::kDim,
+                     "Enter to send · Esc to stop");
+        } else {
+            chatWasOpen = false;
+        }
+
+        // ---- a line to her on the way ------------------------------------------
+        static bool lineWasOpen = false;
+        if (g.talkLine) {
+            const float w = std::min(screen.x * 0.62f, 680.f * u), h = 74.f * u;
+            const ImVec2 a(screen.x * 0.5f - w * 0.5f, screen.y - margin - h);
+            // (a real window, as above: else the field never gets the keyboard)
+            ImGui::SetNextWindowPos(a, ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+            if (ImGui::Begin("##talkline", nullptr,
+                             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                 ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
+                                 ImGuiWindowFlags_NoBackground)) {
+                ui::panel(ImGui::GetWindowDrawList(), a, ImVec2(a.x + w, a.y + h), u, ui::Surface::Plate);
+                ImGui::SetCursorScreenPos(ImVec2(a.x + 14.f * u, a.y + 11.f * u));
+                ImGui::SetNextItemWidth(w - 28.f * u);
+                if (!lineWasOpen)
+                    ImGui::SetKeyboardFocusHere(0);
+                // (the T that opened it, held a moment too long, is no text)
+                const auto letters = [](ImGuiInputTextCallbackData* d) {
+                    return static_cast<const GameRuntime*>(d->UserData)->talkKeyHeld &&
+                                   (d->EventChar == 't' || d->EventChar == 'T')
+                               ? 1 : 0;
+                };
+                auto& typed = g.talk.field;
+                if (ImGui::InputTextWithHint("##saysay", "Say something to her", typed.data(), typed.size(),
+                                             ImGuiInputTextFlags_EnterReturnsTrue |
+                                                 ImGuiInputTextFlags_CallbackCharFilter,
+                                             letters, &g) &&
+                    gameTalkLineSay(typed.data()))
+                    typed[0] = '\0';
+            }
+            ImGui::End();
+            ui::text(dl, body, fs * 0.8f, ImVec2(a.x + 14.f * u, a.y + h - 24.f * u), ui::kDim,
+                     "Enter to say it · Esc to stop · arrow up and down: walk on, stand");
+        }
+        lineWasOpen = g.talkLine;
         return;
     }
 
@@ -383,14 +587,23 @@ void App::drawGameHud()
         press("Quit", "quit");
         ui::endMenu(u);
         break;
-    case GameScreen::Intro:
+    case GameScreen::Intro: {
         ui::beginMenu("##game-intro", screen, std::min(720.f * u, screen.x * 0.92f), g.data.title, u);
-        ImGui::TextWrapped("%s", g.data.intro.c_str());
+        if (g.data.audio.intro.empty() && !gameHasFilm()) { // else it is read to him, or shown
+            ImGui::TextWrapped("%s", g.data.intro.c_str());
+            ImGui::Spacing();
+        }
+        // (with a pad he starts on the button: it cannot type)
+        const bool types = !(ImGui::GetIO().BackendFlags & ImGuiBackendFlags_HasGamepad);
+        if (drawGameName(types))
+            gameMenu("begin");
         ImGui::Spacing();
-        ui::focusOnOpen();
+        if (!types)
+            ui::focusOnOpen();
         press("Begin", "begin", ui::Icon::Compass, true);
         ui::endMenu(u);
         break;
+    }
     case GameScreen::Note:
         ui::beginMenu("##game-note", screen, std::min(700.f * u, screen.x * 0.92f), g.noteTitle, u, true);
         ImGui::TextWrapped("%s", g.noteText.c_str());
@@ -463,19 +676,187 @@ void App::drawGameHud()
     case GameScreen::Inventory:
         drawGameInventory();
         break;
+    case GameScreen::Choice:
+        drawGameChoice();
+        break;
     case GameScreen::Missions:
         drawGameMissions();
         break;
     case GameScreen::Rest:
-        ui::beginMenu("##game-rest", screen, narrow, "Too early", u);
-        ImGui::TextWrapped("A lamp is wasted in daylight: no ship would see it. Wait for dusk.");
+        // (a place to sleep says its own words; the lamp, that it is too early)
+        ui::beginMenu("##game-rest", screen, narrow, m_game.restText.empty() ? "Too early" : "Rest", u);
+        ImGui::TextWrapped("%s", m_game.restText.empty()
+                                     ? "A lamp is wasted in daylight: no ship would see it. Wait for dusk."
+                                     : m_game.restText.c_str());
         ImGui::Spacing();
         ui::focusOnOpen();
-        press("Rest until dusk", "rest", ui::Icon::None, true);
+        press(m_game.restNight ? "Sleep until morning" : "Rest until dusk", "rest", ui::Icon::None, true);
         press("Not now", "close");
         ui::endMenu(u);
         break;
+    case GameScreen::Film: // (drawn above)
     case GameScreen::Playing: break;
+    }
+}
+
+// What he is called. `ask`: the first thing on a screen, ready to type.
+bool App::drawGameName(bool ask)
+{
+    GameRuntime& g = m_game;
+    static char buf[128] = "";
+    static ImGuiID shownIn = 0; // the window that showed it last
+    const ImGuiID here = ImGui::GetID("##player-name");
+    const bool fresh = ImGui::IsWindowAppearing() || shownIn != here;
+    shownIn = here;
+    if (fresh || (!g.naming && g.state.playerName != vf::game::cleanName(buf)))
+        std::snprintf(buf, sizeof(buf), "%s", g.state.playerName.c_str());
+    ImGui::TextUnformatted("Your name (Sophia will call you by it)");
+    ImGui::SetNextItemWidth(-1.f);
+    if (ask && fresh && !g.scripted)
+        ImGui::SetKeyboardFocusHere();
+    bool entered = ImGui::InputText("##player-name", buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue);
+    // the Enter that opened this panel is still down: it does not close it, too,
+    // neither here nor as the game's own key (g.naming keeps that one quiet)
+    static bool released = false;
+    released = !fresh && (released || !(ImGui::IsKeyDown(ImGuiKey_Enter) || ImGui::IsKeyDown(ImGuiKey_KeypadEnter)));
+    g.naming = ImGui::IsItemActive() || (ask && !released);
+    if (entered && !released) {
+        entered = false;
+        ImGui::SetKeyboardFocusHere(-1);
+    }
+    if (g.naming || entered || ImGui::IsItemDeactivatedAfterEdit())
+        g.state.playerName = vf::game::cleanName(buf);
+    return entered;
+}
+
+// The ring of what can be done with a person: one slice each, round her name.
+// Point at a slice and click (or press E), or press its number; Esc, a click
+// in the middle or E with nothing chosen lets it be.
+void App::drawGameConsole()
+{
+    GameRuntime& g = m_game;
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    const float u = ui::unit(screen);
+    const float w = std::min(screen.x * 0.6f, 1000.f * u), h = std::min(screen.y * 0.42f, 460.f * u);
+    ImGui::SetNextWindowPos(ImVec2(24.f * u, screen.y - h - 24.f * u));
+    ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::SetNextWindowBgAlpha(0.82f);
+    if (ImGui::Begin("##game-console", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::TextDisabled("Test console - script commands, ';' between them; 'help' lists them. F1 or ^ closes.");
+        ImGui::BeginChild("##console-log", ImVec2(0.f, -ImGui::GetFrameHeightWithSpacing() - 4.f));
+        const bool atEnd = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4.f;
+        for (size_t i = 0; i < g.consoleLog.size(); ++i) {
+            if (int(i) == g.consoleShow)
+                ImGui::SetScrollHereY(0.f);
+            ImGui::TextWrapped("%s", g.consoleLog[i].c_str());
+        }
+        if (g.consoleShow < 0 && (atEnd || g.consoleToEnd))
+            ImGui::SetScrollHereY(1.f);
+        g.consoleShow = -1;
+        g.consoleToEnd = false;
+        ImGui::EndChild();
+        static char buf[1024] = "";
+        static std::vector<std::string> history;
+        static int back = -1;
+        ImGui::SetNextItemWidth(-1.f);
+        if (ImGui::IsWindowAppearing())
+            ImGui::SetKeyboardFocusHere(0);
+        const auto recall = [](ImGuiInputTextCallbackData* d) -> int {
+            if (d->EventFlag != ImGuiInputTextFlags_CallbackHistory || history.empty())
+                return 0;
+            back = d->EventKey == ImGuiKey_UpArrow ? std::min(back + 1, int(history.size()) - 1)
+                                                   : std::max(back - 1, -1);
+            const std::string t = back >= 0 ? history[history.size() - 1 - size_t(back)] : std::string();
+            d->DeleteChars(0, d->BufTextLen);
+            d->InsertChars(0, t.c_str());
+            return 0;
+        };
+        if (ImGui::InputText("##console-in", buf, sizeof(buf),
+                             ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackHistory,
+                             recall)) {
+            const std::string line(buf);
+            if (!line.empty()) {
+                history.push_back(line);
+                gameConsoleRun(line);
+            }
+            buf[0] = '\0';
+            back = -1;
+            ImGui::SetKeyboardFocusHere(-1);
+        }
+    }
+    ImGui::End();
+}
+
+void App::drawGameChoice()
+{
+    GameRuntime& g = m_game;
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    const float u = ui::unit(screen);
+    const float fs = ui::textSize(u);
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const ImVec2 c(screen.x * 0.5f, screen.y * 0.5f);
+    const float outer = std::min(screen.x, screen.y) * 0.31f, inner = outer * 0.36f;
+    const size_t n = g.choices.size();
+    if (n == 0)
+        return;
+    dl->AddRectFilled(ImVec2(0.f, 0.f), screen, IM_COL32(8, 6, 4, 110));
+    const float step = 6.2831853f / float(n);
+    const float start = -1.5707963f - 0.5f * step; // the first slice stands at the top
+    // the slice under the pointer
+    const ImVec2 m = ImGui::GetIO().MousePos;
+    const float dx = m.x - c.x, dy = m.y - c.y, dist = std::sqrt(dx * dx + dy * dy);
+    g.choiceHover = -1;
+    if (dist > inner && dist < outer * 1.6f) {
+        float a = std::atan2(dy, dx) - start;
+        a = a - 6.2831853f * std::floor(a / 6.2831853f);
+        g.choiceHover = int(a / step) % int(n);
+    }
+    const float gap = 0.012f * 6.2831853f / std::max<float>(float(n), 1.f) + 0.01f;
+    for (size_t k = 0; k < n; ++k) {
+        const bool hot = int(k) == g.choiceHover;
+        const float a0 = start + float(k) * step + gap, a1 = start + float(k + 1) * step - gap;
+        const int seg = 24;
+        for (int q = 0; q < seg; ++q) { // the slice, as narrow quads
+            const float t0 = a0 + (a1 - a0) * float(q) / seg, t1 = a0 + (a1 - a0) * float(q + 1) / seg;
+            const float r1 = hot ? outer * 1.04f : outer;
+            dl->AddQuadFilled(ImVec2(c.x + inner * std::cos(t0), c.y + inner * std::sin(t0)),
+                              ImVec2(c.x + r1 * std::cos(t0), c.y + r1 * std::sin(t0)),
+                              ImVec2(c.x + r1 * std::cos(t1), c.y + r1 * std::sin(t1)),
+                              ImVec2(c.x + inner * std::cos(t1), c.y + inner * std::sin(t1)),
+                              hot ? IM_COL32(120, 78, 30, 235) : IM_COL32(34, 26, 20, 215));
+        }
+        // its rim
+        dl->PathArcTo(c, hot ? outer * 1.04f : outer, a0, a1, 32);
+        dl->PathStroke(hot ? ui::kGold : IM_COL32(150, 120, 80, 200), 0, 2.f * u);
+        // its words, in the middle of the slice
+        const vf::game::InteractDef* it = g.data.interactable(g.choices[k]);
+        const std::string label = it ? it->prompt : g.choices[k];
+        const float mid = 0.5f * (a0 + a1), r = 0.5f * (inner + outer);
+        const float wrap = std::min(outer * 0.62f, 2.f * r * std::sin(0.5f * step) * 0.86f + 60.f * u);
+        const ImVec2 at(c.x + r * std::cos(mid), c.y + r * std::sin(mid));
+        const float size = fs * 0.95f;
+        const ImVec2 box = ui::measure(ui::body(), size, label, wrap);
+        ui::text(dl, hot ? ui::bold() : ui::body(), size, ImVec2(at.x - 0.5f * box.x, at.y - 0.5f * box.y + 0.35f * size),
+                 hot ? ui::kGold : ui::kInk, label, wrap);
+        ui::textCentred(dl, ui::body(), size * 0.7f, ImVec2(at.x, at.y - 0.5f * box.y - 0.35f * size),
+                        ui::kDim, std::to_string(k + 1));
+    }
+    // her name in the middle
+    dl->AddCircleFilled(c, inner * 0.94f, IM_COL32(24, 18, 14, 235), 48);
+    dl->AddCircle(c, inner * 0.94f, IM_COL32(150, 120, 80, 200), 48, 2.f * u);
+    std::string name = g.targetPerson.empty() ? std::string() : g.targetPerson;
+    if (const vf::game::InteractDef* it = g.data.interactable(g.choices[0]); it && name.empty())
+        name = it->layer;
+    if (!name.empty())
+        name[0] = char(std::toupper(static_cast<unsigned char>(name[0])));
+    ui::textCentred(dl, ui::bold(), fs * 1.1f, ImVec2(c.x, c.y - 0.2f * fs), ui::kGold, name);
+    ui::textCentred(dl, ui::body(), fs * 0.65f, ImVec2(c.x, c.y + 0.9f * fs), ui::kDim, "Esc: never mind");
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        if (g.choiceHover >= 0)
+            gameMenu("choose " + g.choices[size_t(g.choiceHover)]);
+        else if (dist <= inner)
+            gameMenu("close");
     }
 }
 
@@ -486,7 +867,7 @@ void App::drawGameInventory()
     const ImVec2 screen = ImGui::GetIO().DisplaySize;
     const float u = ui::unit(screen);
     const float fs = ui::textSize(u);
-    ui::beginMenu("##game-bag", screen, std::min(820.f * u, screen.x * 0.94f), "Backpack", u);
+    ui::beginMenu("##game-bag", screen, std::min(820.f * u, screen.x * 0.94f), g.giving ? "Give her ..." : "Backpack", u);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float inner = ImGui::GetContentRegionAvail().x;
 
@@ -500,13 +881,14 @@ void App::drawGameInventory()
     // the needs
     if (g.data.needs.enabled) {
         const float row = 34.f * u;
-        for (int i = 0; i < 2; ++i) {
+        const struct { const char* name; float level; ImU32 fill; ui::Icon icon; bool danger; } bars[] = {
+            { "Water  ", g.state.thirst, ui::kWater, ui::Icon::Droplet, g.state.thirst < 0.25f },
+            { "Food  ", g.state.hunger, ui::kFood, ui::Icon::Food, g.state.hunger < 0.25f },
+            { "Tiredness  ", g.state.tired, ui::kTired, ui::Icon::Sleep, g.state.wornOut() } };
+        for (const auto& m : bars) {
             const ImVec2 p = ImGui::GetCursorScreenPos();
-            const float level = i == 0 ? g.state.thirst : g.state.hunger;
-            ui::meter(dl, p, ImVec2(p.x + inner, p.y + row), level, i == 0 ? ui::kWater : ui::kFood,
-                      i == 0 ? ui::Icon::Droplet : ui::Icon::Food, level < 0.25f, g.time, u);
-            ui::text(dl, ui::body(), fs * 0.8f, ImVec2(p.x + row * 1.2f, p.y + row * 0.5f - fs * 0.52f), ui::kInk,
-                     std::string(i == 0 ? "Water  " : "Food  ") + std::to_string(int(std::lround(level * 100.f))) + "%");
+            ui::meter(dl, p, ImVec2(p.x + inner, p.y + row), m.level, m.fill, m.icon, m.danger, g.time, u);
+            ui::meterLabel(dl, p, row, m.name + std::to_string(int(std::lround(m.level * 100.f))) + "%", u);
             ImGui::Dummy(ImVec2(inner, row));
         }
     }
@@ -543,10 +925,12 @@ void App::drawGameInventory()
             ImGui::SameLine();
         ImGui::BeginGroup();
         if (itemSlot("tool" + tools[i], item ? iconOf(*item) : ui::Icon::Gem, "",
-                     item ? item->toolName + (tools[i] == g.state.equipped ? " (in hand): click to put away" : ": click to take in hand") : "",
+                     !item ? std::string()
+                     : g.giving ? item->toolName + ": click to offer it to her"
+                                : item->toolName + (tools[i] == g.state.equipped ? " (in hand): click to put away" : ": click to take in hand"),
                      tools[i] == g.state.equipped, std::to_string(i + 1))) {
             g.audio.play("click");
-            gameMenu("equip " + tools[i]);
+            gameMenu((g.giving ? "give " : "equip ") + tools[i]);
         }
         const std::string name = item ? item->toolName : tools[i];
         const ImVec2 m = ui::measure(ui::body(), fs * 0.8f, name);
@@ -575,20 +959,28 @@ void App::drawGameInventory()
         std::string tip = item->name;
         if (isBottle) {
             ic = g.state.bottleFull ? ui::Icon::BottleFull : ui::Icon::Bottle;
-            tip += g.state.bottleFull ? " (full): click to drink" : " (empty): fill it at the well";
+            tip += g.state.bottleFull ? " (full): click to drink" : " (empty): fill it with fresh water";
         } else if (item->meal) {
             tip += ": click to eat";
         } else if (isTorch) {
             tip += g.state.torchOn ? ": click to put out" : ": click to light";
+        } else if (!item->note.empty()) {
+            tip += ": click to read";
         }
+        if (g.giving)
+            tip = item->name + (isBottle && !g.state.bottleFull ? " (empty)" : "") + ": click to give it to her";
         if (itemSlot("item" + id, ic, "", tip, isTorch && g.state.torchOn, "")) {
             g.audio.play("click");
-            if (isBottle)
+            if (g.giving)
+                gameMenu("give " + id);
+            else if (isBottle)
                 gameMenu("drink");
             else if (item->meal)
                 gameMenu("eat");
             else if (isTorch)
                 gameMenu("torch");
+            else if (!item->note.empty())
+                gameMenu("read " + id);
         }
     }
     if (g.state.can("pick") && !g.data.quarry.mats.empty()) {
@@ -606,6 +998,15 @@ void App::drawGameInventory()
 
     ImGui::Spacing();
     ImGui::Separator();
+    if (g.giving) {
+        ui::focusOnOpen();
+        if (ui::button("Never mind", u, ui::Icon::None, inner, true, true)) {
+            g.audio.play("click");
+            gameMenu("close");
+        }
+        ui::endMenu(u);
+        return;
+    }
     bool meal = false;
     for (const std::string& id : g.state.inventory)
         if (const vf::game::ItemDef* item = g.data.item(id); item && item->meal)
@@ -891,8 +1292,9 @@ void App::drawGameOptions()
                      Row { "shadows", "Shadows" }, Row { "ao", "Ambient occlusion" },
                      Row { "ssao", "Contact shading" }, Row { "reflections", "Reflections" },
                      Row { "detail", "Surface detail" }, Row { "grass", "Grass and leaves" },
-                     Row { "grassShadows", "Grass shadows" }, Row { "taa", "Smooth edges (TAA)" },
-                     Row { "fog", "Mist" }, Row { "motionBlur", "Motion blur" },
+                     Row { "grassShadows", "Grass shadows" },
+                     Row { "temporalAA", "Smooth edges (TAA)" },
+                     Row { "motionBlur", "Motion blur" },
                      Row { "depthOfField", "Depth of field" },
                      Row { "animalFur", "Animal fur" } }) {
                 ImGui::TableNextColumn();
@@ -936,8 +1338,20 @@ void App::drawGameOptions()
         ImGui::Spacing();
         ImGui::EndTabItem();
     }
-    if (ImGui::BeginTabItem("Time", nullptr,
-                            g.showPage == "time" ? ImGuiTabItemFlags_SetSelected : 0)) {
+    if (ImGui::BeginTabItem("Game", nullptr,
+                            g.showPage == "game" ? ImGuiTabItemFlags_SetSelected : 0)) {
+        ImGui::TextUnformatted("Show the way to the next goal");
+        for (const auto& [level, label] : { std::pair { vf::game::Guidance::Always, "Always" },
+                                            std::pair { vf::game::Guidance::Stuck, "When I'm stuck" },
+                                            std::pair { vf::game::Guidance::Never, "Never" } }) {
+            if (level != vf::game::Guidance::Always)
+                ImGui::SameLine();
+            if (ImGui::RadioButton(label, g.settings.guidance == level)) {
+                g.audio.play("click");
+                gameMenu(std::string("guidance ") + vf::game::guidanceName(level));
+            }
+        }
+        ImGui::Spacing();
         ImGui::BeginDisabled(!g.data.clock.enabled);
         bool story = g.settings.timeOfDay < 0.f;
         if (ImGui::Checkbox("Follow the story", &story)) {
@@ -1006,6 +1420,210 @@ void App::drawGameOptions()
         check({ "spatialAudio", "3D audio (headphones)" });
         ImGui::TextWrapped("Places sounds all around you. Switch it off for "
                            "loudspeakers.");
+        ImGui::Spacing();
+        check({ "subtitles", "Subtitles" });
+        ImGui::Spacing();
+        ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("Chat", nullptr,
+                            g.showPage == "chat" ? ImGuiTabItemFlags_SetSelected : 0)) {
+        drawGameName(false);
+        ImGui::Spacing();
+        // Sophia's live-chat LLM: llama.cpp (OpenAI-compatible endpoint) or
+        // the local OpenCode service, with the model list fetched from the
+        // chosen provider (synchronous localhost HTTP, cached per key).
+        static std::vector<std::string> llmModels;
+        static std::string llmModelsKey, llmModelsErr;
+        const bool useOpencode = g.settings.llmProvider == "opencode";
+        ImGui::TextUnformatted("Provider");
+        ImGui::SetNextItemWidth(-1.f);
+        if (ImGui::BeginCombo("##llm-provider",
+                              useOpencode ? "OpenCode"
+                                          : "llama.cpp (OpenAI-compatible)")) {
+            if (ImGui::Selectable("llama.cpp (OpenAI-compatible)", !useOpencode)) {
+                g.settings.llmProvider = "openai";
+                vf::game::saveSettings(g.settingsFile, g.settings);
+                g.audio.play("click");
+            }
+            if (ImGui::Selectable("OpenCode", useOpencode)) {
+                g.settings.llmProvider = "opencode";
+                vf::game::saveSettings(g.settingsFile, g.settings);
+                g.audio.play("click");
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::BeginDisabled(useOpencode);
+        ImGui::TextUnformatted("Endpoint");
+        ImGui::SetNextItemWidth(-1.f);
+        char urlbuf[256];
+        std::snprintf(urlbuf, sizeof(urlbuf), "%s", g.settings.llmUrl.c_str());
+        if (ImGui::InputText("##llm-url", urlbuf, sizeof(urlbuf),
+                             ImGuiInputTextFlags_EnterReturnsTrue) ||
+            ImGui::IsItemDeactivatedAfterEdit()) {
+            if (g.settings.llmUrl != urlbuf) {
+                g.settings.llmUrl = urlbuf;
+                vf::game::saveSettings(g.settingsFile, g.settings);
+            }
+        }
+        ImGui::TextUnformatted("API key");
+        ImGui::SetNextItemWidth(-1.f);
+        char keybuf[256];
+        std::snprintf(keybuf, sizeof(keybuf), "%s", g.settings.llmKey.c_str());
+        if (ImGui::InputTextWithHint("##llm-key", "only if the server asks for one", keybuf, sizeof(keybuf),
+                                     ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue) ||
+            ImGui::IsItemDeactivatedAfterEdit()) {
+            if (g.settings.llmKey != keybuf) {
+                g.settings.llmKey = keybuf;
+                vf::game::saveSettings(g.settingsFile, g.settings);
+            }
+        }
+        ImGui::EndDisabled();
+        const std::string listKey = g.settings.llmProvider + "|" + g.settings.llmUrl + "|" + g.settings.llmKey;
+        auto fetchModels = [&]() {
+            llmModels.clear();
+            llmModelsErr.clear();
+            std::string err;
+            if (g.settings.llmProvider == "opencode") {
+                vf::ai::OpenCodeClient oc([](const vf::ai::OpenCodeEvent&) {});
+                if (oc.connect(&err)) {
+                    for (const auto& m : oc.listModels(
+                             std::filesystem::current_path().string(), &err))
+                        llmModels.push_back(m.providerID + "/" + m.id);
+                }
+                oc.stop();
+            } else {
+                llmModels = vf::ai::listModels(sophiaLlm(), &err);
+            }
+            if (llmModels.empty())
+                llmModelsErr = err;
+            llmModelsKey = listKey;
+        };
+        if (llmModelsKey != listKey)
+            fetchModels();
+        ImGui::TextUnformatted("Model");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Refresh"))
+            fetchModels();
+        ImGui::SetNextItemWidth(-1.f);
+        if (ImGui::BeginCombo("##llm-model",
+                              g.settings.llmModel.empty() ? "(none)"
+                                                          : g.settings.llmModel.c_str())) {
+            if (llmModels.empty())
+                ImGui::TextDisabled("%s",
+                                    llmModelsErr.empty()
+                                        ? "(no models — is the server running?)"
+                                        : ("unavailable: " + llmModelsErr).c_str());
+            for (const std::string& m : llmModels) {
+                if (ImGui::Selectable(m.c_str(), m == g.settings.llmModel)) {
+                    g.settings.llmModel = m;
+                    vf::game::saveSettings(g.settingsFile, g.settings);
+                    g.audio.play("click");
+                }
+                if (m == g.settings.llmModel)
+                    ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        if (llmModels.empty())
+            ImGui::TextWrapped("No models found: %s.",
+                               llmModelsErr.empty() ? "the server offers none" : llmModelsErr.c_str());
+        ImGui::TextWrapped("Applies to Sophia's live chat. For llama.cpp the "
+                           "VF_LLM_URL / VF_LLM_MODEL / VF_LLM_KEY environment variables "
+                           "override these values when set.");
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::TextUnformatted("Sophia's voice (TTS)");
+        struct TtsProv {
+            const char* id;
+            const char* label;
+            const char* voice;
+        };
+        static const TtsProv kTtsProvs[] = {
+            { "chatterbox", "Chatterbox (clone)", "clio" },
+            { "turbo", "Chatterbox Turbo (clone, fast)", "clio" },
+            { "phonon", "Phonon 31M (preset)", "Zoey" },
+            { "kokoro", "Kokoro 82M (preset)", "af_heart" },
+        };
+        static const std::vector<std::string> kPhononVoices = {
+            "Zoey", "Juniper", "Everly", "Harper", "Hadley", "Delia",
+            "Easton", "Micah", "Trevor", "Russell", "Preston", "Miles",
+            "Maeve", "Freya", "Pippa", "Elodie-Rose", "Imogen", "Lottie",
+            "Bryony", "Alfie", "Hugh", "Edwin", "Spencer", "Toby", "Teddy" };
+        static const std::vector<std::string> kKokoroVoices = {
+            "af_heart", "af_bella", "af_nicole", "af_sarah", "af_sky",
+            "af_nova", "af_river", "af_jessica", "af_kore", "af_alloy",
+            "af_aoede", "am_adam", "am_michael", "am_puck", "bf_emma",
+            "bf_isabella", "bf_lily", "bm_george", "bm_lewis" };
+        static const std::vector<std::string> kRefVoices = [] {
+            std::vector<std::string> out;
+            const char* home = std::getenv("HOME");
+            if (home) {
+                std::error_code ec;
+                const std::filesystem::path dir = std::filesystem::path(home) /
+                    "tts_test/output/breeze_voices";
+                for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+                    const std::string name = e.path().filename().string();
+                    if (e.is_directory(ec) &&
+                        std::filesystem::exists(e.path() / "ref.wav", ec) &&
+                        name != "clio")
+                        out.push_back(name);
+                }
+            }
+            out.insert(out.begin(), "clio");
+            std::sort(out.begin(), out.end());
+            return out;
+        }();
+        auto voicesFor = [&](const std::string& prov) -> const std::vector<std::string>& {
+            if (prov == "phonon")
+                return kPhononVoices;
+            if (prov == "kokoro")
+                return kKokoroVoices;
+            return kRefVoices;
+        };
+        const char* ttsLabel = kTtsProvs[0].label;
+        for (const TtsProv& p : kTtsProvs)
+            if (g.settings.ttsProvider == p.id)
+                ttsLabel = p.label;
+        ImGui::TextUnformatted("Voice provider");
+        ImGui::SetNextItemWidth(-1.f);
+        if (ImGui::BeginCombo("##tts-provider", ttsLabel)) {
+            for (const TtsProv& p : kTtsProvs) {
+                if (ImGui::Selectable(p.label, g.settings.ttsProvider == p.id)) {
+                    const auto& vs = voicesFor(p.id);
+                    {
+                        std::lock_guard<std::mutex> lk(g.voiceSettingsMtx);
+                        g.settings.ttsProvider = p.id;
+                        if (std::find(vs.begin(), vs.end(), g.settings.ttsVoice) == vs.end())
+                            g.settings.ttsVoice = p.voice;
+                    }
+                    vf::game::saveSettings(g.settingsFile, g.settings);
+                    gameChatPreloadTts(); // load the new provider right away
+                    g.audio.play("click");
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::TextUnformatted("Voice");
+        ImGui::SetNextItemWidth(-1.f);
+        if (ImGui::BeginCombo("##tts-voice", g.settings.ttsVoice.c_str())) {
+            for (const std::string& v : voicesFor(g.settings.ttsProvider)) {
+                if (ImGui::Selectable(v.c_str(), v == g.settings.ttsVoice)) {
+                    {
+                        std::lock_guard<std::mutex> lk(g.voiceSettingsMtx);
+                        g.settings.ttsVoice = v;
+                    }
+                    vf::game::saveSettings(g.settingsFile, g.settings);
+                    g.audio.play("click");
+                }
+                if (v == g.settings.ttsVoice)
+                    ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::TextWrapped("Chatterbox voices are reference clips in "
+                           "~/tts_test/output/breeze_voices (clio is Sophia's). "
+                           "Phonon/Kokoro use preset voices; if a voice server "
+                           "cannot start, her reply still appears as text.");
         ImGui::Spacing();
         ImGui::EndTabItem();
     }

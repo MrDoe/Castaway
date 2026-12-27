@@ -66,6 +66,8 @@ layout(location = 7) flat in vec3 vTint;
 layout(location = 8) flat in int vBone;
 layout(location = 9) flat in int vWorld;
 layout(location = 10) flat in float vJit;
+layout(location = 11) flat in float vHair; // 0 fur, 1 a hair strand's segment, 2 its tip
+layout(location = 12) flat in vec3 vDir;
 
 layout(location = 0) out vec4 oA;
 layout(location = 1) out vec4 oB;
@@ -91,10 +93,16 @@ void main()
 
     const float x = u * 2.0;
     const float across = exp(-2.6 * x * x);
-    const float along = (1.0 - 0.45 * vS * vS) *
-                        smoothstep(0.0, 0.05, vS) *
-                        smoothstep(1.0, 0.72, vS);
-    const float alpha = vA.z * across * along * vA.y;
+    // A hair strand is a chain of cards: no fade where one meets the next,
+    // only at the strand's tip.
+    const float along = vHair > 0.5
+        ? (vHair > 1.5 ? smoothstep(1.0, 0.35, vS) : 1.0)
+        : (1.0 - 0.45 * vS * vS) * smoothstep(0.0, 0.05, vS) * smoothstep(1.0, 0.72, vS);
+    float alpha = vA.z * across * along * vA.y;
+    // a strand is a lock of fibres: fine streaks across it, each its own shade
+    const float fib = vHair > 0.5 ? 0.5 + 0.5 * sin(u * 6.2831853 * 3.5 + vJit * 41.0) : 1.0;
+    if (vHair > 0.5)
+        alpha *= 0.70 + 0.30 * fib;
     if (alpha < 0.004)
         discard;
 
@@ -111,12 +119,16 @@ void main()
     int bi[MICRO_MAX_INFLUENCES];
     float bw[MICRO_MAX_INFLUENCES];
     int dom;
-    int nb = furBoneWeights(vWorld, restPos, bi, bw, dom);
-    if (nb == 0 && vBone >= 0) {
-        bi[0] = vBone; bw[0] = 1.0; nb = 1;
+    const bool rigid = vBone <= -2; // a mesh card (fur.vert)
+    const int ownBone = rigid ? -2 - vBone : vBone;
+    int nb = rigid ? 0 : furBoneWeights(vWorld, restPos, bi, bw, dom);
+    if (nb == 0 && ownBone >= 0) {
+        bi[0] = ownBone; bw[0] = 1.0; nb = 1;
     }
     const vec3 animPos = furBlendRebone(vWorld, restPos, bi, bw, nb);
     const vec3 pWorld = furToWorld(vWorld, animPos);
+    if ((gRenderFlags & 65536) != 0 && pWorld.y > kWaterLevel + 0.01)
+        discard; // above the sea, seen from in it (splat.frag)
 
     // The depth reference: the nearest opaque surface, in ray terms. The
     // G-buffer's world position is exact per pixel, so the test is the same
@@ -137,7 +149,7 @@ void main()
     // the pattern crawl over the coat on every bone rotation. `detailNormal`
     // is a no-op when the feature is off or the material is untextured, so
     // the bit-7-off frame stays bit-exact.
-    const vec3 restBumped = detailNormal(restN, restPos, mId);
+    const vec3 restBumped = rigid ? restN : detailNormal(restN, restPos, mId);
     const vec3 nAnim = furBlendDirRebone(vWorld, restBumped, bi, bw, nb);
     vec3 nWorld = normalize(furDirToWorld(vWorld, nAnim));
     if (dot(nWorld, rd) > 0.0)
@@ -151,13 +163,14 @@ void main()
     // keeps the record's colour. Sampled PER FRAGMENT, at the rest position,
     // so the fleece keeps its centimetre-scale variation.
     vec3 alb = kPalette[clamp(mId, 0u, 56u)];
-    const vec3 tex = sampleTex(restPos, restN, mId);
+    // (a mesh card has its surface's colour and no material to texture it)
+    const vec3 tex = rigid ? vec3(-1.0) : sampleTex(restPos, restN, mId);
     alb = tex.r >= 0.0 ? tex : vTint;
     // Clump-to-clump tone. Uniform albedo makes the coat a flat wash of the
     // material colour; real fleece varies tuft by tuft. The range is a LOOK
     // constant (about +-18 %), not a physical one - it is what makes the
     // coat keep its own texture instead of reading as a lit shell.
-    alb *= 0.82 + 0.36 * vJit;
+    alb *= vHair > 0.5 ? (0.70 + 0.60 * vJit * vJit) * (0.80 + 0.35 * fib) : 0.82 + 0.36 * vJit;
 
     oA = vec4(alpha, alpha * ndl * shadow, alpha * vA.w, alpha * float(mId));
     oB = vec4(alpha * pWorld, 0.0);
@@ -168,4 +181,11 @@ void main()
     // out across the dozen cards a pixel sees; the pixel-scale version is
     // what keeps the coat's shading as detailed as the body's.
     oE = vec4(alpha * restPos, 0.0);
+    if (vHair > 0.5) {
+        // hair: its strand direction where fur keeps its rest point, and a
+        // mark, so the composite lights it as hair
+        const vec3 tWorld = normalize(furDirToWorld(vWorld, furBlendDirRebone(vWorld, vDir, bi, bw, nb)));
+        oE = vec4(alpha * tWorld, 0.0);
+        oD.w = alpha;
+    }
 }

@@ -4,6 +4,8 @@
 #include "app/app.hpp"
 
 #include "audio/synth.hpp"
+#include "game/shore.hpp"
+#include "voxel/heightmap.hpp"
 #include "voxel/worldfile.hpp"
 
 #include <spdlog/spdlog.h>
@@ -18,6 +20,8 @@ namespace {
 
 constexpr const char* kMusic = "music:";
 constexpr const char* kVoice = "voice:";
+// Her voice: full this near, out of earshot this far (metres).
+constexpr float kHerVoiceNear = 2.f, kHerVoiceFar = 32.f;
 
 } // namespace
 
@@ -70,18 +74,81 @@ bool App::gameLoadAudio()
         }
         live.layerFile = it->file;
     }
+    // interactables on a micro layer follow that layer's object
+    g.interactLayerFile.assign(g.data.interactables.size(), {});
+    for (size_t i = 0; i < g.data.interactables.size(); ++i) {
+        const vf::game::InteractDef& it = g.data.interactables[i];
+        if (it.layer.empty())
+            continue;
+        const auto fit = std::find_if(layers.begin(), layers.end(),
+                                      [&](const auto& l) { return l.name == it.layer; });
+        if (fit == layers.end()) {
+            spdlog::critical("game: interactable '{}' on unknown layer '{}'", it.id, it.layer);
+            return false;
+        }
+        g.interactLayerFile[i] = fit->file;
+    }
     if (!a.sounds.empty() || !a.voices.empty()) {
         spdlog::info("game audio: {} files loaded, {} failed, {} emitters", loaded, failed,
                      a.emitters.size());
         g.audio.initSpatial();
     }
+    gameChatPreloadTts(); // eager-load the selected TTS model in the background
     return true;
+}
+
+std::pair<std::string, std::string> App::gameSubtitle()
+{
+    GameRuntime& g = m_game;
+    const std::string now = g.audio.mixer()->speaking();
+    if (!now.starts_with(kVoice))
+        return {};
+    const std::string id = now.substr(std::string(kVoice).size());
+    // (what was made for her this minute has no line of its own)
+    if (!g.talk.sounding.empty() && id == g.talk.sounding)
+        return { "Sophia", g.talk.soundingText };
+    const auto it = g.data.audio.lines.find(id);
+    if (it == g.data.audio.lines.end())
+        return {};
+    if (it->second.speaker == "player")
+        return { "", it->second.words };
+    return { g.data.sophiaSpeaks(id) ? "Sophia" : "The tape", it->second.words };
 }
 
 void App::gameSpeak(const std::string& line)
 {
-    if (!line.empty())
-        m_game.audio.mixer()->say(kVoice + line);
+    GameRuntime& g = m_game;
+    if (line.empty() || g.audio.mixer()->queued(kVoice + line)) // (nobody says a thing twice in a row)
+        return;
+    g.audio.mixer()->say(kVoice + line, g.data.sophiaSpeaks(line));
+    if (const auto it = g.data.audio.lines.find(line); it != g.data.audio.lines.end())
+        g.said.push_back({ it->second.words, 7.f }); // (as long as a written one)
+}
+
+// Her mouth as she holds her head now: standing, seated or lying.
+bool App::sophiaMouth(glm::vec3& out) const
+{
+    if (m_sophiaMicro < 0 || size_t(m_sophiaMicro) >= m_microBehaviours.size() ||
+        size_t(m_sophiaMicro) >= m_microOccluders.size())
+        return false;
+    const vf::voxel::MicroBehaviour& b = m_microBehaviours[size_t(m_sophiaMicro)];
+    if (!b.active)
+        return false;
+    const auto bone = std::find_if(b.rig.bones.begin(), b.rig.bones.end(),
+                                   [](const auto& q) { return q.name == "head"; });
+    const size_t head = size_t(bone - b.rig.bones.begin());
+    const auto eyes = m_glbEyes.find(m_sophiaMicro);
+    if (head < b.boneRot.size() && head < b.boneXform.size() && eyes != m_glbEyes.end()) {
+        constexpr float kBelowEyes = 0.07f;
+        out = b.toWorld(b.boneRot[head] * (eyes->second - kBelowEyes * b.rig.up) + b.boneXform[head]);
+        return true;
+    }
+    // (a model without them: near the top of its box)
+    const vf::voxel::MicroOccluder& o = m_microOccluders[size_t(m_sophiaMicro)];
+    out = glm::vec3(0.5f * (o.aabbMin.x + o.aabbMax.x), glm::mix(o.aabbMin.y, o.aabbMax.y, 0.88f),
+                    0.5f * (o.aabbMin.z + o.aabbMax.z)) +
+          b.renderOffset();
+    return true;
 }
 
 void App::gameSay(const std::string& event, float cooldown)
@@ -129,7 +196,7 @@ void App::gameUpdateAudio(float dt)
     GameRuntime& g = m_game;
     const bool fromTitle = g.screen == GameScreen::Options &&
                            g.optionsBack == GameScreen::Title;
-    const bool title = g.screen == GameScreen::Title || g.screen == GameScreen::Intro ||
+    const bool title = g.screen == GameScreen::Title || g.screen == GameScreen::Intro || g.screen == GameScreen::Film ||
                        g.screen == GameScreen::Slots ||
                        (g.screen == GameScreen::ConfirmNew &&
                         g.confirmBack == GameScreen::Title) ||
@@ -140,7 +207,10 @@ void App::gameUpdateAudio(float dt)
     if (g.screen != g.heardScreen) {
         if (g.screen == GameScreen::Intro) {
             g.audio.mixer()->hush();
-            gameSpeak(g.data.audio.intro);
+            if (gameHasFilm())
+                gameFilmPrepare(); // it tells the story
+            else
+                gameSpeak(g.data.audio.intro);
         } else if (g.screen == GameScreen::Title) {
             g.audio.mixer()->hush();
         }
@@ -155,8 +225,48 @@ void App::gameUpdateAudio(float dt)
         present[i] = (a.emitters[i].when.empty() || g.state.has(a.emitters[i].when)) &&
                      g.worldReady && gameEmitterPlace(i, places[i]);
 
+    vf::audio::Place her { {}, kHerVoiceNear, kHerVoiceFar };
+    if (!g.mind.calling.empty() && g.talk.soundingText == g.mind.calling) { // she is calling
+        her.nearDist = g.data.sophiaCall.voiceNear;
+        her.farDist = g.data.sophiaCall.voiceFar;
+    }
+    const bool sheIsThere = !title && g.worldReady && sophiaMouth(her.pos);
+
+    if (title || !g.worldReady)
+        g.ears = {};
+    else
+        gameHearRoom(sheIsThere ? &her : nullptr, places, present);
+    her.wall = g.ears.herWall;
+    // under water all that sounds above it is heard as through a wall
+    const bool under = !title && g.worldReady && g.player.inWater && m_camera.pos.y < g.data.player.waterLevel - 0.08f;
+    if (under) {
+        her.wall = 1.f;
+        for (vf::audio::Place& p : places)
+            p.wall = 1.f;
+    }
+
+    // the sea, from the nearest shore; walking along between two it moves over
+    const vf::game::ShoreDef& sea = a.shore;
+    const glm::vec2 here(m_camera.pos.x, m_camera.pos.z);
+    if (!title && g.worldReady && !sea.sound.empty() && glm::distance(here, g.ears.shoreFrom) > 0.5f) {
+        const bool anew = !g.ears.shoreFound || glm::distance(here, g.ears.shoreFrom) > 5.f;
+        glm::vec2 found;
+        g.ears.shoreFound = vf::game::nearestShore(
+            here, [](float x, float z) { return vf::voxel::sharedHeightmap().sample(x, z); },
+            g.data.player.waterLevel, sea.farDist, found);
+        g.ears.shoreFrom = here;
+        g.ears.shoreAim = found;
+        if (anew)
+            g.ears.shore = found;
+    }
+    g.ears.shore += (g.ears.shoreAim - g.ears.shore) * std::min(1.f, dt * 1.5f);
+    const vf::audio::Place shore { glm::vec3(g.ears.shore.x, g.data.player.waterLevel, g.ears.shore.y),
+                                   sea.nearDist, sea.farDist, 1.f - g.ears.outdoors };
+
     {
         auto mix = g.audio.mixer();
+        mix->setRoom(g.ears.room);
+        mix->placeSpeaker(sheIsThere ? &her : nullptr);
         mix->setListener({ m_camera.pos, m_camera.yaw, m_camera.pitch });
         mix->setVolumes(g.settings.musicVolume, g.settings.effectsVolume,
                         g.settings.voiceVolume);
@@ -170,10 +280,26 @@ void App::gameUpdateAudio(float dt)
             piece = g.settings.musicTrack;
         mix->music(mix->has(kMusic + piece) ? kMusic + piece : std::string());
 
-        // surf is louder near the water
-        const float above = std::max(0.0f, g.player.pos.y - g.data.player.waterLevel);
-        mix->loop("shore", "waves",
-                  0.12f + 0.45f * std::clamp(1.0f - above / 8.0f, 0.0f, 1.0f));
+        if (under && mix->has("underwater"))
+            mix->loop("underwater", "underwater", 0.8f);
+        else
+            mix->stopLoop("underwater");
+        if (title && !sea.sound.empty())
+            mix->loop("shore", sea.sound, 0.3f * sea.gain); // from nowhere, under the title's music
+        else if (g.ears.shoreFound)
+            mix->loop("shore", sea.sound, under ? 0.f : sea.gain * g.ears.outdoors, &shore);
+        else
+            mix->stopLoop("shore");
+        if (const vf::game::WindDef& w = a.wind; !title && g.worldReady && !w.sound.empty()) {
+            g.ears.windTime += dt;
+            const float t = g.ears.windTime; // (three waves that never meet again the same way)
+            const float gust = 0.62f + 0.18f * std::sin(0.31f * t) + 0.12f * std::sin(0.127f * t + 1.f) +
+                               0.08f * std::sin(0.83f * t);
+            const float up = std::clamp((m_camera.pos.y - g.data.player.waterLevel) / w.high, 0.f, 1.f);
+            mix->loop("wind", w.sound, under ? 0.f : glm::mix(w.gain, w.highGain, up) * gust * g.ears.outdoors);
+        } else {
+            mix->stopLoop("wind");
+        }
 
         for (size_t i = 0; i < a.emitters.size(); ++i) {
             const vf::game::EmitterDef& e = a.emitters[i];

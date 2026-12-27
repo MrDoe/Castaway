@@ -123,7 +123,14 @@ void AudioEngine::update(float seconds)
 
 void AudioEngine::play(const std::string& name, float gain)
 {
-    mixer()->play(name, gain);
+    // (a click is the screen's, not the world's: no room answers it)
+    mixer()->play(name, gain, name != "click");
+}
+
+void AudioEngine::playOr(const std::string& name, const std::string& other, float gain)
+{
+    const bool known = mixer()->has(name); // (the lock is let go before play takes it)
+    play(known ? name : other, gain);
 }
 
 } // namespace vf::audio

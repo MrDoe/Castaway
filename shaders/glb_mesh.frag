@@ -1,0 +1,711 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#ifdef VF_MOBILE
+#extension GL_EXT_demote_to_helper_invocation : require
+#define discard demote
+#define VF_MICRO_CHEAP_LIGHT 1
+#endif
+// A binary glTF model's surface (glb_mesh.vert). Writes the G-buffer the other
+// micro paths write (hdr / gpos / gnorm, hit type 2) and is lit by the same
+// model; colour and normal come from the file.
+
+#include "micro_shade.glsl"
+
+layout(early_fragment_tests) in;
+
+// the world's own surface, from before any mesh drew (see micro_mesh.frag)
+layout(set = 0, binding = 41, rgba16f) uniform readonly highp image2D uSceneGPos;
+
+// The model's own material textures (set 1, bound per world at draw time):
+// base colour (sRGB) and tangent-space normal (linear). Untextured models
+// bind a 1x1 white / flat-normal dummy, so the multiplies below are identity.
+layout(set = 1, binding = 0) uniform sampler2D uAlbedo;
+layout(set = 1, binding = 1) uniform sampler2D uNormal;
+// G = roughness; A > 0.5 marks a real map (the dummy has A = 0).
+layout(set = 1, binding = 2) uniform sampler2D uOrm;
+// The studio's reference picture (set 2; the 1x1 black dummy when none).
+layout(set = 2, binding = 0) uniform sampler2D uRef;
+// The figures' own sun shadows, one tile each side by side (MicroSvoPass, kOwnShadowTile).
+layout(set = 2, binding = 1) uniform sampler2D uOwnShadow;
+// What the mirror in view shows (record_mirror.cpp): the room drawn from the eye's image
+// behind the glass, so that the pixel to read is this one with left and right swapped.
+layout(set = 2, binding = 2) uniform sampler2D uMirror;
+
+layout(location = 0) in vec3 vWorld;
+layout(location = 1) in vec3 vNormal;
+layout(location = 2) in vec4 vColor;
+layout(location = 3) in float vAo;
+layout(location = 4) in vec2 vUV;
+layout(location = 5) in vec4 vTangent; // xyz tangent, w = handedness sign
+layout(location = 6) in float vSkin;    // 0..1: skin, shaded as skin
+layout(location = 7) in vec3 vRefH;     // homogeneous reference picture coords
+layout(location = 8) in float vFold;    // the smile's folds: log of the skin's shade
+layout(location = 9) in float vFlameWide; // a flame's half width (0: a torch's)
+layout(location = 10) in vec3 vHemi; // light from above, for one lying down: world up, its length the strength (0: none)
+layout(location = 11) flat in vec4 vShadow;     // own shadow tile: centre (world), half size
+layout(location = 12) flat in float vShadowTile; // its place in uOwnShadow; -1: none
+layout(location = 13) in float vShell; // 1: a hair shell (hair_edge.comp frays its edge)
+layout(location = 14) in vec3 vRest;   // her rest-pose place (m)
+layout(location = 15) in vec3 vBefore; // from here to where it was one frame ago (m)
+// for taa_resolve.comp: from a mesh's surface to where it was one frame ago (m); w = 1
+layout(set = 0, binding = 42, rgba16f) uniform writeonly highp image2D uOutMotion;
+
+// SKIN UP CLOSE: the painted texture is about a millimetre a texel, too coarse
+// for a face at arm's length. Pores (dark specks about 0.7 mm apart) and a fine
+// unevenness are added in her rest frame, so they ride with her; returns the
+// albedo's factor and bends n. Faded in from 1.6 m to 0.6 m, and out where a
+// pore is smaller than a pixel (it would only shimmer).
+float flameNoise(vec3 q); // (below: soft value noise)
+
+float skinPores(vec3 r)
+{
+    // a speck where the cell's random point lies near: cheap cellular noise
+    const vec3 c = floor(r), f = fract(r);
+    float best = 1.0;
+    for (int k = 0; k < 8; ++k) {
+        const vec3 o = vec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        const vec3 h = fract(sin(vec3(dot(c + o, vec3(127.1, 311.7, 74.7)),
+                                      dot(c + o, vec3(269.5, 183.3, 246.1)),
+                                      dot(c + o, vec3(113.5, 271.9, 124.6)))) * 43758.5453);
+        best = min(best, length(o + h - f));
+    }
+    return 1.0 - smoothstep(0.16, 0.40, best);
+}
+
+float skinDetail(vec3 rest, float camDist, inout vec3 n)
+{
+    const float nearK = 1.0 - smoothstep(0.6, 1.6, camDist);
+    if (nearK <= 0.0)
+        return 1.0;
+    const vec3 q = rest * 1400.0;                       // ~0.7 mm cells
+    const float aa = 1.0 - smoothstep(0.35, 0.9, length(fwidth(q)));
+    const float k = nearK * aa;
+    if (k <= 0.0)
+        return 1.0;
+    const float pore = skinPores(q);
+    const float grain = flameNoise(q * 0.45) - 0.5;     // the skin's fine unevenness
+    // the surface dips at a pore: bend the normal by the pores' slope
+    const vec3 e = vec3(0.35, 0.0, 0.0);
+    const vec3 g = vec3(skinPores(q + e.xyy) - pore, skinPores(q + e.yxy) - pore, skinPores(q + e.yyx) - pore);
+    n = normalize(n - 0.30 * k * (g - n * dot(n, g)));
+    return 1.0 - k * (0.22 * pore - 0.14 * grain);
+}
+
+// How much sun the figure's own body lets through to p: her hair on her face,
+// her head on her neck and chest. A little off the surface and a little nearer
+// the sun than the depth it is tested against, so a surface does not shade itself;
+// a soft edge of about a centimetre, as light reaching round a strand does.
+float ownShadow(vec3 p, vec3 n, int stride)
+{
+    vec3 sr, su, sf;
+    ownShadowFrame(kSunDir, sr, su, sf);
+    const float he = max(vShadow.w, 1e-3);
+    const vec3 q = (p + n * 0.005 - vShadow.xyz) / he;
+    const vec2 uv = vec2(dot(q, sr), dot(q, su));
+    if (abs(uv.x) > 0.995 || abs(uv.y) > 0.995)
+        return 1.0;
+    // (less, and the tile's texels shade a slanting cheek in steps: a grid of lines)
+    const float d = 0.5 + 0.5 * dot(q, sf) - 0.010 / (2.0 * he);
+    // a 4 x 4 grid `stride` texels apart, its outer row weighted by where p falls
+    // between grid points: the edge moves smoothly instead of in steps
+    const vec2 g = (uv * 0.5 + 0.5) * kOwnShadowTile / float(stride);
+    const ivec2 c = ivec2(floor(g));
+    const vec2 fr = g - vec2(c);
+    const int x0 = int(vShadowTile + 0.5) * int(kOwnShadowTile);
+    const int top = int(kOwnShadowTile) - 1;
+    float lit = 0.0;
+    for (int j = -1; j <= 2; ++j) {
+        const float wy = j == -1 ? 1.0 - fr.y : j == 2 ? fr.y : 1.0;
+        for (int i = -1; i <= 2; ++i) {
+            const float wx = i == -1 ? 1.0 - fr.x : i == 2 ? fr.x : 1.0;
+            const ivec2 t = clamp(stride * (c + ivec2(i, j)), ivec2(0), ivec2(top));
+            lit += wx * wy * (texelFetch(uOwnShadow, ivec2(x0 + t.x, t.y), 0).r >= d ? 1.0 : 0.0);
+        }
+    }
+    return lit / 9.0; // (each row's weights sum to 3)
+}
+
+// A small fire: soft noise drawn upwards through a tapering body of flame,
+// marched along the view ray. rgb = its light, a = how much of what lies behind
+// it hides.
+float flameNoise(vec3 q)
+{
+    const vec3 i = floor(q), f = fract(q), u = f * f * (3.0 - 2.0 * f);
+    float s = 0.0;
+    for (int k = 0; k < 8; ++k) {
+        const vec3 c = vec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        const vec3 w3 = mix(1.0 - u, u, c);
+        s += fract(sin(dot(i + c, vec3(127.1, 311.7, 74.7))) * 43758.5453) * w3.x * w3.y * w3.z;
+    }
+    return s;
+}
+
+vec4 flameAlong(vec3 ro, vec3 rd, vec3 foot, float height, float halfWide, float t)
+{
+    const float wide = halfWide > 0.0 ? halfWide : 0.19 * height;
+    // a broad fire burns in several tongues, a torch in one
+    const float many = smoothstep(0.22, 0.45, wide / height);
+    const vec3 mid = foot + vec3(0.0, 0.5 * height, 0.0);
+    const float near = dot(mid - ro, rd);
+    const float reach = 0.5 * height;
+    const int kSteps = 26;
+    vec3 light = vec3(0.0);
+    float through = 1.0;
+    for (int k = 0; k < kSteps; ++k) {
+        const vec3 q = ro + rd * (near + reach * (2.0 * (float(k) + 0.5) / float(kSteps) - 1.0)) - foot;
+        const float y = q.y / height;
+        if (y < -0.12 || y > 1.0)
+            continue;
+        // it licks sideways, more the higher it is
+        const vec2 bend = vec2(flameNoise(vec3(q.y * 9.0 - t * 2.1, 3.7, t * 0.9)) - 0.5,
+                               flameNoise(vec3(q.y * 9.0 - t * 2.1, 8.3, t * 0.9)) - 0.5) *
+                          wide * 1.6 * y;
+        float r = length(q.xz - bend);
+        if (many > 0.0) // between the tongues it reaches less high
+            r /= mix(1.0, 0.45 + 0.95 * flameNoise(vec3(atan(q.z, q.x) * 1.9, q.y * 3.0 - t * 1.6, 5.1)), many * smoothstep(0.05, 0.4, y));
+        // a torch's flame swells above the cloth; a fire's is broadest at its foot
+        const float body = wide * mix((0.66 + 0.95 * y) * pow(clamp(1.0 - y, 0.0, 1.0), 0.85),
+                                      1.05 * pow(clamp(1.0 - y, 0.0, 1.0), 1.35), many);
+        const float n = flameNoise(vec3(q.xz * 62.0, q.y * 26.0 - t * 6.5)) * 0.65 +
+                        flameNoise(vec3(q.xz * 130.0, q.y * 55.0 - t * 11.0)) * 0.35;
+        // a fire's tongues thin out before the top and the sides of the hull they burn
+        // in (fire_flame.py: 1.6 times as wide): at its end they looked cut off
+        const float hull = 1.6 * wide * (1.0 - 0.45 * pow(clamp(y, 0.0, 1.0), 1.4));
+        const float room = mix(1.0, (1.0 - smoothstep(0.50, 0.92, y)) *
+                                    (1.0 - smoothstep(0.62, 0.95, length(q.xz) / hull)), many);
+        // it starts in tongues on the charred cloth, not at a line
+        const float d = clamp((body - r) / wide + (n - 0.46) * (0.35 + 1.7 * y) * room - 0.45 * (1.0 - room), 0.0, 1.0) *
+                        mix(smoothstep(0.02, 0.22, y + (n - 0.5) * 0.26), 1.0, many);
+        if (d <= 0.0)
+            continue;
+        const float hot = clamp(d * 1.7 * (1.15 - 0.75 * y), 0.0, 1.0);
+        const vec3 c = mix(vec3(1.0, 0.16, 0.02), vec3(1.0, 0.62, 0.16), hot) +
+                       vec3(0.25, 0.32, 0.25) * hot * hot;
+        const float a = 1.0 - exp(-d * 34.0 * (2.0 * reach / float(kSteps)) / wide * 0.30);
+        light += through * a * c * (1.1 + 2.9 * hot);
+        through *= 1.0 - a;
+    }
+    return vec4(light, 1.0 - through);
+}
+
+// A wood fire (a flame with a hull of its own: fire_flame.py): tongues that rise from
+// the embers, lean together, tear off at the top and are gone, marched only as far as
+// `solid`, the distance of what stands in or behind it, so logs and a pot stand in the
+// flames. rgb = its light, a = how much of what lies behind it hides.
+vec4 fireAlong(vec3 ro, vec3 rd, vec3 foot, float height, float wide, float t, float solid)
+{
+    const vec3 mid = foot + vec3(0.0, 0.5 * height, 0.0);
+    const float near = dot(mid - ro, rd);
+    const float reach = 0.5 * length(vec2(height, 2.4 * wide));
+    const float from = max(near - reach, 0.0), to = min(near + reach, solid);
+    if (to <= from)
+        return vec4(0.0);
+    const int kSteps = 64, kTongues = 7;
+    const float dt = 2.0 * reach / float(kSteps);
+    // a different start for every pixel hides the steps
+    const float first = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    vec4 tongue[kTongues]; // where it stands (x, z), how high it reaches now, how broad it is
+    for (int k = 0; k < kTongues; ++k) {
+        const float a = float(k) * 2.399 + 0.4;
+        const float r = wide * 0.62 * sqrt((float(k) + 0.3) / float(kTongues));
+        const float life = flameNoise(vec3(t * (0.9 + 0.13 * float(k)), float(k) * 7.1, 1.7));
+        const float high = height * mix(0.95, 0.55, r / wide) * (0.40 + 0.85 * life);
+        tongue[k] = vec4(r * cos(a) + 0.08 * wide * sin(t * 1.3 + float(k)),
+                         r * sin(a) + 0.08 * wide * cos(t * 1.1 + 2.0 * float(k)),
+                         high, wide * (0.34 + 0.16 * fract(float(k) * 0.618)));
+    }
+    vec3 light = vec3(0.0);
+    float through = 1.0;
+    for (int i = 0; i < kSteps; ++i) {
+        const float at = from + dt * (float(i) + first);
+        if (at > to || through < 0.05)
+            break;
+        vec3 q = ro + rd * at - foot;
+        const float y = q.y;
+        if (y < -0.04 * height || y > height)
+            continue;
+        const float up = clamp(y / height, 0.0, 1.0);
+        // the hot air rolls: the whole of it sways, its edges curl, both upwards with it
+        const float s = 1.0 / wide;
+        const vec2 sway = vec2(flameNoise(vec3(y * 2.6 * s - t * 3.0, 3.7, t * 0.7)),
+                               flameNoise(vec3(y * 2.6 * s - t * 3.0, 8.3, t * 0.7))) - 0.5;
+        const vec2 curl = vec2(flameNoise(vec3(q.x * 5.0 * s, y * 3.2 * s - t * 5.2, q.z * 5.0 * s)),
+                               flameNoise(vec3(q.z * 5.0 * s + 9.0, y * 3.2 * s - t * 5.2, q.x * 5.0 * s))) - 0.5;
+        const vec2 xz = q.xz + (sway * 0.75 * up + curl * (0.10 + 0.62 * up)) * wide;
+        float body = 0.0, heat = 0.0;
+        for (int k = 0; k < kTongues; ++k) {
+            const float h = y / tongue[k].z;
+            if (h > 1.0)
+                continue;
+            // broad over the wood, drawn out to a tip; the draught pulls them to the middle
+            const float w = tongue[k].w * (0.55 + 1.1 * h) * pow(1.0 - max(h, 0.0), 0.9);
+            const float r = length(xz - tongue[k].xy * (1.0 - 0.75 * smoothstep(0.0, 0.9, up)));
+            const float in_ = clamp(1.0 - r / max(w, 1e-3), 0.0, 1.0);
+            body = max(body, in_);
+            heat += in_ * (1.0 - 0.55 * h);
+        }
+        // licks: long streaks that rise faster than the body and eat holes into it
+        const float lick = flameNoise(vec3(xz * 9.0 * s, y * 2.6 * s - t * 6.4)) * 0.62 +
+                           flameNoise(vec3(xz * 21.0 * s, y * 6.0 * s - t * 9.5)) * 0.38;
+        float d = clamp(body * 1.55 - (1.0 - lick) * (0.55 + 0.75 * up), 0.0, 1.0);
+        d *= smoothstep(-0.04, 0.06, y / height) * (1.0 - smoothstep(0.80, 0.98, up)) *
+             (1.0 - smoothstep(1.35, 1.58, length(q.xz) * s));
+        if (d <= 0.0)
+            continue;
+        // burning soot: yellow where it is thick and low, orange, then a dark red at the tips
+        const float hot = clamp(d * (0.55 + 0.65 * heat) * (1.18 - 0.85 * up), 0.0, 1.0);
+        vec3 c = mix(vec3(0.85, 0.095, 0.008), vec3(1.0, 0.33, 0.045), smoothstep(0.05, 0.42, hot));
+        c = mix(c, vec3(1.0, 0.63, 0.20), smoothstep(0.42, 0.95, hot));
+        const float a = 1.0 - exp(-d * 5.2 * dt / wide);
+        light += through * a * c * (0.55 + 3.1 * hot * hot);
+        through *= 1.0 - 0.85 * a;
+    }
+    // sparks, each on a winding way up
+    for (int k = 0; k < 9; ++k) {
+        const float every = 1.5 + 0.37 * float(k), n = t / every + float(k) * 0.619;
+        const float age = fract(n), who = floor(n) * 17.0 + float(k);
+        const float a = 6.2832 * fract(sin(who * 12.9898) * 43758.5453);
+        const float rise = age * (0.55 + 0.45 * fract(who * 0.37));
+        const vec3 p = foot + vec3((0.35 + 0.5 * age) * wide * cos(a) + 0.10 * wide * sin(t * 5.0 + who),
+                                   height * (0.12 + 0.86 * rise),
+                                   (0.35 + 0.5 * age) * wide * sin(a) + 0.10 * wide * cos(t * 4.3 + who));
+        const float far = dot(p - ro, rd);
+        if (far <= 0.0 || far > solid)
+            continue;
+        const float off = length(ro + rd * far - p) / max(0.0022, far * 0.0011);
+        light += vec3(1.0, 0.36, 0.06) * 5.0 * exp(-off * off) * (1.0 - age) * smoothstep(0.0, 0.08, age);
+    }
+    return vec4(light, 1.0 - through);
+}
+
+// What lies in the fire glows where it is hottest: under the logs and in the cracks
+// of the coals, breathing with the draught. `p`: the solid thing's place.
+vec3 embers(vec3 p, vec3 foot, float wide, float t)
+{
+    const vec3 q = p - foot;
+    const float r = length(q.xz) / wide, y = q.y / wide;
+    if (r > 1.5 || y < -0.5 || y > 1.1)
+        return vec3(0.0);
+    const float heat = (1.0 - smoothstep(0.25, 1.35, r)) * (1.0 - smoothstep(-0.05, 0.85, y));
+    // turned out of the axes and bent, or the noise's own grid shows on the flat ash
+    const mat3 turn = mat3(0.36, 0.48, -0.80, -0.80, 0.60, 0.00, 0.48, 0.64, 0.60);
+    vec3 w = turn * p;
+    w += 0.022 * (vec3(flameNoise(w * 23.0), flameNoise(w * 23.0 + 7.0), flameNoise(w * 23.0 + 13.0)) - 0.5);
+    const float coal = flameNoise(w * 31.0) * 0.6 + flameNoise(turn * w * 71.0) * 0.4;
+    const float crack = 1.0 - abs(2.0 * flameNoise(turn * w * 44.0 + 5.0) - 1.0);
+    const float draught = 0.70 + 0.55 * flameNoise(vec3(q.xz * 7.0, t * 0.9));
+    const float g = heat * draught * (smoothstep(0.42, 0.78, coal + 0.35 * heat - 0.12) * 0.75 + 0.55 * pow(crack, 5.0));
+    return mix(vec3(0.95, 0.085, 0.006), vec3(1.0, 0.40, 0.07), clamp(g * 1.1, 0.0, 1.0)) * g * 2.6;
+}
+
+// A chimney's smoke: soft noise rising through a plume that widens and drifts
+// downwind as it climbs and thins to nothing at the hull's top. `wide` is the
+// hull's half width over 1.6, as for a flame. Returns its opacity.
+float smokeAlong(vec3 ro, vec3 rd, vec3 foot, float height, float wide, float t, float solid)
+{
+    const vec2 drift = vec2(0.8, 0.6);
+    const vec3 mid = foot + vec3(0.0, 0.5 * height, 0.0);
+    const float near = dot(mid - ro, rd);
+    const float reach = 0.5 * height + 1.6 * wide;
+    // slender: the smoke of an open fire, or steam. It has no mouth to come out of but
+    // gathers over the flames, and one looks through it
+    const float open_ = smoothstep(4.0, 5.0, height / wide);
+    const int kSteps = 28;
+    const float dt = 2.0 * reach / float(kSteps);
+    float through = 1.0;
+    for (int k = 0; k < kSteps; ++k) {
+        const float at = near + reach * (2.0 * (float(k) + 0.5) / float(kSteps) - 1.0);
+        if (at > solid)
+            break;
+        const vec3 q = ro + rd * at - foot;
+        const float y = q.y / height;
+        if (y < 0.0 || y > 1.0)
+            continue;
+        const vec2 wobble = vec2(flameNoise(vec3(q.y * 1.3 - t * 0.35, 2.1, t * 0.2)) - 0.5,
+                                 flameNoise(vec3(q.y * 1.3 - t * 0.35, 7.9, t * 0.2)) - 0.5);
+        const vec2 centre = drift * wide * 0.55 * pow(y, 1.6) + wobble * wide * 0.25 * y;
+        const float radius = wide * (mix(0.24, 0.34, open_) + 0.50 * y);
+        const float r = length(q.xz - centre);
+        if (r > radius)
+            continue;
+        const float n = flameNoise(vec3(q.xz * 3.0, q.y * 2.2 - t * 0.55)) * 0.6 +
+                        flameNoise(q * 7.0 - vec3(0.0, t * 1.1, 0.0)) * 0.4;
+        const float core = 1.0 - r / radius;
+        // dense at the mouth, torn into wisps and thinning as it climbs
+        const float d = core * mix(1.0, clamp(n * 1.8 - 0.35, 0.0, 1.0), smoothstep(0.0, 0.35, y)) *
+                        pow(1.0 - y, 1.1) * mix(1.0, smoothstep(0.0, 0.30, y), open_);
+        through *= exp(-d * mix(16.0, 30.0, open_) * dt);
+    }
+    return 1.0 - through;
+}
+
+void main()
+{
+    const int w = int(pc.b.z + 0.5);
+    kSunDir = normalize(pc.sunDir.xyz);
+    gRenderFlags = int(pc.misc.x + 0.5);
+    gTexOv = 0.0;
+#ifdef VF_MICRO_CHEAP_LIGHT
+    gMicroBakedAo = vAo;
+#endif
+
+    const ivec2 pix = ivec2(gl_FragCoord.xy);
+    const vec3 ro = pc.camPos.xyz;
+    const vec3 p = vWorld;
+    const vec3 rd = normalize(p - ro);
+    gUnderwater = ((gRenderFlags & 8) != 0) && ro.y < kWaterLevel && underWater(ro.xz);
+    if (gUnderwater && p.y > kWaterLevel - 0.004)
+        discard;
+
+    // nearer than the world wins; the slack keeps soles standing on the ground
+    const vec4 gp = imageLoad(uSceneGPos, pix);
+    const float sceneT = dot(gp.xyz - ro, rd);
+    const bool sceneHasGeometry = !(gp.xyz == vec3(0.0)) && sceneT > 0.0;
+    // A SELF-LEAK in the snapshot. Frames overlap in the queue, and this pass's
+    // own G-buffer stores are graphics writes that can land AFTER the next
+    // frame's copy into uSceneGPos - so the snapshot can hold my OWN surface
+    // from one frame ago. That is not geometry to hide behind, and the tie it
+    // creates against my current fragment discards the whole body for a frame
+    // (the reported Sophia flicker). A micro hit type (2 = surface, 3 = flame
+    // hull) within a hand's width of my own point is exactly that: ignore it.
+    // Nothing real is lost by this: two raster actors are already ordered by
+    // the shared mesh-depth prepass, and every genuine world or water surface
+    // carries hit type 0..1.25 or sits farther away than this. The WATER plane
+    // also carries hit type 2 (common_base) and is real geometry to hide
+    // behind, so a hit sitting on the water level is never treated as a leak.
+    const bool selfLeak = gp.w > 1.5 && abs(gp.y - kWaterLevel) > 1e-3 &&
+                          length(gp.xyz - p) < 0.08;
+    if (sceneHasGeometry && !selfLeak && length(p - ro) >= sceneT - 0.5 * wt.uWorlds[w].geo.x)
+        discard;
+
+
+    const bool glass = vSkin < -3.5; // a mirror's
+    if (!glass && vSkin < -2.5 && vFlameWide < 0.0) { // a chimney's smoke, over what lies behind
+        const vec4 there = imageLoad(uOutGPos, pix);
+        const float solid = there.w > 0.0 && there.w < 2.5 ? dot(there.xyz - ro, rd) : 1e9;
+        const float a = smokeAlong(ro, rd, vRefH, vFold, -vFlameWide, pc.misc.y, solid);
+        // grey smoke lit by the sun and the sky (dim at night with them)
+        const vec3 lit = vec3(0.16, 0.16, 0.155) *
+                         (sunCol() * 0.30 * clamp(kSunDir.y * 3.0 + 0.2, 0.0, 1.0) +
+                          skyIrradiance(vec3(0.0, 1.0, 0.0)));
+        const vec4 behind = imageLoad(uOutHdr, pix);
+        imageStore(uOutHdr, pix, vec4(mix(behind.rgb, lit, a), behind.a));
+        return;
+    }
+    if (!glass && vSkin < -2.5) { // a flame's hull: what burns in it, over what lies behind
+        const vec4 there = imageLoad(uOutGPos, pix);
+        const bool stands = there.w > 0.0 && there.w < 2.5;
+        const float solid = stands ? dot(there.xyz - ro, rd) : 1e9;
+        const bool wood = vFlameWide / vFold > 0.25;
+        const vec4 fire = wood ? fireAlong(ro, rd, vRefH, vFold, vFlameWide, pc.misc.y, solid)
+                               : flameAlong(ro, rd, vRefH, vFold, vFlameWide, pc.misc.y);
+        vec4 behind = imageLoad(uOutHdr, pix);
+        if (wood && stands)
+            behind.rgb += embers(there.xyz, vRefH, vFlameWide, pc.misc.y);
+        imageStore(uOutHdr, pix, vec4(behind.rgb * (1.0 - 0.75 * fire.a) + fire.rgb, behind.a));
+        if (fire.a > 0.12) { // leaves and grass behind are drawn later: not over it
+            imageStore(uOutGPos, pix, vec4(p, 3.0));
+            imageStore(uOutGNorm, pix, vec4(0.0, 1.0, 0.0, 1.0));
+        }
+        return;
+    }
+    vec3 n = normalize(vNormal);
+    if (glass) {
+        vec3 flat_ = normalize(cross(dFdx(p), dFdy(p)));
+        flat_ *= sign(dot(flat_, n));
+        vec4 seen;
+        if (vSkin < -4.5) {
+            // the ground edge is a little prism: it shifts what one sees in it
+            const vec3 tilt = n - flat_ * dot(n, flat_);
+            const vec2 shift = clamp(vec2(-dot(tilt, pc.camRight.xyz), -dot(tilt, pc.camUp.xyz)) * 90.0,
+                                     vec2(-22.0), vec2(22.0));
+            const ivec2 size = ivec2(pc.a.zw);
+            seen = texelFetch(uMirror, clamp(ivec2(size.x - 1 - pix.x, pix.y) + ivec2(shift),
+                                             ivec2(0), size - 1), 0);
+        } else { // too far off to be drawn: the light of the room it hangs in
+            seen = vec4(0.35 * skyIrradiance(reflect(rd, n)) * (0.05 + skyVisibilitySvo(p, n)), 1.0);
+        }
+        // (old silver: a touch darker and warmer than what stands before it)
+        imageStore(uOutHdr, pix, vec4(seen.rgb * vec3(0.93, 0.92, 0.88), seen.a < 0.0 ? -1.0 : 1.0));
+        imageStore(uOutGPos, pix, vec4(p, 2.0));
+        imageStore(uOutGNorm, pix, vec4(flat_, 1.0));
+        return;
+    }
+    // Four finer taps over the pixel instead of one: the patches of her atlas lie
+    // two or three texels apart, and the coarser level one tap takes let the
+    // neighbour's colour in as thin lines along their seams.
+    const vec2 du = dFdx(vUV), dv = dFdy(vUV);
+    const vec3 paint = 0.25 * (texture(uAlbedo, vUV + 0.125 * du + 0.375 * dv, -1.4).rgb +
+                               texture(uAlbedo, vUV - 0.375 * du + 0.125 * dv, -1.4).rgb +
+                               texture(uAlbedo, vUV + 0.375 * du - 0.125 * dv, -1.4).rgb +
+                               texture(uAlbedo, vUV - 0.125 * du - 0.375 * dv, -1.4).rgb);
+    vec3 albedo = vColor.rgb * vColor.rgb * paint;
+    // The studio's reference picture projected onto the rest surface: mix 0
+    // leaves the albedo untouched. Faded where the surface turns away from
+    // the reference camera, so the back of the head does not carry the face.
+    {
+        const vec4 refInfo = wt.uWorlds[w].refInfo;
+        if (refInfo.x > 1e-4 && abs(vRefH.z) > 1e-5) {
+            const vec2 ruv = vRefH.xy / vRefH.z;
+            if (all(greaterThanEqual(ruv, vec2(0.0))) && all(lessThanEqual(ruv, vec2(1.0)))) {
+                vec3 c = texture(uRef, ruv).rgb;
+                // display-referred sRGB -> the linear albedo the lighting wants
+                c = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)),
+                        step(vec3(0.04045), c));
+                const float facing =
+                    dot(normalize(vNormal), normalize(refInfo.yzw - p));
+                const float wMix =
+                    clamp(refInfo.x, 0.0, 1.0) * smoothstep(-0.05, 0.20, facing);
+                albedo = mix(albedo, c, wMix);
+            }
+        }
+    }
+    // the folds of a smile (cheeks, laughter lines): shade on the skin, redder where deep
+    albedo *= exp(vFold * vec3(0.85, 1.0, 1.08));
+    // Tangent-space normal detail through the file's own vertex tangents
+    // (interpolated, hence stable at every distance). Both derivative-frame
+    // forms tried before this (height-gradient, then cotangent) built the
+    // frame per-pixel from screen derivatives and turned close-up skin
+    // into camouflage blotches - the frame flipped per texel where the
+    // surface curves. Models without tangents keep the vertex normal.
+    const bool eyeball = vSkin < 0.0 && vSkin > -1.5;
+    const bool hair = vSkin <= -1.5;
+    // a strand runs across its own tangent (u goes over the ribbon)
+    const vec3 strand = hair && dot(vTangent.xyz, vTangent.xyz) > 1e-6
+                            ? normalize(cross(n, normalize(vTangent.xyz)))
+                            : vec3(0.0, 1.0, 0.0);
+    if (!hair) {
+        vec3 mapN = normalize(texture(uNormal, vUV).rgb * 2.0 - 1.0);
+        // (on skin barely at all: the file's relief was made for the face its
+        // scan came with, and showed as blotches under the one painted now)
+        mapN = eyeball ? vec3(0.0, 0.0, 1.0)
+                           : normalize(vec3(mapN.xy * mix(0.5, 0.08, vSkin), mapN.z));
+        vec3 T = dot(vTangent.xyz, vTangent.xyz) > 1e-6 ? normalize(vTangent.xyz) : vec3(0.0);
+        T -= n * dot(n, T);
+        // (a tangent along the normal itself - boxes that carry one for all sides - has no
+        // direction left but rounding: the relief drew speckles there)
+        if (dot(T, T) > 1e-4) {
+            T = normalize(T);
+            const vec3 B = cross(n, T) * (vTangent.w < 0.0 ? -1.0 : 1.0);
+            n = normalize(T * mapN.x + B * mapN.y + n * mapN.z);
+        }
+    }
+    // a hair shell's picture runs along the hair: red the strands' relief across
+    // it, green how each strand lies (it shifts the strand's gleam, so that the
+    // gleam breaks up from strand to strand instead of lying over them as a band)
+    float hairLie = 0.0;
+    // wet hair (the ship's wreck look, weatherGlbVertex: its roughness has come down):
+    // strands cling together, dark gaps between them, and shine
+    const float wetHair = hair && vShell > 0.5 ? 1.0 - smoothstep(0.58, 0.70, vColor.a) : 0.0;
+    if (hair && vShell > 0.5 && dot(vTangent.xyz, vTangent.xyz) > 1e-6) {
+        const vec2 relief = texture(uNormal, vUV).rg * 2.0 - 1.0;
+        const vec3 T = normalize(vTangent.xyz - n * dot(n, vTangent.xyz));
+        n = normalize(n + T * relief.x * mix(0.9, 1.15, wetHair));
+        hairLie = relief.y;
+    }
+    // close up, her skin's own fine structure (not on eyes, hair, cloth)
+    if (vSkin > 0.5 && !hair)
+        albedo *= skinDetail(vRest, length(p - ro), n);
+    // Roughness: skin can carry a spatial map (T-zone gloss, matte cheeks);
+    // without one it keeps the old constant-0.52 sheen. Hair/eyes keep their
+    // analytic values.
+    const vec4 orm = texture(uOrm, vUV);
+    const float skinRough = orm.a > 0.5 ? mix(vColor.a, orm.g, vSkin)
+                                        : mix(vColor.a, 0.52, vSkin);
+    vec2 rr = vec2(0.0, eyeball ? 0.22 : hair ? 0.85 : mix(skinRough, max(skinRough, 0.58), max(vSkin, 0.0)));
+    // a tool: its own map of roughness and metal (alpha 3/4, loadGlb)
+    if (orm.a > 0.6 && orm.a < 0.9)
+        rr = vec2(orm.b, clamp(orm.g, 0.06, 1.0));
+
+    gMeshSun = -1.0;
+    // (grown strands take none: they lie on their own shell, and would shade it in specks)
+    // (on skin a wide soft edge and not all the way dark: light goes into skin
+    // and comes out beside the shadow; elsewhere a cloth's sharper one)
+    const float skinK = clamp(vSkin, 0.0, 1.0);
+    // (an eyeball takes little of it: brow and lid shading it fully left one eye
+    // much darker than the other with the sun from one side)
+    gOwnSun = vShadowTile > -0.5 && (!hair || vShell > 0.5)
+                  ? mix(1.0, ownShadow(p, n, skinK > 0.5 || eyeball || hair ? 6 : 2),
+                        eyeball ? 0.3 : hair ? 0.75 : 0.75 - 0.15 * skinK)
+                  : 1.0;
+    // (without a tile of its own the sun map shades it, itself included; with one
+    // the map starts where the ball round the figure ends)
+    gSelfReach = 0.0;
+    if (vShadowTile > -0.5) {
+        const vec3 c = p - vShadow.xyz;
+        const float b = dot(c, normalize(kSunDir));
+        gSelfReach = max(0.0, sqrt(max(0.0, b * b - dot(c, c) + vShadow.w * vShadow.w)) - b);
+    }
+    gSkipOwnShadow = 1.0; // our field is a coarse collision box, not geometry
+    // (skin takes little of it: where two sheets of skin overlap, under the chin
+    // and along the cheeks, it ends in a hard line)
+    const float skinAo = mix(vAo, 1.0, 0.97 * clamp(vSkin, 0.0, 1.0));
+    gMeshAo = skinAo;
+    gGivenAo = skinAo;
+    vec3 col = shadeMicroLit(w, p, p, n, rd, albedo, rr, 0u);
+    // The fur cards over this surface take more of the sky than a micro
+    // object's skin does (fur_composite.comp): without the difference made up,
+    // the body shows as dark speckles between them. Only as far as the sky is
+    // in sight, so the barn stays dim.
+    // (greyed: the clear sky's own blue turned cream wool slate)
+    const vec3 sky = skyIrradiance(n);
+    const vec3 fill = mix(sky, vec3(dot(sky, vec3(0.30, 0.55, 0.15))) * vec3(1.08, 1.0, 0.88), 0.8);
+    const float open = skyVisibilitySvo(p, n);
+    col += albedo * fill * (0.20 + 0.20 * skinAo) * open;
+    // light that has gone into skin and come out again: shadows on a face are
+    // softer and a shade redder than on cloth
+    col += max(vSkin, 0.0) * albedo * fill * vec3(0.30, 0.24, 0.22) * (0.35 + 0.65 * open);
+
+    // Skin close up: light goes into it and spreads, so a face is far more evenly
+    // lit than a hard surface. The contrast is taken towards the light a face
+    // gets on average here. It may pass 1 as in a photograph; the mark in alpha
+    // keeps it out of the glow pass (post.comp), which would smear its red
+    // channel, the first to clip, over hair and clothes.
+    // Only by daylight: lamps and fire are not in that average, and the evening
+    // keeps the light it has.
+    const vec3 kLum = vec3(0.30, 0.59, 0.11);
+    const float day = smoothstep(0.10, 0.60, dot(sunCol(), kLum));
+    col *= 1.0 + 0.9 * max(vSkin, 0.0) * (1.0 - day);
+    const float soft = day * (eyeball ? 0.85 : clamp(vSkin, 0.0, 1.0));
+    if (soft > 0.0) {
+        // one colour of light over the whole face: the sky alone, in the small
+        // shadows under nose and chin, turned them lilac
+        const vec3 lightC = sunCol() * 0.42 + fill * (0.25 + 0.65 * open);
+        const vec3 even0 = albedo * lightC / max(dot(albedo * lightC, kLum), 1e-4) * dot(col, kLum);
+        col = mix(col, even0, 0.65 * soft);
+        const float sunL = dot(sunCol(), kLum) * max(gLitSun, 0.0);
+        const float mean = sunL * 0.42 + dot(fill, kLum) * (0.25 + 0.65 * open);
+        const float got = dot(col, kLum) / max(dot(albedo, kLum), 1e-3);
+        // a soft run from light to shade: mostly the light wrapped round her form
+        // (no line where the sun just stops reaching), the rest as it was found
+        // (lying, the sun's own pattern through the window is not kept: the light above shapes her)
+        const float x = log(max(got, 1e-4) / max(mean, 1e-4)) * (dot(vHemi, vHemi) > 1e-6 ? 0.15 : 1.0);
+        const float found = exp(0.38 * 1.4 * tanh(x / 1.4));
+        // (lying in the loft, under the roof, the light comes from above, not the sun's way)
+        const vec3 keyDir = dot(vHemi, vHemi) > 1e-6 ? normalize(vHemi) : kSunDir;
+        const float wrap = pow(0.5 + 0.5 * dot(n, keyDir), 1.6) / 0.58;
+        // (stronger than it was: her cheekbones and the hollow under them showed hardly at all)
+        const float formed = 1.0 + 1.2 * (sunL * 0.42 / max(mean, 1e-4)) * (wrap - 1.0);
+        const float want = 1.60 * mean * (1.0 + 0.45 * length(vHemi)) * (eyeball ? found : mix(found, formed, 0.85));
+        vec3 lit = col * mix(1.0, want / max(got, 1e-4), soft);
+        // (in the shade the tone curve deepens a colour as it darkens it, and a face
+        // that is rosy in the sun went blotchy red beside her arms: a little paler there)
+        const float shade = 1.0 - smoothstep(0.25, 0.80, dot(lit, kLum) / max(dot(albedo, kLum), 1e-3) / max(dot(sunCol(), kLum), 1e-3));
+        lit = mix(lit, vec3(dot(lit, kLum)), eyeball ? 0.0 : 0.12 * shade);
+        const float top = max(lit.r, max(lit.g, lit.b));
+        lit *= top > 2.0 ? (2.0 + 0.9 * (1.0 - exp(-(top - 2.0) / 0.9))) / top : 1.0;
+        col = mix(col, lit, soft);
+    }
+
+    // Hair shines along the strand, not as a surface (Kajiya and Kay): a
+    // narrow pale glint and a wider one in the hair's own colour, shifted
+    // against each other and broken up from strand to strand.
+    if (hair) {
+        const vec3 hairBase = col;
+        const vec3 V = -rd;
+        // The reference-matched hair colour/contrast response is calibrated
+        // against the studio stills' lamps. Keep the game's hair lighting
+        // exactly as before (lightPosRadius[0].w < 0 marks the studio set).
+        const bool studioHair = lights.lightCount > 0 && lights.lightPosRadius[0].w < 0.0;
+        // The strand colour is dark brown; the photo references are a warm
+        // brown with lighter caramel lengths, not an ash/grey brown. Keep the
+        // studio highlight lobes slightly warm and nearly saturated (only a
+        // small neutral lift) so the hair does not read grey.
+        const float hairY = dot(albedo, vec3(0.30, 0.59, 0.11));
+        const vec3 hairWarm = studioHair ? albedo * vec3(1.12, 0.96, 0.88) : albedo;
+        const vec3 hairLit = studioHair
+                                 ? mix(hairWarm, vec3(hairY) * vec3(1.04, 1.00, 0.94), 0.10)
+                                 : albedo;
+        const bool shell = vShell > 0.5;
+        const float jitter = shell ? hairLie * mix(2.2, 1.3, wetHair)
+                                   : fract(sin(floor(vUV.x * 8192.0) * 12.9898) * 43758.5453) * 0.55 - 0.275;
+        // (a whole surface of it would shine like silk; wet it does shine, in thin streaks)
+        float gleam = shell ? 0.13 : 1.0;
+        if (wetHair > 0.0) {
+            // strand by strand (about half a millimetre each), each gleaming for a few
+            // centimetres of its length; from afar, where they are finer than a pixel, their mean
+            const vec2 q = vec2(vUV.x * 1300.0, vUV.y * 110.0);
+            const vec2 i = floor(q), f = smoothstep(vec2(0.0), vec2(1.0), fract(q));
+            #define WET_HASH(p) fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453)
+            const float st = mix(mix(WET_HASH(i), WET_HASH(i + vec2(1.0, 0.0)), f.x),
+                                 mix(WET_HASH(i + vec2(0.0, 1.0)), WET_HASH(i + vec2(1.0, 1.0)), f.x), f.y);
+            const float seen = smoothstep(1.2, 0.4, fwidth(q.x));
+            gleam = mix(gleam, 1.6 * mix(0.22, smoothstep(0.52, 0.92, st), seen), wetHair);
+        }
+        const float thin = mix(1.0, 2.4, wetHair);
+        const vec3 H = normalize(kSunDir + V);
+        const float a = dot(normalize(strand + n * (-0.06 + 0.16 * jitter)), H);
+        const float b = dot(normalize(strand + n * (0.14 + 0.16 * jitter)), H);
+        const float glint = pow(max(1.0 - a * a, 0.0), 55.0 * thin);
+        const float sheen = pow(max(1.0 - b * b, 0.0), 11.0);
+        // (the dark shell under the strands does not gleam: it is baked shut)
+        const float side = smoothstep(-0.25, 0.55, dot(n, kSunDir)) * smoothstep(0.58, 0.64, vAo);
+        col += sunCol() * gLitSun * side * vAo *
+               ((studioHair ? vec3(0.16, 0.15, 0.135) : vec3(0.14)) * gleam * glint +
+                hairLit * 0.95 * sheen);
+        const vec3 Hs = normalize(vec3(0.0, 1.0, 0.0) + V);
+        const float c = dot(normalize(strand + n * (0.10 * jitter)), Hs);
+        // the sky's own gloss: in the shade the hair still gleams
+        col += fill * (0.35 + 0.65 * open) * vAo * smoothstep(0.58, 0.64, vAo) *
+               ((studioHair ? vec3(0.12, 0.115, 0.105) : vec3(0.11)) * gleam *
+                    pow(max(1.0 - c * c, 0.0), 45.0 * thin) +
+                hairLit * 0.45 * pow(max(1.0 - c * c, 0.0), 10.0));
+        // The animation studio's lamps (studioLamps) light the hair only as a
+        // rough surface: they glint along the strands as the sun does. Only
+        // there are lamps marked by a radius below zero, so the game is untouched.
+        if (studioHair) {
+            for (int i = 0; i < min(lights.lightCount, 8); ++i) {
+                const float kind = lights.lightPosRadius[i].w;
+                if (kind < -1.5 || kind > -0.5)
+                    continue; // the ambient one
+                const vec3 l = lights.lightPosRadius[i].xyz;
+                const vec3 Hl = normalize(l + V);
+                // (narrower and more broken up than the sun's: the pictures show
+                // thin cool streaks, not a band)
+                const float al = dot(normalize(strand + n * (-0.06 + 0.40 * jitter)), Hl);
+                const float bl = dot(normalize(strand + n * (0.14 + 0.40 * jitter)), Hl);
+                const float lit = smoothstep(-0.25, 0.55, dot(n, l)) * smoothstep(0.58, 0.64, vAo);
+                col += lights.lightColorIntensity[i].rgb * lights.lightColorIntensity[i].w * lit * vAo *
+                       ((hairLit * 0.95 + vec3(0.050, 0.044, 0.038) * mix(1.0, 3.6 * gleam, wetHair)) *
+                            pow(max(1.0 - al * al, 0.0), 140.0) +
+                        hairLit * 0.60 * pow(max(1.0 - bl * bl, 0.0), 24.0));
+            }
+        }
+        // Lift the diffuse mass toward the reference's medium-dark brown while
+        // leaving the glint/sheen additions as they are: the earlier dark pass
+        // matched hue (a/b) but left the crown and lengths near black.
+        if (studioHair)
+            col += hairBase * 0.42;
+    }
+
+    // Lying down, the even close-up light of her skin loses where the light
+    // comes from: the side turned up takes more of it than the side on the pillow.
+    const float kBedLight = 1.45;
+    if (dot(vHemi, vHemi) > 1e-6) {
+        const float hemi = length(vHemi);
+        const float up = dot(n, vHemi / hemi);
+        // soft light from the roof window over the bed: even, the upper side a little brighter
+        // (the sun's and the lamps' own pattern on her face is mostly let go)
+        const float shape = mix(0.55, 1.50, smoothstep(-0.6, 0.7, up));
+        const vec3 bed = albedo * vec3(1.00, 0.97, 0.92) * kBedLight * shape * mix(0.85, 1.0, vAo);
+        // (only her skin: hair and her top keep their own light, a little turned)
+        if (hemi > 1.5) // the bedding: whiter, its own folds kept
+            col = mix(col, bed * (0.80 + 0.20 * vAo), 0.55) * mix(0.80, 1.0, vAo);
+        else if (vSkin > 0.5)
+            col = mix(col, bed, 0.85 * min(hemi, 1.0));
+        else
+            col *= mix(1.0 - 0.2 * hemi, 1.0 + 0.3 * hemi, smoothstep(-0.6, 0.7, up));
+    }
+    // the water between the eye and it, as for the bed and the stones round it
+    if (gUnderwater)
+        col = underwaterFog(col, length(p - ro));
+    // alpha: -1 skin (kept out of the glow, post.comp), 2 a hair shell (hair_edge.comp), 3 a wet one, else 1
+    // (a hair shell first: its file marks it skin too)
+    imageStore(uOutHdr, pix, vec4(col, vShell > 0.5 ? 2.0 + wetHair : vSkin > 0.5 || eyeball ? -1.0 : 1.0));
+    imageStore(uOutGPos, pix, vec4(p, 2.0));
+    if ((gRenderFlags & (1 << 15)) != 0)
+        imageStore(uOutMotion, pix, vec4(vBefore, 1.0));
+    // (w = 1: no reflections in ssr.comp. Hit type 2 is water to that pass, which
+    // laid a tenth of sky over skin, hair and cloth, more at a slant.)
+    imageStore(uOutGNorm, pix, vec4(n, 1.0));
+}

@@ -6,6 +6,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -40,6 +41,28 @@ std::vector<std::string> readList(const Json& root, const char* key)
 
 } // namespace
 
+std::string cleanName(const std::string& typed)
+{
+    constexpr size_t kLongest = 24;
+    std::string out;
+    size_t letters = 0;
+    for (const char c : typed) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        const bool inside = (u & 0xC0) == 0x80; // the rest of a letter of several bytes
+        const bool space = c == ' ' || c == '\t';
+        if (u < 0x80 && !std::isalnum(u) && !space && c != '-' && c != '\'')
+            continue;
+        if (space && (out.empty() || out.back() == ' '))
+            continue;
+        if (!inside && letters++ == kLongest)
+            break;
+        out += space ? ' ' : c;
+    }
+    while (!out.empty() && out.back() == ' ')
+        out.pop_back();
+    return out;
+}
+
 GameState GameState::newGame(const GameData& d)
 {
     GameState s;
@@ -55,9 +78,12 @@ void GameState::advanceClock(const ClockDef& day, float seconds)
         return;
     const float rate = night ? kRushHoursPerSecond
                              : 1.f / (60.f * day.secondsPerMinute);
-    // the day holds at its stop; only a called night goes on to the night hour
-    const float last = night ? std::max(day.nightAt, day.stop) : day.stop;
-    clock = std::clamp(clock + std::max(seconds, 0.f) * rate, day.start, last);
+    // the day holds at its stop, unless night falls by itself; a called one hurries
+    const float last = night || day.nightFalls ? std::max(day.nightAt, day.stop) : day.stop;
+    // (the first day begins late, the ones after it in the morning)
+    const float first = nights > 0 && day.morning >= 0.f ? day.morning : day.start;
+    clock = std::clamp(clock + std::max(seconds, 0.f) * rate, first, last);
+    night = night || (day.nightFalls && clock >= last);
 }
 
 bool GameState::strikeRock(const QuarryDef& quarry, int mat)
@@ -121,19 +147,55 @@ void GameState::normaliseEquipped(const GameData& d)
         equipped = carried.front();
 }
 
-bool GameState::chopLog(const ChopDef& chop)
+bool GameState::putLog(const ChopDef& chop, int block)
 {
-    if (!chop.enabled || !can(chop.ability) || wood >= chop.need)
+    if (!chop.rounds || block < 0 || rounds <= 0 || blockLog >= 0)
+        return false;
+    --rounds;
+    blockLog = block;
+    chops = 0;
+    return true;
+}
+
+bool GameState::putBack(const GameData& d, const std::string& id)
+{
+    const auto it = std::find(inventory.begin(), inventory.end(), id);
+    const ItemDef* item = d.item(id);
+    if (!item || (it == inventory.end() && !has("item:" + id)))
+        return false;
+    if (it != inventory.end())
+        inventory.erase(it);
+    flags.erase("item:" + id);
+    for (const std::string& a : item->grants) // (unless something else he carries does it too)
+        if (std::none_of(inventory.begin(), inventory.end(), [&](const std::string& other) {
+                const ItemDef* o = d.item(other);
+                return o && std::find(o->grants.begin(), o->grants.end(), a) != o->grants.end();
+            }))
+            abilities.erase(a);
+    if (equipped == id)
+        equipped.clear();
+    return true;
+}
+
+bool GameState::chopLog(const ChopDef& chop, int block)
+{
+    if (!chop.enabled || !can(chop.ability) || wood >= chop.need ||
+        (chop.rounds && (blockLog < 0 || blockLog != block)))
         return false;
     if (++chops < chop.strikes)
         return false;
     chops = 0;
-    ++wood;
+    if (chop.rounds) {
+        blockLog = -1;
+        wood = std::min(chop.need, wood + chop.perRound);
+    } else {
+        ++wood;
+    }
     flags.insert("done:wood");
     return true;
 }
 
-FireResult GameState::layFire(const FireDef& fire)
+FireResult GameState::layLogs(const FireDef& fire, float& left)
 {
     for (const std::string& need : fire.needs)
         if (!has(need))
@@ -141,21 +203,30 @@ FireResult GameState::layFire(const FireDef& fire)
     if (wood < fire.logs)
         return FireResult::NoWood;
     wood -= fire.logs;
-    fireLeft += 60.f * fire.burnMinutes;
-    flags.insert("done:fire");
-    flags.insert("fire:lit");
+    left += 60.f * fire.burnMinutes;
+    flags.insert("done:" + fire.flag);
+    flags.insert(fire.flag + ":lit");
     return FireResult::Laid;
 }
 
-bool GameState::advanceFire(float seconds)
+bool GameState::burnDown(const std::string& flag, float& left, float seconds)
 {
-    if (!(fireLeft > 0.f))
+    if (!(left > 0.f))
         return false;
-    fireLeft = std::max(0.f, fireLeft - seconds);
-    if (fireLeft > 0.f)
+    left = std::max(0.f, left - seconds);
+    if (left > 0.f)
         return false;
-    flags.erase("fire:lit");
+    flags.erase(flag + ":lit");
     return true;
+}
+
+std::vector<std::string> GameState::missingNeeds(const InteractDef& it) const
+{
+    std::vector<std::string> out;
+    for (const std::string& need : it.needs)
+        if (!has(need))
+            out.push_back(need);
+    return out;
 }
 
 bool GameState::taken(const ItemDef& item) const
@@ -166,11 +237,49 @@ bool GameState::taken(const ItemDef& item) const
            std::find(inventory.begin(), inventory.end(), item.id) != inventory.end();
 }
 
-bool GameState::openMeal(const GameData& d, bool atFire, std::string* eaten)
+bool GameState::giveAway(const GameData& d, const std::string& id)
+{
+    const auto it = std::find(inventory.begin(), inventory.end(), id);
+    const ItemDef* item = d.item(id);
+    if (it == inventory.end() || !item)
+        return false;
+    if (id == "bottle") {
+        if (!bottleFull)
+            return false;
+        bottleFull = false;
+        return true;
+    }
+    if (!item->meal && item->ingredient.empty()) {
+        const bool present = std::any_of(d.sophiaGive.begin(), d.sophiaGive.end(),
+                                         [&](const SophGiveDef& v) { return v.takes && v.item == id; });
+        if (present)
+            inventory.erase(it); // (found once: "item:<id>" stays)
+        return present;
+    }
+    regrow[id] = 60.f * (item->growMinutes > 0.f ? item->growMinutes : d.needs.refillMinutes);
+    inventory.erase(it);
+    if (const std::string& kind = item->ingredient; !kind.empty() && carried(d, kind) < d.ingredientNeed(kind))
+        flags.erase("have:" + kind);
+    return true;
+}
+
+bool GameState::canRoast(const GameData& d) const
+{
+    return fireBurns() &&
+           std::all_of(d.fire.roast.needs.begin(), d.fire.roast.needs.end(),
+                       [&](const std::string& f) { return has(f); }) &&
+           std::any_of(inventory.begin(), inventory.end(), [&](const std::string& id) {
+               const ItemDef* item = d.item(id);
+               return item && item->meal && item->cook;
+           });
+}
+
+bool GameState::openMeal(const GameData& d, bool atFire, std::string* eaten, bool cooked)
 {
     for (auto it = inventory.begin(); it != inventory.end(); ++it) {
         const ItemDef* item = d.item(*it);
-        if (!item || !item->meal || !(item->cook ? atFire && fireBurns() : can("pick")))
+        if (!item || !item->meal ||
+            !(item->cook ? atFire && canRoast(d) : !cooked && can("pick")))
             continue;
         if (eaten)
             *eaten = item->id;
@@ -197,6 +306,59 @@ bool GameState::fillBottle(const GameData& d)
         return false;
     bottleFull = true;
     return true;
+}
+
+int GameState::rainLeft(const GameData& d) const
+{
+    return d.rain.enabled ? std::max(0, d.rain.bottles - rainDrawn) : 0;
+}
+
+bool GameState::waterThere(const GameData& d) const
+{
+    return !d.rain.enabled || rainLeft(d) > 0 || wellReady(d);
+}
+
+bool GameState::drawWater(const GameData& d)
+{
+    if (!waterThere(d))
+        return false;
+    if (rainLeft(d) > 0 && ++rainDrawn >= d.rain.bottles) {
+        flags.insert("rain:empty");
+        if (!d.rain.mission.empty())
+            tracked = d.rain.mission;
+    }
+    waterFlags(d);
+    return true;
+}
+
+bool GameState::fillAtRain(const GameData& d)
+{
+    if (bottleFull || !has("item:bottle") || rainLeft(d) < 1)
+        return false;
+    return bottleFull = drawWater(d);
+}
+
+void GameState::waterFlags(const GameData& d)
+{
+    if (waterThere(d))
+        flags.erase("water:none");
+    else
+        flags.insert("water:none");
+    // the last of the rain is his: she leaves it alone while there is no other water
+    if (rainLeft(d) == 1 && !wellReady(d))
+        flags.insert("rain:last");
+    else
+        flags.erase("rain:last");
+    // a wall laid ring by ring, never with all its stones in his bag at once
+    if (has("done:well"))
+        flags.insert("done:stones");
+}
+
+void GameState::addStones(const GameData& d, int n)
+{
+    stones = std::max(stones, std::min(d.quarry.need, stones + n));
+    if (stones >= d.quarry.need)
+        flags.insert("done:stones");
 }
 
 BarrelUse GameState::useBarrel()
@@ -249,12 +411,47 @@ void GameState::advanceNeeds(const NeedsDef& needs, float seconds, std::vector<E
           "You badly need food. You can barely walk.", needs.hungerVoice);
 }
 
+namespace {
+void addTired(GameState& s, float amount, std::vector<Effect>& out)
+{
+    const float before = s.tired;
+    s.tired = std::clamp(s.tired + amount, 0.f, 1.f);
+    if (before < 0.9f && s.tired >= 0.9f)
+        out.push_back({ Effect::Kind::Message, "You are worn out and can't run any more. Sit down by a fire, or sleep." });
+    else if (before < 0.65f && s.tired >= 0.65f)
+        out.push_back({ Effect::Kind::Message, "You are getting tired." });
+}
+} // namespace
+
+void GameState::advanceTired(const NeedsDef& needs, float seconds, float effort, std::vector<Effect>& out)
+{
+    if (!needs.enabled || !(seconds > 0.f))
+        return;
+    addTired(*this, effort > 0.f ? effort * seconds / (60.f * needs.tireMinutes) : -seconds / (60.f * needs.sitMinutes), out);
+}
+
+void GameState::tireStroke(const NeedsDef& needs, std::vector<Effect>& out)
+{
+    if (needs.enabled)
+        addTired(*this, needs.tireStroke, out);
+}
+
+void GameState::tireWell(const NeedsDef& needs, std::vector<Effect>& out)
+{
+    if (needs.enabled)
+        addTired(*this, needs.tireWell, out);
+}
+
 void GameState::apply(const std::vector<Effect>& fx)
 {
     for (const Effect& e : fx) {
+        if ((!e.when.empty() && !has(e.when)) ||
+            (!e.unless.empty() && has(e.unless)))
+            continue;
         switch (e.kind) {
         case Effect::Kind::Flag: flags.insert(e.arg); break;
         case Effect::Kind::Light: litRegions.insert(e.arg); break;
+        case Effect::Kind::Dark: litRegions.erase(e.arg); break;
         case Effect::Kind::Sun: night = e.arg == "night"; break;
         case Effect::Kind::Win: flags.insert("won"); break;
         case Effect::Kind::Drink: drink(); break;
@@ -280,11 +477,8 @@ bool GameState::collect(const GameData& d, const std::string& itemId,
         equipped = itemId; // a tool just found is taken in hand
     if (item->meal)
         flags.insert("done:picked"); // whichever palm it came from
-    if (!item->ingredient.empty()) {
-        const auto need = d.recipe.needs.find(item->ingredient);
-        if (carried(d, item->ingredient) >= (need == d.recipe.needs.end() ? 1 : need->second))
-            flags.insert("have:" + item->ingredient);
-    }
+    if (!item->ingredient.empty() && carried(d, item->ingredient) >= d.ingredientNeed(item->ingredient))
+        flags.insert("have:" + item->ingredient);
     std::vector<Effect> fx { { Effect::Kind::Sound, "pickup" } };
     if (!item->message.empty())
         fx.push_back({ Effect::Kind::Message, item->message });
@@ -300,17 +494,39 @@ InteractResult GameState::interact(const GameData& d, const std::string& id,
     const InteractDef* it = d.interactable(id);
     if (!it)
         return InteractResult::Unknown;
-    if (has("done:" + id))
+    if (!it->repeat && has("done:" + id))
         return InteractResult::AlreadyDone;
+    for (const std::string& f : it->unless)
+        if (has(f))
+            return InteractResult::AlreadyDone;
     for (const std::string& need : it->needs)
         if (!has(need))
             return InteractResult::Missing;
     if (it->dusk && !isDusk(d.clock))
         return InteractResult::TooEarly;
-    flags.insert("done:" + id);
+    if (!it->repeat)
+        flags.insert("done:" + id);
     apply(it->effects);
     out.insert(out.end(), it->effects.begin(), it->effects.end());
     return InteractResult::Done;
+}
+
+bool GameState::reachMoments(const GameData& d, const glm::vec3& feet, std::vector<Effect>& out)
+{
+    bool any = false;
+    for (const MomentDef& m : d.moments) {
+        const auto holds = [&](const std::string& f) { return has(f); };
+        if (has("done:" + m.id) || !glm::all(glm::greaterThanEqual(feet, m.min)) ||
+            !glm::all(glm::lessThanEqual(feet, m.max)) ||
+            !std::all_of(m.needs.begin(), m.needs.end(), holds) ||
+            std::any_of(m.unless.begin(), m.unless.end(), holds))
+            continue;
+        flags.insert("done:" + m.id);
+        apply(m.effects);
+        out.insert(out.end(), m.effects.begin(), m.effects.end());
+        any = true;
+    }
+    return any;
 }
 
 int GameState::missionStep(const GameData& d, const std::string& mission) const
@@ -342,6 +558,16 @@ std::string GameState::trackedMission(const GameData& d) const
     for (const MissionDef& m : d.missions)
         if (live(m))
             return m.id;
+    return {};
+}
+
+GoalHelp goalHelp(Guidance level, const GuideDef& guide, float searched)
+{
+    switch (level) {
+    case Guidance::Always: return { true, true, guide.glint };
+    case Guidance::Stuck: return { searched >= guide.stuckSeconds, false, guide.glintLess };
+    case Guidance::Never: break;
+    }
     return {};
 }
 
@@ -378,21 +604,29 @@ int GameState::carried(const GameData& d, const std::string& kind) const
     return n;
 }
 
-bool GameState::canCook(const GameData& d) const
+const RecipeDef* GameState::canCook(const GameData& d, bool burning, const RecipeDef** lacking) const
 {
-    if (!d.recipe.enabled || !fireBurns() || (d.recipe.water && !bottleFull))
-        return false;
-    for (const auto& [kind, n] : d.recipe.needs)
-        if (carried(d, kind) < n)
-            return false;
-    return true;
+    if (!burning)
+        return nullptr;
+    for (const RecipeDef& r : d.recipes) {
+        if ((r.water && !bottleFull) || std::any_of(r.needs.begin(), r.needs.end(), [&](const auto& need) {
+                return carried(d, need.first) < need.second;
+            }))
+            continue;
+        if (std::all_of(r.with.begin(), r.with.end(), [&](const std::string& f) { return has(f); }))
+            return &r;
+        if (lacking && !*lacking)
+            *lacking = &r;
+    }
+    return nullptr;
 }
 
-bool GameState::cook(const GameData& d)
+const RecipeDef* GameState::putIn(const GameData& d, bool burning)
 {
-    if (!canCook(d))
-        return false;
-    for (const auto& [kind, n] : d.recipe.needs) {
+    const RecipeDef* recipe = canCook(d, burning);
+    if (!recipe)
+        return nullptr;
+    for (const auto& [kind, n] : recipe->needs) {
         for (int taken = 0; taken < n; ++taken) {
             for (auto it = inventory.begin(); it != inventory.end(); ++it) {
                 const ItemDef* item = d.item(*it);
@@ -404,14 +638,27 @@ bool GameState::cook(const GameData& d)
                 break;
             }
         }
-        flags.erase("have:" + kind);
+        if (carried(d, kind) < d.ingredientNeed(kind))
+            flags.erase("have:" + kind);
     }
-    if (d.recipe.water)
+    if (recipe->water)
         bottleFull = false;
+    return recipe;
+}
+
+void GameState::serve(const RecipeDef& recipe)
+{
     eat();
-    flags.insert("done:cooked");
+    flags.insert("done:" + recipe.flag);
     flags.insert("done:eat");
-    return true;
+}
+
+const RecipeDef* GameState::cook(const GameData& d, bool burning)
+{
+    const RecipeDef* recipe = putIn(d, burning);
+    if (recipe)
+        serve(*recipe);
+    return recipe;
 }
 
 std::string GameState::toJson() const
@@ -420,6 +667,31 @@ std::string GameState::toJson() const
     root.set("version", Json::makeNumber(kSaveVersion));
     root.set("flags", stringList(flags));
     root.set("inventory", stringList(inventory));
+    {
+        Json facts = Json::makeArray(), lines = Json::makeArray();
+        for (const SophFact& f : sophiaMemory) {
+            Json o = Json::makeObject();
+            o.set("kind", Json::makeString(f.kind));
+            o.set("text", Json::makeString(f.text));
+            o.set("told", Json::makeNumber(f.told));
+            facts.push(std::move(o));
+        }
+        for (const auto& [who, said] : sophiaUnread)
+            lines.push(stringList(std::vector<std::string> { who, said }));
+        root.set("sophiaMemory", std::move(facts));
+        root.set("sophiaUnread", std::move(lines));
+    }
+    root.set("playerName", Json::makeString(playerName));
+    {
+        Json tp = Json::makeObject();
+        for (const auto& [id, st] : sophiaTopics) {
+            Json v = Json::makeArray();
+            v.push(Json::makeNumber(st.first));
+            v.push(Json::makeNumber(st.second));
+            tp.set(id, std::move(v));
+        }
+        root.set("sophiaTopics", std::move(tp));
+    }
     root.set("abilities", stringList(abilities));
     root.set("lit", stringList(litRegions));
     Json res = Json::makeObject();
@@ -429,14 +701,22 @@ std::string GameState::toJson() const
     root.set("torch", Json::makeBool(torchOn));
     root.set("night", Json::makeBool(night));
     root.set("clock", Json::makeNumber(clock));
+    if (nights > 0)
+        root.set("nights", Json::makeNumber(nights));
     root.set("thirst", Json::makeNumber(thirst));
     root.set("hunger", Json::makeNumber(hunger));
+    root.set("tired", Json::makeNumber(tired));
     root.set("watered", Json::makeBool(watered));
     root.set("stones", Json::makeNumber(stones));
     root.set("wood", Json::makeNumber(wood));
+    root.set("rounds", Json::makeNumber(rounds));
+    root.set("blockLog", Json::makeNumber(blockLog));
     root.set("fire", Json::makeNumber(fireLeft));
+    root.set("stove", Json::makeNumber(stoveLeft));
     root.set("bottleFull", Json::makeBool(bottleFull));
     root.set("barrelFull", Json::makeBool(barrelFull));
+    if (rainDrawn > 0)
+        root.set("rainDrawn", Json::makeNumber(rainDrawn));
     Json growing = Json::makeObject();
     for (const auto& [id, left] : regrow)
         growing.set(id, Json::makeNumber(left));
@@ -451,6 +731,35 @@ std::string GameState::toJson() const
     root.set("fed", Json::makeBool(fed));
     root.set("tracked", Json::makeString(tracked));
     root.set("equipped", Json::makeString(equipped));
+    root.set("sophiaOrder", Json::makeString(sophiaOrder));
+    Json body = Json::makeObject();
+    body.set("warmth", Json::makeNumber(her.warmth));
+    body.set("tired", Json::makeNumber(her.tired));
+    body.set("fed", Json::makeNumber(her.fed));
+    body.set("water", Json::makeNumber(her.water));
+    body.set("spirit", Json::makeNumber(her.spirit));
+    root.set("sophiaBody", std::move(body));
+    Json view = Json::makeObject(), counts = Json::makeObject(), notes = Json::makeArray();
+    Json levels = Json::makeObject(), counted = Json::makeArray();
+    for (const auto& [id, percent] : regard.levels)
+        levels.set(id, Json::makeNumber(percent));
+    for (const std::string& f : regard.counted)
+        counted.push(Json::makeString(f));
+    view.set("percent", std::move(levels));
+    view.set("counted", std::move(counted));
+    for (const auto& [kind, n] : regard.counts)
+        counts.set(kind, Json::makeNumber(n));
+    for (const SophiaRegard::Note& n : regard.notes) {
+        Json o = Json::makeObject();
+        o.set("kind", Json::makeString(n.kind));
+        o.set("points", Json::makeNumber(n.points));
+        o.set("clock", Json::makeNumber(n.clock));
+        o.set("words", Json::makeString(n.words));
+        notes.push(std::move(o));
+    }
+    view.set("counts", std::move(counts));
+    view.set("notes", std::move(notes));
+    root.set("sophiaRegard", std::move(view));
     Json p = Json::makeArray();
     for (int c = 0; c < 3; ++c)
         p.push(Json::makeNumber(pos[c]));
@@ -480,6 +789,25 @@ bool GameState::fromJson(const std::string& text)
     for (const std::string& f : readList(root, "flags"))
         s.flags.insert(f);
     s.inventory = readList(root, "inventory");
+    for (const std::string& m : readList(root, "sophiaMemory")) // (saves before facts had a kind)
+        s.sophiaMemory.push_back({ "together", m });
+    if (const Json* m = root.find("sophiaMemory"); m && m->type == Json::Type::Array)
+        for (const Json& e : m->arr) {
+            const Json* kind = e.find("kind");
+            const Json* said = e.find("text");
+            const Json* told = e.find("told");
+            if (kind && said && factKindKnown(kind->s) && !said->s.empty())
+                s.sophiaMemory.push_back({ kind->s, said->s, told ? int(told->num(0)) : 0 });
+        }
+    if (const Json* m = root.find("sophiaUnread"); m && m->type == Json::Type::Array)
+        for (const Json& e : m->arr)
+            if (e.type == Json::Type::Array && e.arr.size() == 2 && !e.arr[1].s.empty())
+                s.sophiaUnread.push_back({ e.arr[0].s, e.arr[1].s });
+    if (const Json* tp = root.find("sophiaTopics"); tp && tp->type == Json::Type::Object)
+        for (size_t i = 0; i < tp->keys.size(); ++i)
+            if (tp->arr[i].type == Json::Type::Array && tp->arr[i].arr.size() == 2)
+                s.sophiaTopics[tp->keys[i]] = {int(tp->arr[i].arr[0].num(0)),
+                                               int(tp->arr[i].arr[1].num(0))};
     for (const std::string& a : readList(root, "abilities"))
         s.abilities.insert(a);
     for (const std::string& a : readList(root, "lit"))
@@ -493,20 +821,32 @@ bool GameState::fromJson(const std::string& text)
         s.night = v->boolean(false);
     if (const Json* v = root.find("clock"))
         s.clock = float(v->num(0));
+    if (const Json* v = root.find("nights"))
+        s.nights = std::max(0, int(v->num(0)));
     if (const Json* v = root.find("thirst"))
         s.thirst = std::clamp(float(v->num(1)), 0.f, 1.f);
     if (const Json* v = root.find("hunger"))
         s.hunger = std::clamp(float(v->num(1)), 0.f, 1.f);
+    if (const Json* v = root.find("tired"))
+        s.tired = std::clamp(float(v->num(0)), 0.f, 1.f);
     if (const Json* v = root.find("watered"))
         s.watered = v->boolean(false);
     if (const Json* v = root.find("stones"))
         s.stones = std::max(0, int(v->num(0)));
     if (const Json* v = root.find("wood"))
         s.wood = std::max(0, int(v->num(0)));
+    if (const Json* v = root.find("rounds"))
+        s.rounds = std::max(0, int(v->num(0)));
+    if (const Json* v = root.find("blockLog"))
+        s.blockLog = std::max(-1, int(v->num(-1)));
     if (const Json* v = root.find("fire"))
         s.fireLeft = std::max(0.f, float(v->num(0)));
     if (s.fireLeft > 0.f)
         s.flags.insert("fire:lit");
+    if (const Json* v = root.find("stove"))
+        s.stoveLeft = std::max(0.f, float(v->num(0)));
+    if (s.stoveLeft > 0.f)
+        s.flags.insert("stove:lit");
     if (const Json* w = root.find("well");
         w && w->type == Json::Type::Array && w->arr.size() == 6) {
         const auto at = [&](size_t i) { return int(w->arr[i].num(0)); };
@@ -519,6 +859,8 @@ bool GameState::fromJson(const std::string& text)
     if (const Json* g = root.find("regrow"); g && g->type == Json::Type::Object)
         for (size_t i = 0; i < g->keys.size(); ++i)
             s.regrow[g->keys[i]] = float(g->arr[i].num(0));
+    if (const Json* v = root.find("rainDrawn"))
+        s.rainDrawn = std::max(0, int(v->num(0)));
     if (const Json* v = root.find("barrelFull"))
         s.barrelFull = v->boolean(false);
     if (const Json* v = root.find("bottleFull"))
@@ -529,14 +871,63 @@ bool GameState::fromJson(const std::string& text)
     }
     if (const Json* v = root.find("tracked"); v && v->type == Json::Type::String)
         s.tracked = v->s;
+    if (const Json* v = root.find("playerName"); v && v->type == Json::Type::String)
+        s.playerName = cleanName(v->s);
+    if (const Json* v = root.find("sophiaOrder"); v && v->type == Json::Type::String)
+        s.sophiaOrder = v->s;
     if (const Json* v = root.find("fed"))
         s.fed = v->boolean(false);
+    if (const Json* v = root.find("sophiaBody"); v && v->type == Json::Type::Object) {
+        const auto level = [&](const char* key, float& to) {
+            if (const Json* n = v->find(key))
+                to = std::clamp(float(n->num(to)), 0.f, 1.f);
+        };
+        level("warmth", s.her.warmth);
+        level("tired", s.her.tired);
+        level("fed", s.her.fed);
+        level("water", s.her.water);
+        s.her.spirit = 0.7f; // (a save from before she could despair)
+        level("spirit", s.her.spirit);
+    }
+    if (const Json* v = root.find("sophiaRegard"); v && v->type == Json::Type::Object) {
+        if (const Json* l = v->find("percent"); l && l->type == Json::Type::Object)
+            for (size_t i = 0; i < l->keys.size(); ++i)
+                s.regard.levels[l->keys[i]] = std::clamp(float(l->arr[i].num(0)), 0.f, 100.f);
+        if (const Json* l = v->find("counted"); l && l->type == Json::Type::Array)
+            for (const Json& f : l->arr)
+                s.regard.counted.insert(f.str());
+        if (const Json* c = v->find("counts"); c && c->type == Json::Type::Object)
+            for (size_t i = 0; i < c->keys.size(); ++i)
+                s.regard.counts[c->keys[i]] = int(c->arr[i].num(0));
+        if (const Json* l = v->find("notes"); l && l->type == Json::Type::Array)
+            for (const Json& o : l->arr) {
+                SophiaRegard::Note note;
+                if (const Json* x = o.find("kind"))
+                    note.kind = x->str();
+                if (const Json* x = o.find("words"))
+                    note.words = x->str();
+                if (const Json* x = o.find("points"))
+                    note.points = float(x->num(0));
+                if (const Json* x = o.find("clock"))
+                    note.clock = float(x->num(0));
+                s.regard.notes.push_back(std::move(note));
+            }
+    }
     if (const Json* v = root.find("yaw"))
         s.yaw = float(v->num(0));
     if (const Json* v = root.find("pitch"))
         s.pitch = float(v->num(0));
     *this = std::move(s);
     return true;
+}
+
+const std::string* pickVariant(const GameData& d, const GameState& s, std::string_view layer)
+{
+    const std::string* found = nullptr;
+    for (const VariantDef& v : d.variants)
+        if (v.layer == layer && (v.when.empty() || s.has(v.when)))
+            found = &v.variant;
+    return found;
 }
 
 bool saveGame(const std::string& dir, const GameState& s)

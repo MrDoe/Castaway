@@ -6,12 +6,30 @@
 //
 //   walk X Z [TIMEOUT]     steer there on foot (jumps when stuck)
 //   teleport X Y Z         move the feet (set-up only)
-//   lookat X Y Z           aim the view at a point
+//   place X Y Z            put Sophia there (set-up only)
+//   lookat X Y Z | NAME    aim the view at a point, or at a person's face (her layer)
+//   choose PROMPT          pick this from a person's ring of choices (opens it if need be)
+//   herneeds W F T C       Sophia's own water, food, tiredness and warmth, 0..1
+//                          (expect her fine | NEED | water|food|tiredness|warmth LO HI)
+//   gesture ID | none      her hands do this one again and again (expect gesture ID|none,
+//                          expect face DEGREES: her face is turned to his,
+//                          expect view DEGREES: his view rests near her face)
 //   screenshot             what F12 does (VF_SCREENSHOT_DIR)
+//   snaplater N            the same, N frames on (mid-walk pictures)
+//   order ACTION           ask Sophia to do it (expect log lines / wood N)
+//   flag NAME              set a story flag
 //   use                    press the use key
+//   call                   press the call-Sophia key (V)
 //   dig N                  N spade strokes
+//   logs N                 carry N logs to split (expect logs N)
+//   stroke SHARE           hold the tool at this share of a blow (-1: let go)
+//   stage SHARE            hold a staged scene at this share of its time (-1: let go)
+//   lap SHARE              hold her at this share of the way onto his lap (-1: let go)
 //   clock HH:MM            set the time of day (expect clock FROM TO)
+//   searched SECONDS       he has been at this step for so long
+//                          (expect help metres|way|none: what the compass shows)
 //   menu ACTION            press a menu button (expect setting NAME on|off,
+//                          menu guidance always|stuck|never, expect guidance X,
 //                          expect renderer surfels|voxels|3dgs|hybrid,
 //                          expect faces some|none, expect bounce current,
 //                          menu splatsize X, expect splatsize X, expect
@@ -19,6 +37,18 @@
 //   torch                  press the torch key
 //   charge LAYER SECONDS   walk and jump straight at an animal; fails if the
 //                          player gets onto it (or never reaches it)
+//   talk [walking]         press the talk key (T), forward held or not
+//                          (expect talkline on|off)
+//   arrow up | down        with that line open: he sets off, he stops
+//   say TEXT               he says it to Sophia, panel or not (VF_TEST_CHAT="")
+//   reply JSON             what the model answers next; until then she thinks
+//   voicelag SECONDS       her recordings are ready this much later
+//   heard SECONDS TEXT     wait until she has said it, at most so long
+//                          (expect chat|nochat TEXT, expect asked N, expect told TEXT:
+//                          what the last request told the model; a reply that is no JSON
+//                          is what she keeps of a talk that has come to rest,
+//                          "kind: sentence": expect remembers WORD|nothing [SECONDS],
+//                          expect unread|nounread TEXT: a line of it not thought over yet)
 //   pause                  press the menu key (opens / closes the menu)
 //   wait SECONDS
 //   settle                 wait for a pending world reload
@@ -28,11 +58,13 @@
 //          noprompt | stuck | nostuck (an item still buried in view) |
 //          resource NAME MIN | nodig | screen NAME |
 //          solid X Y Z | air X Y Z | material X Y Z M |
-//          light X Y Z R | nolight X Y Z R   (a lamp shining within R)
+//          light X Y Z R | nolight X Y Z R   (a lamp shining within R) |
+//          sophia sitting|standing|lying|up|faces X Z DEGREES|near M|at X Z R|moved M  (stance, distance, place, wander)
 #include "app/app.hpp"
 
 #include "app/ui/sun_time.hpp"
 #include "game/dig.hpp"
+#include "game/sophia_regard.hpp"
 
 #include <spdlog/spdlog.h>
 
@@ -51,6 +83,7 @@ const char* screenName(GameScreen s)
     case GameScreen::Title: return "title";
     case GameScreen::Options: return "options";
     case GameScreen::Intro: return "intro";
+    case GameScreen::Film: return "film";
     case GameScreen::Playing: return "playing";
     case GameScreen::Paused: return "paused";
     case GameScreen::ConfirmNew: return "confirm";
@@ -61,11 +94,166 @@ const char* screenName(GameScreen s)
     case GameScreen::Inventory: return "bag";
     case GameScreen::Missions: return "book";
     case GameScreen::Slots: return "slots";
+    case GameScreen::Choice: return "choice";
     }
     return "?";
 }
 
+// `help` in the test console: every command below, as it is typed.
+struct ConsoleHelp {
+    const char *group, *usage, *does;
+};
+constexpr ConsoleHelp kConsoleHelp[] = {
+    { "Him", "teleport X Y Z", "put him there" },
+    { "Him", "walk X Z [SECONDS]", "he walks there" },
+    { "Him", "lookat X Y Z | NAME", "look at a point, or at a person's face (lookat sophia)" },
+    { "Him", "needs WATER FOOD [TIREDNESS]", "his levels, 0 to 1" },
+    { "Him", "climb up|down SECONDS", "at a trunk" },
+    { "Him", "dive SECONDS", "under water" },
+    { "Him", "rise SECONDS", "back up" },
+    { "Him", "charge ANIMAL SECONDS", "run straight at an animal" },
+    { "Him", "faceanimal ANIMAL", "stand a step before an animal" },
+    { "Things", "carry ITEM", "have it in the bag at once ('help carry' lists them)" },
+    { "Things", "equip TOOL", "take a carried tool in the hand" },
+    { "Things", "fill", "fill the bottle" },
+    { "Things", "wood N", "N logs of firewood" },
+    { "Things", "logs N", "N logs to split" },
+    { "Things", "stones N", "N stones for the well" },
+    { "Things", "rain N", "N bottles left in the rain barrel" },
+    { "Things", "dig N", "N strokes of the tool" },
+    { "Things", "use", "the E key" },
+    { "Things", "drink", "the drink key" },
+    { "Things", "meal", "the eat key" },
+    { "Things", "roast", "the cob over the fire is brown at once" },
+    { "Things", "torch", "the torch key" },
+    { "Things", "call", "the key that calls Sophia" },
+    { "Sophia", "order ACTION", "ask her to do it ('help order' lists them)" },
+    { "Sophia", "chat say WORDS", "say it to her in the chat; *Hug her* is done, not said" },
+    { "Sophia", "chat on|off", "as if the AI chat were there, or not" },
+    { "Sophia", "chat mock JSON", "what the model answers from now on; without JSON it is asked again" },
+    { "Sophia", "give ITEM", "give her something out of the bag" },
+    { "Sophia", "choose PROMPT", "an entry of her ring" },
+    { "Sophia", "herneeds WATER FOOD TIREDNESS WARMTH", "her levels, 0 to 1" },
+    { "Sophia", "place X Y Z", "put her there" },
+    { "Sophia", "spirit LEVEL", "0 desperate, 1 in good spirits" },
+    { "Sophia", "feel", "what she thinks of him, in percent, and the last sentences noted" },
+    { "Sophia", "feel MEASURE PERCENT", "set it: feel affection 85 (the hearts follow)" },
+    { "Sophia", "gesture ID", "her hands do it again and again; 'gesture none' ends that" },
+    { "World", "clock HH:MM", "the time of day" },
+    { "World", "flag NAME", "set a story flag" },
+    { "World", "searched SECONDS", "so long he has looked for the next goal (240: the compass helps)" },
+    { "World", "newgame", "start over: the running game is replaced" },
+    { "World", "menu ACTION", "press a menu button" },
+    { "World", "pause", "the menu key" },
+    { "Pictures", "camera X Y Z TX TY TZ [TANHALF [ROLL]]", "look from there; 'camera off' goes back" },
+    { "Pictures", "screenshot", "what F12 does" },
+    { "Pictures", "snaplater FRAMES", "a picture that many frames on" },
+    { "Pictures", "stroke SHARE", "hold the tool at this share of a blow, -1 lets go" },
+    { "Pictures", "lap SHARE", "hold her at this share of the way onto his lap, -1 lets go" },
+    { "Pictures", "stage SHARE", "hold a scene with her at this share of its time, -1 lets go" },
+    { "Scripts", "wait SECONDS", "before the next command" },
+    { "Scripts", "settle", "until the world has loaded" },
+    { "Scripts", "log", "his place, her place and the prompt" },
+    { "Scripts", "expect WHAT ...", "check something (expect flag NAME, expect prompt TEXT ...)" },
+    { "Scripts", "run FILE", "the commands in a file" },
+    { "Scripts", "help [COMMAND]", "this list, or one command" },
+};
+
 } // namespace
+
+void App::gameConsoleHelp(const std::string& about)
+{
+    GameRuntime& g = m_game;
+    const auto list = [&](const char* what, const std::vector<std::string>& ids) {
+        std::string s = std::string(what) + ":";
+        for (const std::string& id : ids)
+            s += " " + id;
+        g.consoleSay(s);
+    };
+    std::string group;
+    bool any = false;
+    for (const ConsoleHelp& h : kConsoleHelp) {
+        const std::string usage = h.usage, name = usage.substr(0, usage.find(' '));
+        if (!about.empty() && about != name)
+            continue;
+        any = true;
+        if (about.empty() && group != h.group)
+            g.consoleSay("-- " + (group = h.group));
+        g.consoleSay("  " + usage + "  -  " + h.does);
+    }
+    if (!any)
+        g.consoleSay("no command '" + about + "': 'help' lists them all");
+    std::vector<std::string> ids;
+    if (about == "order") {
+        for (const vf::game::SophActionDef& a : g.data.sophiaActions)
+            ids.push_back(a.id);
+        list("actions", ids);
+    } else if (about == "carry" || about == "give" || about == "equip") {
+        for (const vf::game::ItemDef& i : g.data.items)
+            if (about != "equip" || !i.tool.empty())
+                ids.push_back(i.id);
+        list("items", ids);
+    } else if (about == "choose") {
+        for (const std::string& c : gamePersonChoices("sophia"))
+            ids.push_back("'" + g.data.interactable(c)->prompt + "'");
+        list("now", ids);
+    } else if (about == "feel") {
+        for (const vf::game::SophMeasureDef& m : g.data.sophiaChat.regard.measures)
+            ids.push_back(m.id);
+        list("measures", ids);
+    }
+}
+
+// The test console: one line, script commands split by ';' (and `run FILE`
+// for a whole script), run from this frame on, the game going on round them.
+void App::gameConsoleRun(const std::string& line)
+{
+    GameRuntime& g = m_game;
+    GameScript& s = g.script;
+    g.consoleSay("> " + line);
+    g.consoleToEnd = true;
+    std::vector<GameScript::Step> steps;
+    std::stringstream all(line);
+    std::string part;
+    while (std::getline(all, part, ';')) {
+        const size_t a = part.find_first_not_of(" \t");
+        if (a == std::string::npos)
+            continue;
+        part = part.substr(a);
+        while (!part.empty() && std::isspace(static_cast<unsigned char>(part.back())))
+            part.pop_back();
+        if (part == "help" || part == "?" || part.rfind("help ", 0) == 0) {
+            gameConsoleHelp(part.size() > 5 ? part.substr(part.find_first_not_of(' ', 4)) : std::string());
+            // (a full log drops its oldest lines: find the start of the answer from its end)
+            for (size_t i = g.consoleLog.size(); i-- > 0 && g.consoleShow < 0;)
+                if (g.consoleLog[i] == "> " + line)
+                    g.consoleShow = int(i);
+            g.consoleToEnd = false;
+            continue;
+        }
+        if (part.rfind("run ", 0) == 0) {
+            std::ifstream in(part.substr(4));
+            if (!in) {
+                g.consoleSay("cannot open " + part.substr(4));
+                return;
+            }
+            std::string l;
+            for (int n = 1; std::getline(in, l); ++n) {
+                if (const size_t hash = l.find('#'); hash != std::string::npos)
+                    l.erase(hash);
+                if (l.find_first_not_of(" \t\r") != std::string::npos)
+                    steps.push_back({ n, l });
+            }
+        } else {
+            steps.push_back({ 0, part });
+        }
+    }
+    if (steps.empty())
+        return;
+    s = GameScript {};
+    s.steps = std::move(steps);
+    s.console = true;
+}
 
 bool App::gameLoadScript(const char* path)
 {
@@ -92,6 +280,11 @@ GameKeys App::gameScriptKeys(float dt)
     GameKeys keys;
     if (s.finished)
         return keys;
+    if (s.at >= s.steps.size() && s.console) {
+        s.finished = true;
+        g.consoleSay("done");
+        return keys;
+    }
     if (s.at >= s.steps.size()) {
         s.finished = s.passed = true;
         g.quit = true;
@@ -103,6 +296,8 @@ GameKeys App::gameScriptKeys(float dt)
     std::string cmd;
     is >> cmd;
     const glm::vec3 feet = g.player.pos;
+    if (s.snapIn >= 0 && s.snapIn-- == 0)
+        requestScreenshot(); // snaplater: whatever is going on now
     bool done = false;
     std::string failure;
 
@@ -149,24 +344,102 @@ GameKeys App::gameScriptKeys(float dt)
         glm::vec3 p(0.f);
         is >> p.x >> p.y >> p.z;
         g.player = {};
+        g.sitting = false; // put somewhere else, he is on his feet
         g.player.pos = p;
         m_camera.pos = g.player.eyePos(g.data.player);
         done = bool(is);
         if (!done)
             failure = "teleport needs X Y Z";
-    } else if (cmd == "lookat") {
+    } else if (cmd == "place") {
         glm::vec3 p(0.f);
         is >> p.x >> p.y >> p.z;
+        done = bool(is) && m_sophiaMicro >= 0 && m_sophiaMicro < int(m_microBehaviours.size());
+        if (done) {
+            vf::voxel::MicroBehaviour& b = m_microBehaviours[size_t(m_sophiaMicro)];
+            const glm::vec3 her = b.toWorld(b.rig.center);
+            b.offset += glm::vec3(p.x - her.x, p.y - b.pivot.y - b.renderOffset().y, p.z - her.z);
+            sophiaForgetWay();
+        } else
+            failure = "place needs X Y Z, and Sophia";
+    } else if (cmd == "camera") {
+        // camera X Y Z TX TY TZ [TANHALF [ROLLDEG]] | camera off
+        std::string first;
+        is >> first;
+        if (first == "off") {
+            g.shotCam = {};
+            m_camera.roll = 0.f;
+            done = true;
+        } else {
+            GameRuntime::ShotCam c;
+            float roll = 0.f;
+            c.pos.x = std::strtof(first.c_str(), nullptr);
+            is >> c.pos.y >> c.pos.z >> c.at.x >> c.at.y >> c.at.z;
+            done = bool(is);
+            if (done && is >> c.tanHalf)
+                is >> roll;
+            c.roll = glm::radians(roll);
+            c.on = true;
+            if (done)
+                g.shotCam = c;
+            else
+                failure = "camera needs X Y Z TX TY TZ [TANHALF [ROLLDEG]], or off";
+        }
+    } else if (cmd == "lookat") {
+        glm::vec3 p(0.f);
+        std::string who;
+        is >> who;
+        bool named = false;
+        if (!who.empty() && (std::isalpha(static_cast<unsigned char>(who[0])) || who[0] == '_')) {
+            // a person by her layer's name: her face, wherever she stands now
+            for (const vf::voxel::worldfile::WorldLayer& l : m_worldLayers)
+                if (l.name == who)
+                    for (size_t k = 0; k < m_microOccluders.size(); ++k)
+                        if (m_microOccluders[k].layerFile == l.file) {
+                            const vf::voxel::MicroOccluder& o = m_microOccluders[k];
+                            p = glm::vec3(0.5f * (o.aabbMin.x + o.aabbMax.x),
+                                          glm::mix(o.aabbMin.y, o.aabbMax.y, 0.82f),
+                                          0.5f * (o.aabbMin.z + o.aabbMax.z));
+                            if (k < m_microBehaviours.size() && m_microBehaviours[k].active)
+                                p += m_microBehaviours[k].renderOffset();
+                            named = true;
+                        }
+            if (!named)
+                failure = "lookat: no one called " + who;
+            is.clear();
+        } else {
+            std::istringstream again(who + " " + std::string(std::istreambuf_iterator<char>(is), {}));
+            again >> p.x >> p.y >> p.z;
+            if (!again)
+                failure = "lookat needs X Y Z or a name";
+        }
         const glm::vec3 d = p - g.player.eyePos(g.data.player);
         m_camera.yaw = std::atan2(d.z, d.x);
         m_camera.pitch = std::clamp(
             std::atan2(d.y, std::sqrt(d.x * d.x + d.z * d.z)), -1.55f, 1.55f);
         // one frame to aim, so the next command sees the new target
-        done = s.tick >= 1;
-        if (!is)
-            failure = "lookat needs X Y Z";
+        done = s.tick >= 1 && failure.empty();
+    } else if (cmd == "choose") {
+        // pick this (its prompt) from the person's choices, as E and a click do
+        std::string arg;
+        std::getline(is >> std::ws, arg);
+        if (g.screen != GameScreen::Choice && !g.targetPerson.empty())
+            g.choices = gamePersonChoices(g.targetPerson);
+        std::string id;
+        for (const std::string& c : g.choices)
+            if (const vf::game::InteractDef* it = g.data.interactable(c); it && it->prompt == arg)
+                id = c;
+        done = !id.empty();
+        if (done) {
+            g.screen = GameScreen::Choice;
+            gameMenu("choose " + id);
+        } else {
+            failure = "no such choice: " + arg;
+        }
     } else if (cmd == "use") {
         keys.use = s.tick == 1;
+        done = s.tick >= 2;
+    } else if (cmd == "call") {
+        keys.call = s.tick == 1;
         done = s.tick >= 2;
     } else if (cmd == "charge") {
         std::string layer;
@@ -174,7 +447,7 @@ GameKeys App::gameScriptKeys(float dt)
         is >> layer >> seconds;
         size_t animal = m_microOccluders.size();
         for (size_t i = 0; i < m_microOccluders.size(); ++i)
-            if (m_microOccluders[i].layerFile == "micro/" + layer + ".vxw")
+            if (m_microOccluders[i].layerFile.starts_with("micro/" + layer + "."))
                 animal = i;
         glm::vec3 lo, hi;
         if (!is || !microWorldBounds(animal, lo, hi)) {
@@ -200,7 +473,7 @@ GameKeys App::gameScriptKeys(float dt)
         is >> layer;
         size_t animal = m_microOccluders.size();
         for (size_t i = 0; i < m_microOccluders.size(); ++i)
-            if (m_microOccluders[i].layerFile == "micro/" + layer + ".vxw")
+            if (m_microOccluders[i].layerFile.starts_with("micro/" + layer + "."))
                 animal = i;
         glm::vec3 lo, hi;
         if (!is || !microWorldBounds(animal, lo, hi)) {
@@ -223,6 +496,14 @@ GameKeys App::gameScriptKeys(float dt)
             g.state.stones = n;
         else
             failure = "stones needs a count";
+    } else if (cmd == "rain") {
+        int n = -1;
+        is >> n;
+        done = n > 0 && n <= g.data.rain.bottles;
+        if (done)
+            g.state.rainDrawn = g.data.rain.bottles - n;
+        else
+            failure = "rain needs a count from 1 to what the barrel holds";
     } else if (cmd == "carry") {
         // takes an item at once, without the walk to it and the reload of the
         // micro objects that a real pickup costs
@@ -243,6 +524,43 @@ GameKeys App::gameScriptKeys(float dt)
         done = gameEquip(id);
         if (!done)
             failure = "equip needs a tool that is carried";
+    } else if (cmd == "roast") {
+        // the cob over the fire is brown at once
+        done = g.roastT >= 0.f;
+        g.roastT = std::max(g.roastT, 0.9f + g.data.fire.roast.seconds);
+        if (!done)
+            failure = "roast needs a cob held over the fire (meal)";
+    } else if (cmd == "stroke") {
+        // holds the tool at this share of a blow (0 ready, 0.35 raised, 0.55
+        // struck); below 0 lets go again
+        is >> g.heldStroke;
+        done = bool(is);
+        if (!done)
+            failure = "stroke needs a share of the blow, or -1";
+    } else if (cmd == "stage") {
+        // holds a staged scene at this share of its time once it runs; below 0 lets go
+        is >> g.heldKiss;
+        done = bool(is);
+        if (!done)
+            failure = "stage needs a share of its time, or -1";
+    } else if (cmd == "lap") { // holds her on the way down onto his lap; below 0 lets go
+        is >> g.heldLap;
+        done = bool(is);
+        if (!done)
+            failure = "lap needs a share of the way, or -1";
+    } else if (cmd == "searched") { // so long he has been at the step shown first
+        is >> g.goalWatch.seconds;
+        done = bool(is);
+        if (!done)
+            failure = "searched needs seconds";
+    } else if (cmd == "logs") { // logs to split, in the bag
+        int n = -1;
+        is >> n;
+        done = n >= 0;
+        if (done)
+            g.state.rounds = n;
+        else
+            failure = "logs needs a count";
     } else if (cmd == "wood") {
         int n = -1;
         is >> n;
@@ -251,10 +569,31 @@ GameKeys App::gameScriptKeys(float dt)
             g.state.wood = n;
         else
             failure = "wood needs a count";
+    } else if (cmd == "gesture") { // gesture ID | none: her hands do this again and again
+        std::string id;
+        is >> id;
+        g.mind.gestureClock = 0.f;
+        g.mind.gestureOnly = id == "none" ? "" : id;
+        done = id == "none" || std::any_of(g.data.sophiaGestures.begin(), g.data.sophiaGestures.end(),
+                                           [&](const vf::game::SophGestureDef& d) { return d.id == id; });
+        if (!done)
+            failure = "no such gesture";
+    } else if (cmd == "herneeds") {
+        // herneeds WATER FOOD TIREDNESS WARMTH: Sophia's
+        vf::game::SophiaBody her = g.state.her; // (her spirits stay: `spirit`)
+        is >> her.water >> her.fed >> her.tired >> her.warmth;
+        done = bool(is);
+        if (done)
+            g.state.her = her;
+        else
+            failure = "herneeds wants four levels from 0 to 1: water, food, tiredness, warmth";
     } else if (cmd == "needs") {
-        float thirst = 0.f, hunger = 0.f;
+        // needs WATER FOOD [TIREDNESS]
+        float thirst = 0.f, hunger = 0.f, tired = 0.f;
         is >> thirst >> hunger;
         done = bool(is);
+        if (done && is >> tired)
+            g.state.tired = std::clamp(tired, 0.f, 1.f);
         if (done) {
             g.state.thirst = std::clamp(thirst, 0.f, 1.f);
             g.state.hunger = std::clamp(hunger, 0.f, 1.f);
@@ -298,6 +637,47 @@ GameKeys App::gameScriptKeys(float dt)
         done = gameMenu(action);
         if (!done)
             failure = "no such menu action on this screen";
+    } else if (cmd == "talk") {
+        std::string how;
+        is >> how;
+        keys.talk = s.tick == 0;
+        keys.move.y = how == "walking" ? 1.f : 0.f;
+        done = s.tick >= 1;
+    } else if (cmd == "arrow") {
+        std::string way;
+        is >> way;
+        keys.arrowUp = way == "up";
+        keys.arrowDown = way == "down";
+        done = keys.arrowUp || keys.arrowDown;
+        if (!done)
+            failure = "arrow needs up or down";
+    } else if (cmd == "say") {
+        std::string words;
+        std::getline(is >> std::ws, words);
+        done = g.talkLine ? gameTalkLineSay(words) : sophiaHears(words);
+        if (!done)
+            failure = "say needs a text, and somebody to talk to (VF_TEST_CHAT)";
+    } else if (cmd == "reply") {
+        std::string json;
+        std::getline(is >> std::ws, json);
+        g.talk.canned.push_back(json);
+        done = true;
+    } else if (cmd == "voicelag") {
+        is >> g.talk.voiceLag;
+        done = bool(is);
+        if (!done)
+            failure = "voicelag needs SECONDS";
+    } else if (cmd == "heard") {
+        float within = 0.f;
+        std::string words;
+        is >> within;
+        std::getline(is >> std::ws, words);
+        for (const auto& [who, line] : g.chatLog)
+            done = done || (who == "Sophia" && line.find(words) != std::string::npos);
+        if (words.empty())
+            failure = "heard needs SECONDS TEXT";
+        else if (!done && s.elapsed > within)
+            failure = "she has not said it";
     } else if (cmd == "clock") {
         std::string at;
         float hours = 0.f;
@@ -305,6 +685,8 @@ GameKeys App::gameScriptKeys(float dt)
         done = parseSunTime(at.c_str(), hours);
         if (done) {
             g.state.clock = hours;
+            if (hours < g.data.clock.start && g.data.clock.morning >= 0.f)
+                g.state.nights = std::max(g.state.nights, 1); // a morning is a later day's
             gameApplyClock();
         } else {
             failure = "clock needs HH:MM";
@@ -312,16 +694,117 @@ GameKeys App::gameScriptKeys(float dt)
     } else if (cmd == "newgame") {
         gameNewGame();
         done = true;
+    } else if (cmd == "flag") {
+        // set a story flag (to start a check part-way into the story)
+        std::string name;
+        is >> name;
+        g.state.flags.insert(name);
+        done = !name.empty();
+        if (!done)
+            failure = "flag needs a name";
+    } else if (cmd == "chat") {
+        // chat on | off: as if the AI chat were there or not; chat say WORDS:
+        // what he says to her in it (VF_TEST_CHAT_REPLY or a server answers)
+        std::string arg;
+        is >> arg;
+        if (arg == "say") {
+            std::string line;
+            std::getline(is >> std::ws, line);
+            if (s.tick == 0) {
+                g.chatting = true;
+                if (!sophiaHears(line))
+                    failure = "she cannot be talked to";
+            }
+            done = s.tick > 1 && !g.talk.waiting && g.talk.whole && g.talk.sentences.empty();
+        } else if (arg == "mock") { // instead of asking the model (nothing: ask it again)
+            std::getline(is >> std::ws, g.chatMock);
+            done = true;
+        } else {
+            g.chatForced = arg == "on";
+            done = arg == "on" || arg == "off";
+            if (!done)
+                failure = "chat needs on, off, say WORDS or mock JSON";
+        }
+    } else if (cmd == "spirit") {
+        is >> g.state.her.spirit; // hers: 0 = despair, 1 = good
+        done = bool(is);
+        if (!done)
+            failure = "spirit needs 0..1";
+    } else if (cmd == "feel") {
+        const vf::game::SophRegardDef& def = g.data.sophiaChat.regard;
+        std::string id;
+        float percent = -1.f;
+        is >> id >> percent;
+        const bool known = std::any_of(def.measures.begin(), def.measures.end(),
+                                       [&](const vf::game::SophMeasureDef& m) { return m.id == id; });
+        if (known && percent >= 0.f && percent <= 100.f)
+            g.state.regard.levels[id] = percent;
+        done = id.empty() || (known && percent >= 0.f && percent <= 100.f);
+        if (!done)
+            failure = "feel alone, or feel MEASURE 0..100";
+        for (const vf::game::SophMeasureDef& m : def.measures) {
+            const std::string line = m.id + " " +
+                std::to_string(int(vf::game::regardLevel(def, g.state.regard, m.id) + 0.5f)) + " %";
+            spdlog::info("game script: {}", line);
+            g.consoleSay("  " + line);
+        }
+        const auto& notes = g.state.regard.notes;
+        for (size_t i = notes.size() > 8 ? notes.size() - 8 : 0; i < notes.size(); ++i) {
+            char by[24];
+            std::snprintf(by, sizeof(by), "%+.1f %%", double(notes[i].points));
+            g.consoleSay("  " + notes[i].kind + " " + by + ": " + notes[i].words);
+        }
+    } else if (cmd == "give") {
+        std::string id;
+        is >> id;
+        gameGive(id);
+        done = !id.empty();
+    } else if (cmd == "order") {
+        // what she would be asked to do (game.json sophia.actions)
+        std::string id;
+        is >> id;
+        sophiaOrder(id);
+        done = !id.empty();
+        if (!done)
+            failure = "order needs an action id";
+    } else if (cmd == "snaplater") {
+        is >> s.snapIn; // a picture N frames on, taken while later steps run
+        done = bool(is);
+        if (!done)
+            failure = "snaplater needs FRAMES";
     } else if (cmd == "screenshot") {
-        // what F12 does: the frame being made now (VF_SCREENSHOT_DIR)
+        // what F12 does (VF_SCREENSHOT_DIR), at full resolution: the step ends
+        // once the picture is saved, so the next step is not in it
         if (s.tick == 0)
-            m_screenshotPending = true;
-        done = s.tick >= 1;
+            requestScreenshot();
+        done = s.tick >= 1 && !m_screenshotPending && m_shotSettle == 0 && !m_shotFullRes;
     } else if (cmd == "settle") {
         done = !g.reloadPending && g.worldReady && s.tick >= 10;
     } else if (cmd == "log") {
         spdlog::info("game script: at {:.2f} {:.2f} {:.2f} screen {} prompt \"{}\"",
                      feet.x, feet.y, feet.z, screenName(g.screen), g.prompt);
+        spdlog::info("game script: his soles at {:.2f}, the ground drawn there {:.2f}", g.soleY,
+                     terrainTopAt(feet.x, feet.z));
+        spdlog::info("game script: the sea at {:.1f} {:.1f}, {:.1f} m away, {:.0f} % of it comes in{}", g.ears.shore.x,
+                     g.ears.shore.y, glm::distance(g.ears.shore, glm::vec2(m_camera.pos.x, m_camera.pos.z)),
+                     100.f * g.ears.outdoors, g.ears.wayOut ? " by an open door" : "");
+        // where she stands (the middle of her box, posed and moved), for checks like "after the bed"
+        if (m_sophiaMicro >= 0 && m_sophiaMicro < int(m_microBehaviours.size()) &&
+            m_sophiaMicro < int(m_microOccluders.size())) {
+            const vf::voxel::MicroOccluder& oc = m_microOccluders[size_t(m_sophiaMicro)];
+            const glm::vec3 her = 0.5f * (oc.aabbMin + oc.aabbMax) +
+                                  m_microBehaviours[size_t(m_sophiaMicro)].renderOffset();
+            spdlog::info("game script: room echo {:.2f} for {:.2f} s, shelter {:.2f}, her voice behind walls {:.2f}",
+                         g.ears.room.echo, g.ears.room.seconds, g.ears.room.shelter, g.ears.herWall);
+            spdlog::info("game script: she is at {:.2f} {:.2f} {:.2f} (box bottom {:.2f})", her.x, her.y,
+                         her.z, oc.aabbMin.y + m_microBehaviours[size_t(m_sophiaMicro)].renderOffset().y);
+        }
+        if (s.console) {
+            char at[160];
+            std::snprintf(at, sizeof(at), "at %.2f %.2f %.2f, screen %s, prompt \"%s\"", feet.x,
+                          feet.y, feet.z, screenName(g.screen), g.prompt.c_str());
+            g.consoleSay(at);
+        }
         done = true;
     } else if (cmd == "expect") {
         std::string what, arg;
@@ -342,6 +825,29 @@ GameKeys App::gameScriptKeys(float dt)
         } else if (what == "prompt") {
             std::getline(is >> std::ws, arg);
             ok = !arg.empty() && g.prompt.find(arg) != std::string::npos;
+        } else if (what == "choice") {
+            std::getline(is >> std::ws, arg);
+            ok = false;
+            for (const std::string& c : g.targetPerson.empty() ? std::vector<std::string>()
+                                                               : gamePersonChoices(g.targetPerson))
+                if (const vf::game::InteractDef* it = g.data.interactable(c))
+                    ok = ok || it->prompt == arg;
+        } else if (what == "choices") { // exactly so many in her ring
+            int n = -1;
+            is >> n;
+            ok = !g.targetPerson.empty() && int(gamePersonChoices(g.targetPerson).size()) == n;
+        } else if (what == "nochoice") {
+            std::getline(is >> std::ws, arg);
+            ok = true;
+            for (const std::string& c : g.targetPerson.empty() ? std::vector<std::string>()
+                                                               : gamePersonChoices(g.targetPerson))
+                if (const vf::game::InteractDef* it = g.data.interactable(c))
+                    ok = ok && it->prompt != arg;
+        } else if (what == "close") { // a moment close with her is on: kiss, hug, arm
+            is >> arg;
+            ok = g.staging && g.stagingKind == vf::game::stageKindOf(arg);
+        } else if (what == "apart") {
+            ok = !g.staging;
         } else if (what == "noprompt") {
             ok = g.prompt.empty();
         } else if (what == "stuck" || what == "nostuck") {
@@ -362,6 +868,31 @@ GameKeys App::gameScriptKeys(float dt)
                 formatSunTime(g.state.clock, now, sizeof(now));
                 spdlog::info("game script: it is {}", now);
             }
+        } else if (what == "arms") { // "expect arms METRES": no arm was deeper in a body since this was last asked
+            float most = 0.f;
+            is >> most;
+            ok = bool(is) && m_armsDeepest <= most;
+            spdlog::info("game script: the deepest an arm was in a body: {:.0f} mm", double(m_armsDeepest * 1000.f));
+            m_armsDeepest = 0.f;
+        } else if (what == "tired") { // "expect tired LOW HIGH"
+            float lo = 0.f, hi = 0.f;
+            is >> lo >> hi;
+            ok = bool(is) && g.state.tired >= lo && g.state.tired <= hi;
+        } else if (what == "hint") {
+            std::getline(is >> std::ws, arg);
+            ok = !arg.empty() && g.hint.find(arg) != std::string::npos;
+            if (!ok)
+                spdlog::info("game script: hint \"{}\", prompt \"{}\"", g.hint, g.prompt);
+        } else if (what == "mission") { // the one he follows
+            is >> arg;
+            ok = g.state.trackedMission(g.data) == arg;
+        } else if (what == "rain" || what == "bottle") { // bottles left; full or empty
+            is >> arg;
+            ok = what == "bottle" ? arg == (g.state.bottleFull ? "full" : "empty")
+                                  : arg == std::to_string(g.state.rainLeft(g.data));
+            if (!ok)
+                spdlog::info("game script: {} left in the rain barrel, his bottle is {}",
+                             g.state.rainLeft(g.data), g.state.bottleFull ? "full" : "empty");
         } else if (what == "stones") {
             int n = -1;
             is >> n;
@@ -370,8 +901,108 @@ GameKeys App::gameScriptKeys(float dt)
                 spdlog::info("game script: {} stones", g.state.stones);
         } else if (what == "said") {
             std::getline(is >> std::ws, arg);
-            for (const GameMessage& m : g.messages)
-                ok = ok || m.text.find(arg) != std::string::npos;
+            for (const std::vector<GameMessage>* list : { &g.messages, &g.said }) // written or spoken
+                for (const GameMessage& m : *list)
+                    ok = ok || m.text.find(arg) != std::string::npos;
+        } else if (what == "nosaid") { // nothing on the screen has it
+            std::getline(is >> std::ws, arg);
+            ok = std::none_of(g.messages.begin(), g.messages.end(),
+                              [&](const GameMessage& m) { return m.text.find(arg) != std::string::npos; });
+        } else if (what == "asked") { // his lines that were new in the last request
+            size_t n = 0;
+            is >> n;
+            ok = g.talk.asked == n;
+            if (!ok)
+                spdlog::info("game script: asked with {} new lines", g.talk.asked);
+        } else if (what == "told") { // in the words the last request described the moment with
+            std::getline(is >> std::ws, arg);
+            ok = !arg.empty() && g.talk.told.find(arg) != std::string::npos;
+        } else if (what == "nochat") {
+            std::getline(is >> std::ws, arg);
+            ok = std::none_of(g.chatLog.begin(), g.chatLog.end(), [&](const auto& l) {
+                return l.first == "Sophia" && l.second.find(arg) != std::string::npos;
+            });
+        } else if (what == "chat") {
+            // a line she said this session: unlike `said` it outlives the
+            // message TTL, so a late step can still assert it
+            std::getline(is >> std::ws, arg);
+            for (const auto& [who, line] : g.chatLog)
+                ok = ok || (who == "Sophia" && line.find(arg) != std::string::npos);
+        } else if (what == "regard") {
+            // regard MEASURE LO HI: how he stands with her, in percent (sophia.chat.measures)
+            float lo = 0.f, hi = 100.f;
+            is >> arg >> lo >> hi;
+            const float now = vf::game::regardLevel(g.data.sophiaChat.regard, g.state.regard, arg);
+            ok = now >= lo && now <= hi;
+            if (!ok)
+                spdlog::info("game script: her {} is at {:.1f} %", arg, now);
+        } else if (what == "remembers") {
+            // remembers WORD | nothing [SECONDS]: what she has kept of their talks
+            is >> arg;
+            const auto& memory = g.state.sophiaMemory;
+            ok = arg == "nothing" ? memory.empty()
+                                  : std::any_of(memory.begin(), memory.end(), [&](const vf::game::SophFact& f) {
+                                        return f.text.find(arg) != std::string::npos;
+                                    });
+        } else if (what == "unread" || what == "nounread") {
+            // unread|nounread TEXT: a line of the talk that waits to be thought over
+            std::getline(is >> std::ws, arg);
+            const auto& lines = g.state.sophiaUnread;
+            ok = (what == "unread") == std::any_of(lines.begin(), lines.end(), [&](const auto& l) {
+                     return l.second.find(arg) != std::string::npos;
+                 });
+        } else if (what == "feels") {
+            // feels ID | nothing: what stands in her face and voice (sophia.feelings)
+            is >> arg;
+            float strength = 0.f;
+            sophiaFeeling(strength);
+            ok = arg == (strength > 0.f && !g.talk.feel.empty() ? g.talk.feel : "nothing");
+            if (!ok)
+                spdlog::info("game script: she feels '{}' ({:.2f})", g.talk.feel, strength);
+        } else if (what == "face") { // face DEGREES: her face is turned to his, round and up
+            float most = 10.f;
+            is >> most;
+            const glm::vec2 off = sophiaFaceOff();
+            ok = std::max(std::abs(off.x), std::abs(off.y)) <= glm::radians(most);
+            if (!ok)
+                spdlog::info("game script: her face is {:.0f} and {:.0f} degrees off him (aside, up)",
+                             glm::degrees(off.x), glm::degrees(off.y));
+        } else if (what == "view") { // view DEGREES: her face is so near the middle of his view
+            float most = 25.f;
+            is >> most;
+            const float off = glm::degrees(sophiaViewOff());
+            ok = off <= most;
+            if (!ok)
+                spdlog::info("game script: her face is {:.0f} degrees off the middle of his view", off);
+        } else if (what == "talkline") {
+            is >> arg;
+            ok = arg == (g.talkLine ? "on" : "off");
+        } else if (what == "order") { // what she is about: order ID | none
+            is >> arg;
+            ok = arg == g.mind.order;
+            if (!ok)
+                spdlog::info("game script: her order is '{}'", g.mind.order);
+        } else if (what == "gesture") { // what her hands do: gesture ID | none
+            is >> arg;
+            ok = arg == (g.mind.gesture.empty() ? "none" : g.mind.gesture);
+            if (!ok)
+                spdlog::info("game script: her hands: '{}'", g.mind.gesture);
+        } else if (what == "her") {
+            // her LEVEL LO HI (water, food, tiredness, warmth) | her STATE | her fine
+            is >> arg;
+            const vf::game::SophNeedInput in = sophiaNeeds();
+            const std::map<std::string, float> levels { { "water", in.water }, { "food", in.fed },
+                                                        { "tiredness", in.tired }, { "warmth", in.warmth } };
+            if (const auto it = levels.find(arg); it != levels.end()) {
+                float lo = 0.f, hi = 1.f;
+                is >> lo >> hi;
+                ok = it->second >= lo && it->second <= hi;
+            } else {
+                ok = vf::game::sophiaWorst(g.data.sophiaBody, in) == (arg == "fine" ? "" : arg);
+            }
+            if (!ok)
+                spdlog::info("game script: her water {:.2f} food {:.2f} tiredness {:.2f} warmth {:.2f}",
+                             in.water, in.fed, in.tired, in.warmth);
         } else if (what == "equipped") {
             is >> arg;
             ok = g.state.equipped == arg;
@@ -382,6 +1013,10 @@ GameKeys App::gameScriptKeys(float dt)
         } else if (what == "tool") {
             is >> arg;
             ok = g.state.heldTool(g.data) == arg;
+        } else if (what == "logs") {
+            int n = -1;
+            is >> n;
+            ok = g.state.rounds == n;
         } else if (what == "wood") {
             int n = -1;
             is >> n;
@@ -397,6 +1032,8 @@ GameKeys App::gameScriptKeys(float dt)
             ok = g.air >= lo - 1e-3f && g.air <= hi + 1e-3f;
             if (!ok)
                 spdlog::info("game script: breath {:.3f}", g.air);
+        } else if (what == "indoors" || what == "outdoors") { // as his ears have it
+            ok = (g.ears.room.shelter > 0.5f) == (what == "indoors");
         } else if (what == "underwater") { // the head below the surface
             ok = g.player.inWater &&
                  g.player.pos.y + g.data.player.eye < g.data.player.waterLevel - 0.08f;
@@ -404,6 +1041,67 @@ GameKeys App::gameScriptKeys(float dt)
             ok = g.state.dead();
         } else if (what == "nodig") {
             ok = g.state.resources.empty();
+        } else if (what == "sophia") {
+            // "expect sophia sitting | standing | moved METRES": the character
+            // layer's clip stance and how far she has wandered from her home,
+            // logged in WORLD coordinates so a move is visible in the run log.
+            is >> arg;
+            ok = false;
+            if (m_sophiaMicro >= 0 &&
+                m_sophiaMicro < int(m_microBehaviours.size())) {
+                const auto& b = m_microBehaviours[size_t(m_sophiaMicro)];
+                const glm::vec3 home = b.homeOffset;
+                const glm::vec3 d = b.offset - home;
+                const float wandered = std::sqrt(d.x * d.x + d.z * d.z);
+                if (arg == "sitting")
+                    ok = b.clip && b.clipActive;
+                else if (arg == "standing")
+                    ok = !(b.clip && b.clipActive);
+                else if (arg == "lying" || arg == "up") // in the bed, or not
+                    ok = sophiaLying() == (arg == "lying");
+                else if (arg == "leaning") // on his shoulder,
+                    ok = m_game.staging && m_game.armHold && m_game.shot.lean > 0.9f * vf::game::kArmLean;
+                else if (arg == "lap") // or with her head on his lap
+                    ok = m_game.staging && m_game.lap > 0.95f;
+                else if (arg == "faces") { // her body toward a world X Z point, within DEGREES
+                    float x = 0.f, z = 0.f, within = 0.f;
+                    is >> x >> z >> within;
+                    const glm::vec3 her = b.toWorld(b.rig.center), to = b.renderRot() * b.rig.forward;
+                    const float off = glm::degrees(std::abs(std::remainder(
+                        std::atan2(x - her.x, z - her.z) - std::atan2(to.x, to.z), 6.28318531f)));
+                    ok = bool(is) && off <= within;
+                    spdlog::info("game script: sophia's body is {:.0f} degrees off, her head turned {:.0f}", off,
+                                 glm::degrees(b.headTurnCur));
+                } else if (arg == "near") { // within METRES of the player
+                    float metres = 0.f;
+                    is >> metres;
+                    const glm::vec3 her = b.toWorld(b.rig.center);
+                    const float apart = glm::distance(glm::vec2(her.x, her.z),
+                                                      glm::vec2(feet.x, feet.z));
+                    ok = bool(is) && apart <= metres;
+                    spdlog::info("game script: sophia is {:.2f} m away", apart);
+                } else if (arg == "at") { // within METRES of a world X Z point
+                    float x = 0.f, z = 0.f, metres = 0.f;
+                    is >> x >> z >> metres;
+                    const glm::vec3 her = b.toWorld(b.rig.center);
+                    const float apart = glm::distance(glm::vec2(her.x, her.z),
+                                                      glm::vec2(x, z));
+                    ok = bool(is) && apart <= metres;
+                    spdlog::info("game script: sophia is {:.2f} m from ({:.2f},{:.2f})",
+                                 apart, double(x), double(z));
+                } else if (arg == "moved") {
+                    float metres = 0.f;
+                    is >> metres;
+                    ok = bool(is) && wandered >= metres;
+                }
+                spdlog::info("game script: sophia {} clip \"{}\" at "
+                             "{:.2f} {:.2f} {:.2f}, {:.2f} m from home",
+                             ok ? "OK" : "not met",
+                             b.clip ? b.clip->name : std::string("none"),
+                             double(b.pivot.x + b.offset.x),
+                             double(b.pivot.y + b.offset.y),
+                             double(b.pivot.z + b.offset.z), double(wandered));
+            }
         } else if (what == "solid" || what == "air" || what == "material") {
             glm::vec3 at(0.f);
             int mat = -1;
@@ -430,6 +1128,14 @@ GameKeys App::gameScriptKeys(float dt)
             is >> name >> value;
             const bool* flag = g.settings.option(name);
             ok = flag && *flag == (value == "on");
+        } else if (what == "guidance") {
+            is >> arg;
+            ok = arg == vf::game::guidanceName(g.settings.guidance);
+        } else if (what == "help") { // what the compass gives away now
+            is >> arg;
+            const vf::game::GoalHelp h =
+                vf::game::goalHelp(g.settings.guidance, g.data.guide, g.goalWatch.seconds);
+            ok = arg == (h.metres ? "metres" : h.mark ? "way" : "none");
         } else if (what == "renderer") {
             // both the stored choice and what the engine actually draws with
             is >> arg;
@@ -519,10 +1225,19 @@ GameKeys App::gameScriptKeys(float dt)
             failure = "unknown expectation";
         }
         done = ok;
-        if (!ok && failure.empty())
-            failure = "expectation not met";
+        if (!ok && failure.empty()) {
+            // An optional trailing SECONDS makes the check re-check each frame
+            // until the window runs out (the `walk` pattern): use it whenever
+            // the moment's timing depends on simulation state, not on a step.
+            // Branches that read the rest of the line as text (`said`, `prompt`
+            // and friends) take no timeout - the number would be their text.
+            float etimeout = 0.f;
+            is >> etimeout;
+            if (!(etimeout > 0.f) || s.elapsed > etimeout)
+                failure = "expectation not met";
+        }
     } else {
-        failure = "unknown command";
+        failure = s.console ? "unknown command: 'help' lists them" : "unknown command";
     }
 
     if (!failure.empty()) {
@@ -531,6 +1246,10 @@ GameKeys App::gameScriptKeys(float dt)
                       step.line, step.text, failure, feet.x, feet.y, feet.z, g.prompt,
                       screenName(g.screen));
         s.finished = true;
+        if (s.console) {
+            g.consoleSay("failed: " + step.text + " - " + failure);
+            return {};
+        }
         g.quit = true;
         g.exitStatus = 1;
         return {};

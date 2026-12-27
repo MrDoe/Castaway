@@ -118,10 +118,29 @@ void App::recordScreenshotCopy(VkCommandBuffer cmd, VkImage image)
                         VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
 }
 
+// Full resolution for the picture: in the next frame when the view is already
+// drawn so, else after the switch has had kShotSettleFrames to settle (TAA
+// starts over on a new size). Never at once: a run without a window draws the
+// interface only for its pictures, and ImGui leaves a window that fits itself to
+// its content out of the first frame it is in (a menu just opened was missing).
+void App::requestScreenshot()
+{
+    constexpr int kShotSettleFrames = 12;
+    if (m_screenshotPending || m_shotSettle > 0)
+        return;
+    m_shotFullRes = true;
+    const VkExtent2D full = m_swapchain.extent();
+    if (m_offscreen.extent.width == full.width && m_offscreen.extent.height == full.height)
+        m_shotSettle = 2; // counted down once in this frame already
+    else
+        m_shotSettle = kShotSettleFrames;
+}
+
 // After the frame holding the copy was submitted.
 void App::saveScreenshot()
 {
     m_screenshotPending = false;
+    m_shotFullRes = false; // the live view goes back to its own resolution
     if (!m_screenshotBuf.buf || !m_screenshotBuf.mapped)
         return;
     vkQueueWaitIdle(m_ctx.graphicsQueue());
@@ -164,7 +183,7 @@ void App::saveScreenshot()
     else
         spdlog::error("screenshot: cannot write {}", file.string());
     if (m_game.active)
-        gameMessage(ok ? "Screenshot saved: " + file.string()
+        gameMessage(ok ? "Screenshot saved: " + (dir.filename() / file.filename()).string() // (the log has all of it)
                        : std::string("The screenshot could not be saved."));
 }
 

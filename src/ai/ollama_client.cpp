@@ -1,4 +1,5 @@
 #include "ai/ollama_client.hpp"
+#include "ai/stream_decoder.hpp"
 #include "ai/system_prompt.hpp"
 #include <spdlog/spdlog.h>
 #include <cstring>
@@ -122,15 +123,15 @@ static std::string readAllFromFd(int fd, int timeoutMs) {
     return out;
 }
 
-bool OllamaClient::httpPost(const std::string& path, const std::string& body,
-                             std::string& outResponseBody, std::string& outError, int* outStatus) const {
+// Connect and send the request; the socket to read the response from, or -1.
+int OllamaClient::sendPost(const std::string& path, const std::string& body, std::string& outError) const {
     ParsedUrl u = parseBase(m_baseUrl);
     std::string fullPath = u.prefix + path;
     // resolve host
     struct addrinfo hints{}, *res=nullptr;
     hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
     std::string portStr = std::to_string(u.port);
-    if (getaddrinfo(u.host.c_str(), portStr.c_str(), &hints, &res)!=0) { outError="dns failed "+u.host; return false; }
+    if (getaddrinfo(u.host.c_str(), portStr.c_str(), &hints, &res)!=0) { outError="dns failed "+u.host; return -1; }
     int fd=-1;
     for(auto *p=res;p;p=p->ai_next) { fd=socket(p->ai_family,p->ai_socktype,p->ai_protocol); if(fd<0) continue; 
         // nonblock connect with timeout
@@ -145,7 +146,7 @@ bool OllamaClient::httpPost(const std::string& path, const std::string& body,
         close(fd); fd=-1;
     }
     freeaddrinfo(res);
-    if(fd<0){ outError="connect failed "+u.host+":"+portStr; return false; }
+    if(fd<0){ outError="connect failed "+u.host+":"+portStr; return -1; }
     // back to blocking for send/recv
     int fl=fcntl(fd,F_GETFL,0); fcntl(fd,F_SETFL, fl & ~O_NONBLOCK);
     // build request
@@ -153,11 +154,20 @@ bool OllamaClient::httpPost(const std::string& path, const std::string& body,
     req << "POST " << fullPath << " HTTP/1.1\r\n";
     req << "Host: " << u.host << ":" << u.port << "\r\n";
     req << "Content-Type: application/json\r\n";
+    if (!m_bearer.empty())
+        req << "Authorization: Bearer " << m_bearer << "\r\n";
     req << "Content-Length: " << body.size() << "\r\n";
     req << "Connection: close\r\n\r\n";
     req << body;
     std::string rs = req.str();
-    size_t sent=0; while(sent<rs.size()){ ssize_t n=send(fd, rs.data()+sent, rs.size()-sent,0); if(n<=0){ if(errno==EINTR) continue; outError="send failed"; close(fd); return false;} sent+=size_t(n); }
+    size_t sent=0; while(sent<rs.size()){ ssize_t n=send(fd, rs.data()+sent, rs.size()-sent,0); if(n<=0){ if(errno==EINTR) continue; outError="send failed"; close(fd); return -1;} sent+=size_t(n); }
+    return fd;
+}
+
+bool OllamaClient::httpPost(const std::string& path, const std::string& body,
+                             std::string& outResponseBody, std::string& outError, int* outStatus) const {
+    const int fd = sendPost(path, body, outError);
+    if(fd<0) return false;
     std::string raw = readAllFromFd(fd, m_timeoutMs);
     close(fd);
     // parse HTTP response: status line + header \r\n\r\n + body
@@ -200,7 +210,10 @@ bool OllamaClient::httpGet(const std::string& path, std::string& outBody, std::s
     std::string ps=std::to_string(u.port);
     if(getaddrinfo(u.host.c_str(),ps.c_str(),&hints,&res)!=0){ outError="dns"; return false; }
     int fd=-1; for(auto *p=res;p;p=p->ai_next){ fd=socket(p->ai_family,p->ai_socktype,p->ai_protocol); if(fd<0) continue; if(connect(fd,p->ai_addr,p->ai_addrlen)==0) break; close(fd); fd=-1; } freeaddrinfo(res); if(fd<0){outError="connect"; return false;}
-    std::ostringstream req; req<<"GET "<<fullPath<<" HTTP/1.1\r\nHost: "<<u.host<<":"<<u.port<<"\r\nConnection: close\r\n\r\n";
+    std::ostringstream req; req<<"GET "<<fullPath<<" HTTP/1.1\r\nHost: "<<u.host<<":"<<u.port<<"\r\n";
+    if (!m_bearer.empty())
+        req << "Authorization: Bearer " << m_bearer << "\r\n";
+    req << "Connection: close\r\n\r\n";
     std::string rs=req.str();
     size_t sent=0;
     while(sent<rs.size()){ ssize_t n=send(fd,rs.data()+sent,rs.size()-sent,0); if(n<=0){ if(errno==EINTR) continue; outError="send failed"; close(fd); return false;} sent+=size_t(n); }
@@ -230,6 +243,43 @@ bool OllamaClient::ping(std::string* outError) const {
     return false;
 }
 
+std::vector<std::string> OllamaClient::listModels(std::string* outError) const {
+    std::vector<std::string> out;
+    std::string body, err;
+    auto scan = [&](const std::string& src, const std::string& key) {
+        const std::string pat = "\"" + key + "\"";
+        size_t pos = 0;
+        while ((pos = src.find(pat, pos)) != std::string::npos) {
+            size_t c = src.find(':', pos);
+            if (c == std::string::npos) break;
+            size_t q = src.find('"', c);
+            if (q == std::string::npos) break;
+            std::string s;
+            for (size_t i = q + 1; i < src.size() && src[i] != '"'; ++i) {
+                if (src[i] == '\\' && i + 1 < src.size()) ++i;
+                s += src[i];
+            }
+            if (!s.empty()) out.push_back(s);
+            pos = q + 1;
+        }
+    };
+    if (httpGet("/v1/models", body, err)) {
+        scan(body, "id");
+        if (!out.empty()) return out;
+    }
+    if (err == "http 401" || err == "http 403") {
+        if (outError) *outError = "the server does not accept the API key (" + err + ")";
+        return out;
+    }
+    body.clear();
+    if (httpGet("/api/tags", body, err)) {
+        scan(body, "name");
+        return out;
+    }
+    if (outError) *outError = err;
+    return out;
+}
+
 // very small JSON string extractor helpers (no full parser, just search)
 static std::string jsonExtractString(const std::string& json, const std::string& key) {
     // find "key" : "value"  (with optional spaces)
@@ -252,7 +302,7 @@ static std::string jsonExtractString(const std::string& json, const std::string&
 
 // read a JSON string literal starting at the opening quote; returns decoded
 // text and advances pos past the closing quote. Returns false on garbage.
-static bool readJsonStringAt(const std::string& json, size_t& pos, std::string& out) {
+bool readJsonStringAt(const std::string& json, size_t& pos, std::string& out) {
     out.clear();
     if (pos >= json.size() || json[pos] != '"') return false;
     ++pos;
@@ -501,19 +551,24 @@ ChatResult OllamaClient::parseChatResponse(const std::string& body) const {
     return r;
 }
 
+std::string OllamaClient::openAiBody(const std::vector<ChatMessage>& history, const std::string& systemPrompt,
+                                     bool enableTools, bool stream) const {
+    std::ostringstream o;
+    o<<"{\"model\":\""<<escapeJsonString(m_model)<<"\",";
+    if(stream) o<<"\"stream\":true,";
+    o<<"\"messages\":[";
+    bool first=true;
+    if(!systemPrompt.empty()){ o<<"{\"role\":\"system\",\"content\":\""<<escapeJsonString(systemPrompt)<<"\"}"; first=false; }
+    for(auto &m: history){ if(!first) o<<","; o<<"{\"role\":\""<<escapeJsonString(m.role)<<"\",\"content\":\""<<escapeJsonString(m.content)<<"\"}"; first=false; }
+    o<<"]";
+    if(enableTools) o<<",\"tools\":"<<buildToolDefsJson();
+    o<<"}";
+    return o.str();
+}
+
 ChatResult OllamaClient::chat(const std::vector<ChatMessage>& history, const std::string& systemPrompt, bool enableTools) const {
     std::string resp, err; int st=0;
-    auto buildOpenAI = [&](){
-        std::ostringstream o;
-        o<<"{\"model\":\""<<escapeJsonString(m_model)<<"\",\"messages\":[";
-        bool first=true;
-        if(!systemPrompt.empty()){ o<<"{\"role\":\"system\",\"content\":\""<<escapeJsonString(systemPrompt)<<"\"}"; first=false; }
-        for(auto &m: history){ if(!first) o<<","; o<<"{\"role\":\""<<escapeJsonString(m.role)<<"\",\"content\":\""<<escapeJsonString(m.content)<<"\"}"; first=false; }
-        o<<"]";
-        if(enableTools) o<<",\"tools\":"<<buildToolDefsJson();
-        o<<"}";
-        return o.str();
-    };
+    auto buildOpenAI = [&](){ return openAiBody(history, systemPrompt, enableTools, false); };
     auto buildOllama = [&](){ return buildChatBody(history, systemPrompt, enableTools, false); };
     // try sticky path with matching body
     if(m_chatPath=="/v1/chat/completions"){
@@ -532,6 +587,60 @@ ChatResult OllamaClient::chat(const std::vector<ChatMessage>& history, const std
         if(httpPost(other, alt, resp, err, &st)){ m_chatPath=other; return parseChatResponse(resp); }
         ChatResult cr; cr.ok=false; cr.error=err; cr.rawResponse=resp; return cr;
     }
+}
+
+ChatResult OllamaClient::chatStream(const std::vector<ChatMessage>& history, const std::string& systemPrompt,
+                                    const OnText& onText) const {
+    ChatResult r;
+    if (m_chatPath != "/v1/chat/completions") {
+        r = chat(history, systemPrompt, false);
+        if (r.ok && !onText(r.content)) {
+            r.ok = false;
+            r.error = "stopped";
+        }
+        return r;
+    }
+    const int fd = sendPost(m_chatPath, openAiBody(history, systemPrompt, false, true), r.error);
+    if (fd < 0)
+        return r;
+    StreamDecoder in;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(m_timeoutMs);
+    bool wanted = true;
+    while (wanted && !in.done() && std::chrono::steady_clock::now() < until) {
+        pollfd p { fd, POLLIN, 0 };
+        const int ready = poll(&p, 1, 150);
+        if (ready < 0 && errno != EINTR)
+            break;
+        std::string piece;
+        if (ready > 0) {
+            char buf[8192];
+            const ssize_t n = recv(fd, buf, sizeof(buf), 0);
+            if (n <= 0)
+                break; // the server has closed the line
+            in.add(std::string_view(buf, size_t(n)));
+            piece = in.take();
+        }
+        r.content += piece;
+        wanted = onText(piece);
+    }
+    close(fd);
+    if (!wanted) {
+        r.error = "stopped";
+    } else if (in.status() < 200 || in.status() >= 300) {
+        r.error = in.status() ? "http " + std::to_string(in.status()) + " " + in.body().substr(0, 200)
+                              : "no answer";
+    } else if (in.streaming()) {
+        r.ok = in.done() || !r.content.empty();
+        if (!r.ok)
+            r.error = "the answer broke off";
+    } else {
+        r = parseChatResponse(in.body());
+        if (!onText(r.content)) {
+            r.ok = false;
+            r.error = "stopped";
+        }
+    }
+    return r;
 }
 
 ChatResult OllamaClient::chatStreaming(const std::vector<ChatMessage>& history,

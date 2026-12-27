@@ -30,6 +30,7 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 #include "micro_shade.glsl"
+#include "mirror_cut.glsl"
 
 void main()
 {
@@ -59,6 +60,15 @@ void main()
     float sceneT = dot(gp.xyz - ro, rd);
     bool sceneHasGeometry = !(gp.xyz == vec3(0.0)) && sceneT > 0.0;
 
+    // the view a mirror shows starts at the glass
+    if (mirrorView()) {
+        const float skip = -beforeMirror(ro) / max(dot(mirrorPlane().xyz, rd), 1e-4);
+        if (skip > 0.0) {
+            ro += rd * skip;
+            sceneT -= skip;
+        }
+    }
+
     float t;
     int microTraceWorld = -1;
     if (!microTrace(ro, rd, sceneHasGeometry ? sceneT : 400.0, t, microTraceWorld))
@@ -70,6 +80,8 @@ void main()
         return; // the main backend already resolved this pixel nearer
 
     vec3 p = ro + rd * t;
+    if (gUnderwater && p.y > kWaterLevel - 0.004)
+        return; // above the sea, seen from in it: the surface is in front (splat.frag)
     vec3 col = shadeMicro(p, rd, microTraceWorld);
     if (any(isnan(col)) || any(isinf(col)))
         return;

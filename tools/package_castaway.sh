@@ -40,7 +40,7 @@ chmod +x "$root/castaway.sh" "$root/voxelforge"
 git ls-files -z assets scenery | tar --null -T - -cf - | tar -xf - -C "$root"
 cp README.md "$root/README.md"
 for pair in spdlog:LICENSE glfw:LICENSE.md glm:copying.txt imgui:LICENSE.txt miniaudio:LICENSE \
-            saf:LICENSE.md vma:LICENSE.txt meshoptimizer:LICENSE.md; do
+            saf:LICENSE.md vma:LICENSE.txt meshoptimizer:LICENSE.md h264bsd:LICENSE.md; do
   dep="${pair%%:*}"; file="${pair#*:}"
   src="$build/_deps/$dep-src/$file"
   [[ -f "$src" ]] || src="$(ls "$build/_deps/$dep-src"/LICENSE* "$build/_deps/$dep-src"/license* 2>/dev/null | head -1)"

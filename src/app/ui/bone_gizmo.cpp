@@ -161,7 +161,7 @@ bool App::studioBoneGizmo(BoneGizmo& out)
     out.radius = glm::clamp(boneLen * 0.55f, 0.02f, 0.60f);
 
     const glm::ivec2 fb = viewportLogical();
-    const float tanHalf = tanHalfFov60();
+    const float tanHalf = viewTanHalfFov();
     out.centrePx = projectScreen(a, cam, tanHalf, fb);
     const glm::vec2 edge =
         projectScreen(a + out.radius * out.axis[1], cam, tanHalf, fb);
@@ -175,7 +175,7 @@ glm::vec2 App::studioRingPoint(const BoneGizmo& g, int axis, float t)
     const int i2 = (axis + 2) % 3;
     const glm::vec3 p = g.centre + g.radius *
         (std::cos(t) * g.axis[i1] + std::sin(t) * g.axis[i2]);
-    return projectScreen(p, m_camera, tanHalfFov60(), viewportLogical());
+    return projectScreen(p, m_camera, viewTanHalfFov(), viewportLogical());
 }
 
 int App::studioBoneRingAt(const BoneGizmo& g, glm::vec2 p, float slop)
@@ -330,7 +330,6 @@ bool App::studioSetBoneLength(int boneIndex, float metres)
     bone.b = bone.a + dir * std::max(metres, 0.005f);
     b->animateBones();
     studioUploadRig();
-    m_taaFirstFrame = true;
     return true;
 }
 
@@ -356,7 +355,6 @@ bool App::studioMoveBone(int boneIndex, glm::vec3 delta)
     }
     b->animateBones();
     studioUploadRig();
-    m_taaFirstFrame = true;
     return true;
 }
 
@@ -410,7 +408,7 @@ void App::studioApplyBoneTranslate(glm::vec2 mouse)
     if (depth <= 0.01f)
         return;
     const glm::ivec2 fb = viewportLogical();
-    const float wpp = 2.f * depth * tanHalfFov60() /
+    const float wpp = 2.f * depth * viewTanHalfFov() /
                       float(std::max(1, fb.y));
     const glm::vec3 delta = m_camera.right() * (d.x * wpp) -
                             m_camera.up() * (d.y * wpp);
@@ -445,7 +443,7 @@ bool App::studioBeginBoneDrag(int boneIndex, int axis, const BoneGizmo& g,
         return false;
     float angle = 0.f;
     const glm::ivec2 fb = viewportLogical();
-    const float tanHalf = tanHalfFov60();
+    const float tanHalf = viewTanHalfFov();
     const int i1 = (axis + 1) % 3;
     const int i2 = (axis + 2) % 3;
     if (!planeAngle(mouse, g.centre, g.axis[axis], g.axis[i1], g.axis[i2],
@@ -470,7 +468,6 @@ bool App::studioBeginBoneDrag(int boneIndex, int axis, const BoneGizmo& g,
     // write and the ring has something to move.
     studioKeyAt(*clip, m_studio.gizmoDragBoneId, m_studio.time);
     b->animateBones();
-    m_taaFirstFrame = true;
     spdlog::info("studio: bone '{}' axis {} drag at t={:.3f}",
                  b->rig.bones[size_t(boneIndex)].name, axis, m_studio.time);
     return true;
@@ -496,7 +493,7 @@ void App::studioApplyBoneDrag(glm::vec2 mouse)
         return;
     }
     const glm::ivec2 fb = viewportLogical();
-    const float tanHalf = tanHalfFov60();
+    const float tanHalf = viewTanHalfFov();
     float angle = 0.f;
     if (!planeAngle(mouse, m_studio.gizmoCentre, m_studio.gizmoPlaneN,
                     m_studio.gizmoPlaneU, m_studio.gizmoPlaneV, m_camera,
@@ -521,7 +518,6 @@ void App::studioApplyBoneDrag(glm::vec2 mouse)
     // frame of lag and the pose on screen is exactly the pose stored.
     b->clipTime = m_studio.time;
     b->animateBones();
-    m_taaFirstFrame = true;
 }
 
 } // namespace app

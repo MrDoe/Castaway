@@ -175,6 +175,34 @@ std::vector<float> waves()
     return finish(std::move(v), 0.35f, false);
 }
 
+// Wind over open land: soft noise whose colour opens as a gust rises. All that
+// changes goes round whole times in its length, and the noise is cross-faded.
+std::vector<float> wind()
+{
+    constexpr float kLen = 10.f, kFade = 1.f;
+    std::vector<float> raw = buffer(kLen + kFade);
+    Noise n { 4321u };
+    LowPass low(260.f), mid(620.f), airy(1500.f), rumble(90.f);
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const float t = kTau * timeOf(i) / kLen;
+        const float gust = 0.5f + 0.25f * std::sin(t + 0.7f) + 0.16f * std::sin(2.f * t + 2.1f) +
+                           0.09f * std::sin(5.f * t);
+        const float x = n(), l = low(x);
+        raw[i] = (l - rumble(x)) * (0.5f + 0.5f * gust) + (mid(x) - l) * 0.55f * gust +
+                 airy(x) * 0.10f * gust * gust;
+    }
+    std::vector<float> v = buffer(kLen);
+    const size_t fade = raw.size() - v.size();
+    for (size_t i = 0; i < v.size(); ++i) {
+        v[i] = raw[i];
+        if (i < fade) { // (noise with other noise: equal power, or it would dip here)
+            const float u = float(i) / float(fade) * 0.25f * kTau;
+            v[i] = raw[i] * std::sin(u) + raw[v.size() + i] * std::cos(u);
+        }
+    }
+    return finish(std::move(v), 0.35f, false);
+}
+
 // A gull calling: a few falling "kee-ow" syllables with a nasal edge.
 std::vector<float> gull()
 {
@@ -225,6 +253,29 @@ std::vector<float> crackle()
     return finish(std::move(v), 0.5f, false);
 }
 
+// A lamp giving up: the mains hum stutters, then the bulb goes with a small pop.
+std::vector<float> lampOut()
+{
+    constexpr float kPop = 0.62f;
+    std::vector<float> v = buffer(1.0f);
+    Noise n { 109u };
+    LowPass hum(1800.f), hiss(5000.f);
+    for (size_t i = 0; i < v.size(); ++i) {
+        const float t = timeOf(i);
+        const float x = n();
+        if (t < kPop) {
+            const bool on = std::sin(kTau * 7.f * t) + std::sin(kTau * 11.3f * t) > -0.3f;
+            const float saw = 2.f * std::fmod(100.f * t, 1.f) - 1.f;
+            v[i] = hum(on ? 0.45f * saw + 0.12f * x : 0.f) * std::min(1.f, t / 0.03f);
+        } else {
+            const float s = t - kPop;
+            v[i] = hiss(x) * std::exp(-s / 0.012f) +
+                   0.35f * std::sin(kTau * 2300.f * s) * std::exp(-s / 0.05f);
+        }
+    }
+    return finish(std::move(v), 0.4f);
+}
+
 } // namespace
 
 std::vector<std::string> soundNames()
@@ -232,10 +283,10 @@ std::vector<std::string> soundNames()
     return { "step_sand", "step_grass", "step_wood", "step_stone", "step_water",
              "jump",      "land",       "pickup",    "dig",        "radio",
              "generator", "horn",       "waves",     "click",      "gull",
-             "chop",      "crackle" };
+             "chop",      "crackle",    "lamp_out",  "wind" };
 }
 
-bool isLoop(const std::string& name) { return name == "waves" || name == "crackle"; }
+bool isLoop(const std::string& name) { return name == "waves" || name == "crackle" || name == "wind"; }
 
 std::vector<float> synthSound(const std::string& name)
 {
@@ -270,10 +321,14 @@ std::vector<float> synthSound(const std::string& name)
         return horn();
     if (name == "waves")
         return waves();
+    if (name == "wind")
+        return wind();
     if (name == "chop")
         return hit(0.28f, 97u, 1100.f, 80.f, 0.002f, 0.055f, 150.f, 0.9f, 0.6f);
     if (name == "crackle")
         return crackle();
+    if (name == "lamp_out")
+        return lampOut();
     return {};
 }
 

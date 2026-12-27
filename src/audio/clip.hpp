@@ -17,6 +17,11 @@ struct Clip {
 // kSampleRate. False with `err` when it cannot be read or holds nothing.
 bool decodeClip(const std::string& path, int channels, Clip& out, std::string& err);
 
+// Bring speech to the loudness of the recorded lines: a voice made while playing
+// comes out as loud or as soft as the model happened to say it. Pauses do not
+// count, peaks are rounded off below full scale, silence stays silence.
+void levelSpeech(Clip& clip);
+
 // A mono clip from samples in [-1, 1] (the synthesised sounds).
 Clip clipFromSamples(const std::vector<float>& samples);
 

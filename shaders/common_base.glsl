@@ -24,7 +24,7 @@ const int kPaletteN = 57;
 // run-time lookup in one makes a phone GPU compiler (Adreno 810) copy the whole
 // table into per-pixel memory, which cost the terrain pass 60 ms a frame.
 layout(std140, set = 0, binding = 23) uniform TexTable {
-    vec4 matTex[71];   // x = layer index (-1 = none, palette), y = m/tile,
+    vec4 matTex[74];   // x = layer index (-1 = none, palette), y = m/tile,
                        // z = emissive scale (0 = this texture does not emit)
     vec3 palette[57];  // albedo per material id
     vec2 matRefl[57];  // reflectance, roughness (0..1)
@@ -62,16 +62,16 @@ bool underWater(vec2 xz) { return heightAt(xz) < kWaterLevel; }
 bool gUnderwater = false; // camera currently below the fixed water plane
 
 // The water seen from inside it: each colour of light dies at its own rate, red first, and what
-// is far away is lost in the blue-green of the water itself. In clear daylight water that is
-// about twenty metres of sight, so a reef shows its colours near and goes blue far; at night the
-// water is dark. (The old constants gave a metre, and everything beyond it was one flat teal.)
+// is far away is lost in the blue-green of the water itself. After the storm the sea is a little
+// murky: some seven metres of sight, so a reef shows its colours near and fades soon; at night the
+// water is dark. (The first constants gave a metre, and everything beyond it was one flat teal.)
 vec3 underwaterFog(vec3 col, float t)
 {
-    const vec3 kAbsorb = vec3(0.095, 0.040, 0.022);
+    const vec3 kAbsorb = vec3(0.100, 0.045, 0.034);
     const float day = smoothstep(-0.10, 0.45, kSunDir.y);
-    const vec3 deep = vec3(0.003, 0.105, 0.330) * (0.04 + 0.96 * day);
+    const vec3 deep = vec3(0.016, 0.142, 0.244) * (0.04 + 0.96 * day);
     col *= exp(-t * kAbsorb);
-    return mix(col, deep, 1.0 - exp(-t * 0.050));
+    return mix(col, deep, 1.0 - exp(-t * 0.18)); // post.comp has the same colour and rate
 }
 
 // trilinear object-only signed distance (metres) from the coarse bake; the
@@ -1084,11 +1084,51 @@ layout(std430, set = 0, binding = 25) readonly buffer LightUBO {
     int  lightK;   // per-pixel nearest-K, 1..8 (CPU-clamped)
     int  lightBodyCm; // the shadow ray stops this far short of a light (cm)
     int  lightDayDimPct; // share of a lamp that open daylight removes
+    vec4 figureBound;    // a moving figure: a ball round it (w = 0: nobody) ...
+    vec4 figureA[5];     // ... and its shapes, from A to B; w = radius for the sun
+    vec4 figureB[5];     // w = radius for the sky's light
+    vec4 sunMap[2];      // the sun map's pictures (sun_map.glsl): centre, half width
     // voxel/lamp_shadow.hpp: a map per light (-1 = none), then the maps - for
     // each cube face kShadowFace^2 distances to the first voxel, a byte each
     int  lampShadowSlot[256];
     uint lampDepth[];
 } lights;
+
+// The simple soft shadow of a moving figure (the player), worked out from five
+// capsules: x = the sun that gets past it to `p`, y = the rest of the light.
+// (With a sun map x stays 1: sun_map.glsl has his shadow, limb by limb.)
+// Nothing is marched and no map is drawn. All but the pixels close to it, or
+// where its shadow falls, leave after the one test against the ball round it.
+vec2 figureShade(vec3 p, vec3 n)
+{
+    const vec4 ball = lights.figureBound;
+    const vec3 to = ball.xyz - p;
+    const float d2 = dot(to, to), along = dot(to, kSunDir);
+    const float reach = ball.w + 0.12 * max(along, 0.0);
+    const bool sunny = lights.sunMap[0].w <= 0.0 && along > 0.0 && kSunDir.y > 0.0 && d2 - along * along < reach * reach;
+    if (ball.w <= 0.0 || (d2 > ball.w * ball.w && !sunny))
+        return vec2(1.0);
+    float sun = 1.0, sky = 1.0;
+    for (int i = 0; i < 5; ++i) {
+        const vec3 a = lights.figureA[i].xyz, ab = lights.figureB[i].xyz - a, pa = p - a;
+        const float len2 = max(dot(ab, ab), 1e-6);
+        const vec3 q = pa - ab * clamp(dot(pa, ab) / len2, 0.0, 1.0);
+        const float l = max(length(q), 1e-3), r = lights.figureB[i].w;
+        const float cover = max(-dot(q, n), 0.0) * r * r / (l * l * l);
+        sky *= 1.0 - cover / (cover + 0.9); // (never black: it is a soft shade)
+        if (!sunny)
+            continue;
+        // where the way to the sun comes closest to it, and how far off that is:
+        // the farther, the wider the soft edge
+        const float sb = dot(kSunDir, ab), sp_ = dot(kSunDir, pa);
+        const float k = clamp((dot(ab, pa) - sb * sp_) / max(len2 - sb * sb, 1e-6), 0.0, 1.0);
+        const float t = max(k * sb - sp_, 0.0);
+        const float off = length(pa + kSunDir * t - ab * k) - lights.figureA[i].w;
+        const float soft = 0.045 + 0.12 * t;
+        sun = min(sun, smoothstep(-soft, soft, off));
+    }
+    return vec2(sun, sky);
+}
 
 const int kShadowFace = 48;     // keep in step with voxel/lamp_shadow.hpp
 const float kShadowBias = 0.12;
@@ -1222,6 +1262,8 @@ vec3 applyLights(vec3 p, vec3 n, vec3 V, vec2 reflRough, vec3 alb,
     for (int i = 0; i < 256; ++i) {
         if (i >= count)
             break;
+        if (lights.lightPosRadius[i].w < 0.0)
+            continue; // one of the studio's lamps (studioLamps)
         vec3 toLight = lights.lightPosRadius[i].xyz - p;
         float radius = max(lights.lightPosRadius[i].w, 0.001);
         float dist = length(toLight);
@@ -1293,6 +1335,30 @@ vec3 applyLights(vec3 p, vec3 n, vec3 V, vec2 reflRough, vec3 alb,
         total += (alb * ndl * 0.55 + spec * ndl) * colLight * atten * vis;
     }
     return total * gain;
+}
+
+// The animation studio's lamps (app/world/studio_lamps.cpp), marked by a radius
+// below zero: -1 shines from the direction in xyz, -2 from everywhere. No
+// shadows: they stand for a soft set, not for the sun. They fill the buffer
+// alone, so the first one tells whether there are any.
+vec3 studioLamps(vec3 n, vec3 V, vec2 reflRough, vec3 alb)
+{
+    if (lights.lightCount <= 0 || lights.lightPosRadius[0].w >= 0.0)
+        return vec3(0.0);
+    const float rough = clamp(reflRough.y, 0.05, 1.0);
+    const vec3 f0 = vec3(0.04) + vec3(reflRough.x) * 0.70;
+    vec3 total = vec3(0.0);
+    for (int i = 0; i < min(lights.lightCount, 8); ++i) {
+        const float kind = lights.lightPosRadius[i].w;
+        const vec3 light = lights.lightColorIntensity[i].rgb * lights.lightColorIntensity[i].w;
+        if (kind < -1.5) {
+            total += alb * light;
+            continue;
+        }
+        const vec3 l = lights.lightPosRadius[i].xyz;
+        total += (alb + pbrSpec(n, V, l, f0, rough)) * max(dot(n, l), 0.0) * light;
+    }
+    return total;
 }
 
 // 3-tap analytic-sky irradiance: full hemisphere integral approximated by

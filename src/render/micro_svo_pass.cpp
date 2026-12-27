@@ -1,7 +1,9 @@
 // micro_svo_pass.cpp - upload and draw the SEPARATE micro-voxel SVO worlds.
 #include "render/micro_svo_pass.hpp"
+#include "render/micro_world_row.hpp"
 #include <bit>
 #include <core/paths.hpp>
+#include "voxel/micro_rig.hpp"
 #include "render/svo_pass.hpp"
 #include "voxel/parallel_for.hpp"
 #include "voxel/world.hpp"
@@ -36,75 +38,6 @@ std::vector<uint8_t> loadSpirv(const std::string& path)
     f.read(reinterpret_cast<char*>(d.data()), std::streamsize(n));
     return d;
 }
-
-// Mirrors the std140 MicroWorld struct in micro_overlay.comp: geo, base, lo, hi
-// - four 16-byte slots per world. kMicroMaxWorlds is the shader's table size.
-// 256 rows are ~360 KB, past the 64 KB a uniform buffer may be limited to, so
-// the table is a storage buffer; init() checks the device limit.
-constexpr int kMicroMaxWorlds = 256;
-// One bone: the segment it occupies, and its CHAINED transform - a rigid
-// one (R*p + t), because the composition of two pivot-rotations is not a
-// pivot-rotation, and a child that turns about a rest joint while the parent
-// moves tears at the seam.
-struct alignas(16) MicroBoneRow {
-    float a[4];       // the segment's start
-    float b[4];       // the segment's end
-    float xform[4];   // the chained transform's translation (xyz)
-    float r0[4];      // the chained transform's rotation (row-major)
-    float r1[4];
-    float r2[4];
-};
-
-struct alignas(16) MicroWorldRow {
-    // geo  = voxel, gridN, chunkM, dimY
-    // base = gridBase, chunkInfoBase, dimX, dimZ   <- authored cell dims
-    // lo/hi = world AABB min/max. lo.w carries the world's OFFSET into the
-    // dense field buffer (in cells); hi.w is unused.
-    // The cell dims matter: a chunk spans 16 cells, so the outermost chunks of
-    // a small object reach past the authored grid. Those cells exist in the
-    // brick but have no record behind them, and the shader must clamp its cell
-    // index to the grid or it samples a filler cell - which reads as grass
-    // material and turns a pale ceramic vase green.
-    // preview = the live preview offset (xyz) + an active flag (w): a staged
-    // Move delta for the selected micro object. The field stays where it was
-    // baked and the RENDERED position is offset, so a drag is instant and
-    // costs no re-bake.
-    // rot0/rot1/rot2 = the live ROTATION preview's matrix (row-major) and
-    // pivot = the pivot (xyz, world m) + an active flag (w). Same idea: the
-    // field, the material lookup and the octree stay in the BAKED frame and
-    // the RENDERED position is rotated out of it. A micro object has no world
-    // owner id, so the splat pass's rotate preview cannot show it - this is
-    // its only live rotation.
-    // anim = the AUTONOMOUS BEHAVIOUR's offset (xyz) + an active flag (w);
-    // arot0..2 = its rotation matrix (row-major) and apivot = its pivot
-    // (xyz, world m). Same contract as the rotation preview: the field stays
-    // in the baked frame and the transform is applied when it is sampled, so
-    // a walk costs no re-bake.
-    float geo[4];
-    uint32_t base[4];
-    float lo[4];
-    float hi[4];
-    float preview[4];
-    float rot0[4];
-    float rot1[4];
-    float rot2[4];
-    float pivot[4];
-    float anim[4];
-    float arot0[4];
-    float arot1[4];
-    float arot2[4];
-    float apivot[4];
-    // bones = the SKELETON: x = the bone count. The bones follow: their
-    // SEGMENT and JOINT never change, and the gait rewrites only their
-    // rotations.
-    float bones[4];
-    // 12 slots, not 8: a quadruped rig is already 7 bones (spine, 4 legs,
-    // tail, head) and the neck is a CHAIN of three, so 8 would silently drop
-    // the head - and every bone index above the cut, including the parents
-    // the shader composes, would name the wrong bone.
-    MicroBoneRow bone[12];
-};
-static_assert(sizeof(MicroWorldRow) == 1392, "std140 slot size");
 
 } // namespace
 
@@ -147,6 +80,142 @@ void MicroSvoPass::destroySsbo(Ssbo& s)
     s.bytes = 0;
 }
 
+// One decoded GLB texture to a sampled image with a full mip chain (built by
+// blits when the format allows linear filtering, one level otherwise).
+bool MicroSvoPass::uploadGlbTexture(const voxel::GlbTexture& tex, bool srgb, Image3D& out)
+{
+    if (!m_ctx)
+        return false;
+    destroyImage3D(*m_ctx, out);
+    out = {};
+    if (tex.width <= 0 || tex.height <= 0 ||
+        tex.rgba.size() < size_t(tex.width) * size_t(tex.height) * 4)
+        return false;
+    const VkFormat fmt = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    VkFormatProperties fp {};
+    vkGetPhysicalDeviceFormatProperties(m_ctx->physicalDevice(), fmt, &fp);
+    const VkFormatFeatureFlags blitFeatures =
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+        VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    const bool blit = (fp.optimalTilingFeatures & blitFeatures) == blitFeatures;
+    uint32_t levels = 1;
+    if (blit)
+        for (uint32_t v = uint32_t(std::max(tex.width, tex.height)); v > 1; v >>= 1)
+            ++levels;
+    out = makeTexture2DArray(*m_ctx, uint32_t(tex.width), uint32_t(tex.height), 1, levels, fmt,
+                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    if (!out.img)
+        return false;
+    // sampler2D wants a plain 2D view over the whole chain, not the array view.
+    vkDestroyImageView(m_ctx->device(), out.view, nullptr);
+    VkImageViewCreateInfo vi { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    vi.image = out.img;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = fmt;
+    vi.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1 };
+    if (vkCreateImageView(m_ctx->device(), &vi, nullptr, &out.view) != VK_SUCCESS) {
+        destroyImage3D(*m_ctx, out);
+        return false;
+    }
+    if (!uploadToImage3D(*m_ctx, out, tex.rgba.data(),
+                         size_t(tex.width) * size_t(tex.height) * 4))
+        return false;
+    if (levels <= 1)
+        return true;
+    const uint32_t w = uint32_t(tex.width), h = uint32_t(tex.height);
+    const bool ok = m_ctx->immediateSubmit([&](VkCommandBuffer cmd) {
+        auto trans = [&](uint32_t level, VkImageLayout from, VkImageLayout to,
+                         VkPipelineStageFlags2 ss, VkAccessFlags2 sa, VkPipelineStageFlags2 ds,
+                         VkAccessFlags2 da) {
+            transitionImage(cmd, out.img, VK_IMAGE_ASPECT_COLOR_BIT, from, to, ss, sa, ds, da,
+                            1, 1, level);
+        };
+        const VkPipelineStageFlags2 readStage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        trans(0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+              readStage, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+              VK_ACCESS_2_TRANSFER_READ_BIT);
+        for (uint32_t level = 1; level < levels; ++level) {
+            trans(level, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                  VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            const uint32_t sw = std::max(1u, w >> (level - 1));
+            const uint32_t sh = std::max(1u, h >> (level - 1));
+            VkImageBlit blitInfo {};
+            blitInfo.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, 1 };
+            blitInfo.srcOffsets[1] = { int32_t(sw), int32_t(sh), 1 };
+            blitInfo.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1 };
+            blitInfo.dstOffsets[1] = { int32_t(std::max(1u, sw / 2)), int32_t(std::max(1u, sh / 2)),
+                                       1 };
+            vkCmdBlitImage(cmd, out.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out.img,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blitInfo, VK_FILTER_LINEAR);
+            trans(level - 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                  VK_ACCESS_2_TRANSFER_READ_BIT, readStage, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            trans(level, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                  VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        }
+        trans(levels - 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+              VK_ACCESS_2_TRANSFER_READ_BIT, readStage, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    });
+    if (!ok)
+        spdlog::warn("micro: glTF texture mip chain {}x{} failed", w, h);
+    return ok;
+}
+
+VkDescriptorSet MicroSvoPass::makeGlbTexSet(VkImageView albedo, VkImageView normal,
+                                            VkImageView orm)
+{
+    if (!m_ctx || !m_glbTexPool || albedo == VK_NULL_HANDLE || normal == VK_NULL_HANDLE ||
+        orm == VK_NULL_HANDLE)
+        return VK_NULL_HANDLE;
+    VkDescriptorSetAllocateInfo ai { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    ai.descriptorPool = m_glbTexPool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &m_glbTexLayout;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (vkAllocateDescriptorSets(m_ctx->device(), &ai, &set) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    const VkDescriptorImageInfo infos[3] = {
+        { m_glbSampler, albedo, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { m_glbSampler, normal, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { m_glbSampler, orm, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+    };
+    VkWriteDescriptorSet writes[3] = {};
+    for (uint32_t i = 0; i < 3; ++i)
+        writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, i, 0, 1,
+                      VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &infos[i], nullptr, nullptr };
+    vkUpdateDescriptorSets(m_ctx->device(), 3, writes, 0, nullptr);
+    return set;
+}
+
+VkDescriptorSet MicroSvoPass::glbDummyTexSet()
+{
+    m_glbDummySet = makeGlbTexSet(m_glbDummyAlbedo.view, m_glbDummyNormal.view,
+                                  m_glbDummyOrm.view);
+    return m_glbDummySet;
+}
+
+void MicroSvoPass::clearGlbTextures()
+{
+    for (GlbTexRes& r : m_glbTexRes) {
+        if (m_ctx) {
+            destroyImage3D(*m_ctx, r.albedo);
+            destroyImage3D(*m_ctx, r.normal);
+            destroyImage3D(*m_ctx, r.orm);
+        }
+    }
+    m_glbTexRes.clear();
+    m_glbDummySet = VK_NULL_HANDLE;
+    if (m_ctx && m_glbTexPool) {
+        vkResetDescriptorPool(m_ctx->device(), m_glbTexPool, 0);
+        glbDummyTexSet();
+    }
+}
+
 void MicroSvoPass::bindMicroBuffers()
 {
     VkDescriptorBufferInfo infos[7] = {
@@ -165,6 +234,7 @@ void MicroSvoPass::bindMicroBuffers()
 
 bool MicroSvoPass::setMicroWorlds(const std::vector<voxel::MicroWorld>& worlds)
 {
+    m_glbWorlds.clear(); // world indices are about to change
     m_worldCount = 0;
     // The world list is being rebuilt, so every mesh flag dies with it: the
     // app uploads the meshes again after this call, and a world that no longer
@@ -201,7 +271,7 @@ bool MicroSvoPass::setMicroWorlds(const std::vector<voxel::MicroWorld>& worlds)
     rows.reserve(n);
     for (size_t w = 0; w < n; ++w) {
         const voxel::MicroWorld& s = worlds[w];
-        if (s.chunkGrid.empty())
+        if (s.chunkGrid.empty() && !s.meshOnly)
             continue;
         MicroWorldRow row {};
         row.geo[0] = s.voxel;
@@ -230,7 +300,11 @@ bool MicroSvoPass::setMicroWorlds(const std::vector<voxel::MicroWorld>& worlds)
         // Every world starts TRACED. setMesh() flips this to 1 for the ones
         // whose geometry is a posed mesh; a reload re-runs this loop, so a
         // layer that lost its mesh goes back to the tracer.
-        row.hi[3] = 0.0f;
+        // A mesh-only world is raster-owned from the start, and gridN 0 tells
+        // every field lookup that there is nothing to read.
+        row.hi[3] = s.meshOnly ? 1.0f : 0.0f;
+        if (s.meshOnly)
+            row.geo[1] = 0.0f;
         row.preview[3] = 0.0f; // no live preview until one is set
         // The bones: their segments and joints (static) and the identity
         // rotation, which the gait then drives.
@@ -265,6 +339,11 @@ bool MicroSvoPass::setMicroWorlds(const std::vector<voxel::MicroWorld>& worlds)
         // The behaviour's transform starts as the identity, inactive.
         row.arot0[0] = row.arot1[1] = row.arot2[2] = 1.0f;
         row.anim[3] = 0.0f;
+        // The reference projection starts off (mix 0) with an identity map.
+        row.refRow0[0] = 1.f; row.refRow0[1] = row.refRow0[2] = row.refRow0[3] = 0.f;
+        row.refRow1[1] = 1.f; row.refRow1[0] = row.refRow1[2] = row.refRow1[3] = 0.f;
+        row.refRow2[2] = 1.f; row.refRow2[0] = row.refRow2[1] = row.refRow2[3] = 0.f;
+        row.refInfo[0] = row.refInfo[1] = row.refInfo[2] = row.refInfo[3] = 0.f;
 
         const uint32_t nodeOff = uint32_t(payload.size());
         const uint32_t handleOff = uint32_t(handles.size());
@@ -308,7 +387,8 @@ bool MicroSvoPass::setMicroWorlds(const std::vector<voxel::MicroWorld>& worlds)
         // the finest voxel size, which the shader needs at every pixel
         float finest = 1e30f;
         for (const MicroWorldRow& r : rows)
-            finest = std::min(finest, r.geo[0]);
+            if (r.geo[1] > 0.0f) // a glTF mesh has no voxels
+                finest = std::min(finest, r.geo[0]);
         std::memcpy(count + 1, &finest, sizeof(finest));
     }
 
@@ -321,6 +401,124 @@ bool MicroSvoPass::setMicroWorlds(const std::vector<voxel::MicroWorld>& worlds)
     return true;
 }
 
+void MicroSvoPass::setReferenceProjection(size_t worldIndex, const glm::vec4 rows[3],
+                                          const glm::vec4& info)
+{
+    if (!m_worldTable.mapped || worldIndex >= size_t(m_worldCount))
+        return;
+    auto* rowsW = reinterpret_cast<MicroWorldRow*>(m_worldTable.mapped);
+    MicroWorldRow& row = rowsW[worldIndex];
+    for (int i = 0; i < 4; ++i) {
+        row.refRow0[i] = rows[0][i];
+        row.refRow1[i] = rows[1][i];
+        row.refRow2[i] = rows[2][i];
+        row.refInfo[i] = info[i];
+    }
+}
+
+void MicroSvoPass::writeGlbRefSet()
+{
+    if (!m_ctx || !m_glbRefSet || !m_glbSampler)
+        return;
+    const VkImageView view = m_glbRefView ? m_glbRefView : m_glbRefDummy.view;
+    if (!view)
+        return;
+    VkDescriptorImageInfo ri { m_glbSampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkWriteDescriptorSet w { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_glbRefSet, 0,
+                             0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ri, nullptr,
+                             nullptr };
+    vkUpdateDescriptorSets(m_ctx->device(), 1, &w, 0, nullptr);
+    // the own shadows (until there is an image, the reference's view stands in:
+    // no tile is ever named then, so it is never read)
+    VkDescriptorImageInfo si { m_glbSampler, m_ownShadow.view ? m_ownShadow.view : view,
+                               m_ownShadow.view ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkWriteDescriptorSet w1 { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_glbRefSet, 1,
+                              0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &si, nullptr,
+                              nullptr };
+    vkUpdateDescriptorSets(m_ctx->device(), 1, &w1, 0, nullptr);
+    // what a mirror shows (until one is loaded the reference stands in, unread)
+    VkDescriptorImageInfo mi { m_glbSampler, m_mirrorPicture.view ? m_mirrorPicture.view : view,
+                               m_mirrorPicture.view ? VK_IMAGE_LAYOUT_GENERAL
+                                                    : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkWriteDescriptorSet w2 { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_glbRefSet, 2,
+                              0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &mi, nullptr,
+                              nullptr };
+    vkUpdateDescriptorSets(m_ctx->device(), 1, &w2, 0, nullptr);
+}
+
+bool MicroSvoPass::ensureMirrorPicture()
+{
+    const uint32_t w = m_meshSceneExtent.width, h = m_meshSceneExtent.height;
+    if (!m_ctx || w == 0 || h == 0)
+        return false;
+    if (m_mirrorPicture.img && m_mirrorPicture.extent.width == w &&
+        m_mirrorPicture.extent.height == h)
+        return true;
+    vkDeviceWaitIdle(m_ctx->device());
+    destroyImage3D(*m_ctx, m_mirrorPicture);
+    m_mirrorPicture = makeImage2D(*m_ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
+                                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    if (m_mirrorPicture.img &&
+        !m_ctx->immediateSubmit([&](VkCommandBuffer cmd) {
+            vf::transitionImage(cmd, m_mirrorPicture.img, VK_IMAGE_ASPECT_COLOR_BIT,
+                                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                                VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                                VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT |
+                                    VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        }))
+        destroyImage3D(*m_ctx, m_mirrorPicture);
+    if (!m_mirrorPicture.img) {
+        spdlog::error("micro: no picture for the mirror ({}x{})", w, h);
+        return false;
+    }
+    return true;
+}
+
+void MicroSvoPass::takeMirrorPicture(VkCommandBuffer cmd, VkRect2D area)
+{
+    if (!m_mirrorPicture.img || m_hdrImage == VK_NULL_HANDLE)
+        return;
+    auto barrier = [&](VkPipelineStageFlags2 ss, VkAccessFlags2 sa, VkPipelineStageFlags2 ds,
+                       VkAccessFlags2 da) {
+        VkMemoryBarrier2 mb { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+        mb.srcStageMask = ss;
+        mb.srcAccessMask = sa;
+        mb.dstStageMask = ds;
+        mb.dstAccessMask = da;
+        VkDependencyInfo di { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        di.memoryBarrierCount = 1;
+        di.pMemoryBarriers = &mb;
+        vkCmdPipelineBarrier2(cmd, &di);
+    };
+    barrier(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+            VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageCopy cp {};
+    cp.srcSubresource = cp.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    cp.srcOffset = cp.dstOffset = { area.offset.x, area.offset.y, 0 };
+    cp.extent = { area.extent.width, area.extent.height, 1 };
+    vkCmdCopyImage(cmd, m_hdrImage, VK_IMAGE_LAYOUT_GENERAL, m_mirrorPicture.img,
+                   VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    // the main view draws into the same images next
+    barrier(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+}
+
+void MicroSvoPass::setReferenceTexture(VkImageView view)
+{
+    if (!m_ctx)
+        return;
+    if (view == m_glbRefView)
+        return;
+    // The set may be read by an in-flight frame.
+    vkDeviceWaitIdle(m_ctx->device());
+    m_glbRefView = view;
+    writeGlbRefSet();
+}
+
 void MicroSvoPass::setWorldPreview(size_t worldIndex, glm::vec3 offset, bool active)
 {
     if (!m_worldTable.mapped || worldIndex >= size_t(m_worldCount))
@@ -331,7 +529,6 @@ void MicroSvoPass::setWorldPreview(size_t worldIndex, glm::vec3 offset, bool act
     row.preview[1] = offset.y;
     row.preview[2] = offset.z;
     row.preview[3] = active ? 1.0f : 0.0f;
-    vmaFlushAllocation(m_ctx->allocator(), m_worldTable.alloc, 0, VK_WHOLE_SIZE);
 }
 
 void MicroSvoPass::setWorldRotation(size_t worldIndex, glm::mat3 R, glm::vec3 pivot,
@@ -349,7 +546,6 @@ void MicroSvoPass::setWorldRotation(size_t worldIndex, glm::mat3 R, glm::vec3 pi
     row.pivot[1] = pivot.y;
     row.pivot[2] = pivot.z;
     row.pivot[3] = active ? 1.0f : 0.0f;
-    vmaFlushAllocation(m_ctx->allocator(), m_worldTable.alloc, 0, VK_WHOLE_SIZE);
 }
 
 void MicroSvoPass::setBoneRotations(size_t worldIndex,
@@ -382,7 +578,6 @@ void MicroSvoPass::setBoneRotations(size_t worldIndex,
             br.xform[2] = xform[size_t(i)].z;
         }
     }
-    vmaFlushAllocation(m_ctx->allocator(), m_worldTable.alloc, 0, VK_WHOLE_SIZE);
 }
 
 void MicroSvoPass::setBoneSegments(size_t worldIndex,
@@ -406,7 +601,6 @@ void MicroSvoPass::setBoneSegments(size_t worldIndex,
         br.b[1] = b[i].y;
         br.b[2] = b[i].z;
     }
-    vmaFlushAllocation(m_ctx->allocator(), m_worldTable.alloc, 0, VK_WHOLE_SIZE);
 }
 
 void MicroSvoPass::setWorldAnimation(size_t worldIndex, glm::vec3 offset, glm::mat3 R,
@@ -428,7 +622,12 @@ void MicroSvoPass::setWorldAnimation(size_t worldIndex, glm::vec3 offset, glm::m
     row.apivot[0] = pivot.x;
     row.apivot[1] = pivot.y;
     row.apivot[2] = pivot.z;
-    vmaFlushAllocation(m_ctx->allocator(), m_worldTable.alloc, 0, VK_WHOLE_SIZE);
+}
+
+void MicroSvoPass::setWorldDark(size_t worldIndex, bool dark)
+{
+    if (m_worldTable.mapped && worldIndex < size_t(m_worldCount))
+        reinterpret_cast<MicroWorldRow*>(m_worldTable.mapped)[worldIndex].bones[2] = dark ? 1.f : 0.f;
 }
 
 size_t MicroSvoPass::gpuBytes() const
@@ -436,6 +635,214 @@ size_t MicroSvoPass::gpuBytes() const
     return m_grid.bytes + m_childBase.bytes + m_payload.bytes + m_handles.bytes +
            m_bricks.bytes + m_chunkInfo.bytes + m_field.bytes + m_meshVertsBuf.bytes +
            m_meshIndexBuf.bytes;
+}
+
+void MicroSvoPass::setGlbMeshes(const std::vector<GlbUpload>& meshes)
+{
+    m_glbWorlds.clear();
+    m_mirrors.clear();
+    m_mirrorNow = -1;
+    if (!m_ctx)
+        return;
+    clearGlbTextures();
+    std::vector<voxel::GlbGpuVertex> verts;
+    std::vector<uint32_t> indices;
+    for (const GlbUpload& g : meshes) {
+        if (g.world >= size_t(m_worldCount) || g.verts.empty() || g.indices.empty())
+            continue;
+        // one model's textures and geometry, appended to the shared buffers
+        auto add = [&](const std::vector<voxel::GlbGpuVertex>& v,
+                       const std::vector<uint32_t>& ix, const voxel::GlbTexture* albedo,
+                       const voxel::GlbTexture* normal, const voxel::GlbTexture* orm,
+                       uint32_t& vertexBase, uint32_t& indexBase, uint32_t& indexCount,
+                       VkDescriptorSet& set) {
+            GlbTexRes res;
+            VkImageView albView = m_glbDummyAlbedo.view, nrmView = m_glbDummyNormal.view;
+            VkImageView ormView = m_glbDummyOrm.view;
+            if (albedo) {
+                if (uploadGlbTexture(*albedo, true, res.albedo))
+                    albView = res.albedo.view;
+                else
+                    spdlog::warn("micro: glTF albedo texture of world {} failed to upload",
+                                 g.world);
+            }
+            if (normal) {
+                if (uploadGlbTexture(*normal, false, res.normal))
+                    nrmView = res.normal.view;
+                else
+                    spdlog::warn("micro: glTF normal texture of world {} failed to upload",
+                                 g.world);
+            }
+            if (orm) {
+                if (uploadGlbTexture(*orm, false, res.orm))
+                    ormView = res.orm.view;
+                else
+                    spdlog::warn("micro: glTF ORM texture of world {} failed to upload",
+                                 g.world);
+            }
+            res.set = makeGlbTexSet(albView, nrmView, ormView);
+            if (res.set == VK_NULL_HANDLE)
+                res.set = m_glbDummySet;
+            set = res.set;
+            m_glbTexRes.push_back(std::move(res));
+            vertexBase = uint32_t(verts.size());
+            indexBase = uint32_t(indices.size());
+            indexCount = uint32_t(ix.size());
+            verts.insert(verts.end(), v.begin(), v.end());
+            indices.insert(indices.end(), ix.begin(), ix.end());
+        };
+        GlbWorld w {};
+        w.world = uint32_t(g.world);
+        add(g.verts, g.indices, g.albedo.get(), g.normal.get(), g.orm.get(),
+            w.vertexBase, w.indexBase, w.indexCount, w.texSet);
+        w.mirrorCount = std::min(g.mirrorIndices, w.indexCount);
+        w.indexCount -= w.mirrorCount;
+        w.unseenCount = std::min(g.unseenIndices, w.indexCount);
+        w.indexCount -= w.unseenCount;
+        // the other textures it can show: bump and shine stay the standard ones
+        w.standardSet = w.texSet;
+        {
+            const GlbTexRes& own = m_glbTexRes.back();
+            const VkImageView nrm = own.normal.view ? own.normal.view : m_glbDummyNormal.view;
+            const VkImageView orm = own.orm.view ? own.orm.view : m_glbDummyOrm.view;
+            for (const auto& tex : g.variants) {
+                GlbTexRes res;
+                if (tex && tex != g.albedo && uploadGlbTexture(*tex, true, res.albedo))
+                    res.set = makeGlbTexSet(res.albedo.view, nrm, orm);
+                w.variantSets.push_back(res.set ? res.set : w.standardSet);
+                m_glbTexRes.push_back(std::move(res));
+            }
+        }
+        w.flameCount = std::min(g.flameIndices, w.indexCount);
+        w.indexCount -= w.flameCount;
+        auto shellIn = [&](uint32_t first, uint32_t count) {
+            return std::any_of(g.indices.begin() + first, g.indices.begin() + first + count,
+                               [&](uint32_t i) { // a hair shell (glb_mesh.vert's fringe)
+                                   return g.verts[i].face[3] == 77 || g.verts[i].face[3] == 140;
+                               });
+        };
+        w.hasShell = shellIn(0, w.indexCount);
+        w.unseenShell = shellIn(w.indexCount + w.flameCount, w.unseenCount);
+        if (w.mirrorCount > 0) {
+            Mirror m;
+            glm::vec3 lo(1e9f), hi(-1e9f), n(0.f);
+            for (size_t k = g.indices.size() - w.mirrorCount; k < g.indices.size(); ++k) {
+                const voxel::GlbGpuVertex& v = g.verts[g.indices[k]];
+                lo = glm::min(lo, v.pos);
+                hi = glm::max(hi, v.pos);
+                n += glm::vec3(v.normal[0], v.normal[1], v.normal[2]);
+                m.rim.push_back(v.pos);
+            }
+            m.centre = 0.5f * (lo + hi);
+            m.normal = glm::normalize(n);
+            w.mirror = int(m_mirrors.size());
+            m_mirrors.push_back(std::move(m));
+        }
+        for (const GlbUpload::Look& look : g.looks) {
+            const uint32_t unseen = std::min(look.unseenIndices, uint32_t(look.indices.size()));
+            w.looks.push_back({ uint32_t(verts.size()), uint32_t(indices.size()),
+                                uint32_t(look.indices.size()) - unseen, unseen });
+            verts.insert(verts.end(), look.verts.begin(), look.verts.end());
+            indices.insert(indices.end(), look.indices.begin(), look.indices.end());
+        }
+        if (g.variant >= 0 && size_t(g.variant) < w.variantSets.size())
+            w.texSet = w.variantSets[size_t(g.variant)];
+        m_glbWorlds.push_back(w);
+    }
+    if (m_glbWorlds.empty())
+        return;
+    if (!uploadSsbo(m_glbVertsBuf, verts.data(), verts.size() * sizeof(voxel::GlbGpuVertex),
+                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
+        !uploadSsbo(m_glbIndexBuf, indices.data(), indices.size() * sizeof(uint32_t),
+                    VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) {
+        spdlog::error("micro: failed to upload the glTF meshes");
+        m_glbWorlds.clear();
+        return;
+    }
+    spdlog::info("micro: {} glTF mesh(es), {} vertices, {} triangles", m_glbWorlds.size(),
+                 verts.size(), indices.size() / 3);
+    if (!m_mirrors.empty() && ensureMirrorPicture())
+        writeGlbRefSet();
+    // Face anchors (rest centres + radii) for the worlds just uploaded;
+    // the anim slot starts at rest and is driven per frame by setFaceAnim.
+    if (m_faceTable.mapped) {
+        auto* face = static_cast<glm::vec4*>(m_faceTable.mapped);
+        for (const GlbUpload& g : meshes) {
+            if (g.world >= size_t(kMicroMaxWorlds) || g.verts.empty() ||
+                g.indices.empty())
+                continue;
+            face[g.world * kFaceRows + 0] = glm::vec4(0.f, 0.f, 0.f, 1.f);
+            face[g.world * kFaceRows + 1] = g.faceJaw;
+            face[g.world * kFaceRows + 2] = g.faceEyeL;
+            face[g.world * kFaceRows + 3] = g.faceEyeR;
+            face[g.world * kFaceRows + 4] = glm::vec4(0.f);
+            face[g.world * kFaceRows + 5] = g.faceHead;
+            face[g.world * kFaceRows + 6] = glm::vec4(0.f); // x = the smile
+            face[g.world * kFaceRows + 7] = glm::vec4(g.flameWide, 0.f, 0.f, 0.f);
+            face[g.world * kFaceRows + 8] = glm::vec4(0.f);
+            face[g.world * kFaceRows + 9] = glm::vec4(0.f); // no own-shadow tile
+            face[g.world * kFaceRows + 10] = glm::vec4(0.f); // no hair swing
+        }
+    }
+}
+
+void MicroSvoPass::setGlbLook(size_t world, int look)
+{
+    for (GlbWorld& g : m_glbWorlds)
+        if (g.world == uint32_t(world))
+            g.look = std::clamp(look, 0, int(g.looks.size()));
+}
+
+void MicroSvoPass::setGlbVariant(size_t world, int variant)
+{
+    for (GlbWorld& g : m_glbWorlds)
+        if (g.world == uint32_t(world))
+            g.texSet = variant >= 0 && size_t(variant) < g.variantSets.size()
+                           ? g.variantSets[size_t(variant)]
+                           : g.standardSet;
+}
+
+void MicroSvoPass::setFaceSmile(size_t world, float smile)
+{
+    if (!m_faceTable.mapped || world >= size_t(kMicroMaxWorlds))
+        return;
+    auto* face = static_cast<glm::vec4*>(m_faceTable.mapped);
+    face[world * kFaceRows + 6].x = smile;
+}
+
+void MicroSvoPass::setFaceAnim(size_t world, glm::vec4 anim)
+{
+    if (!m_faceTable.mapped || world >= size_t(kMicroMaxWorlds))
+        return;
+    auto* face = static_cast<glm::vec4*>(m_faceTable.mapped);
+    face[world * kFaceRows + 0] = anim;
+}
+
+void MicroSvoPass::setFaceHemi(size_t world, glm::vec3 hemi)
+{
+    if (!m_faceTable.mapped || world >= size_t(kMicroMaxWorlds))
+        return;
+    auto* face = static_cast<glm::vec4*>(m_faceTable.mapped);
+    glm::vec4& row = face[world * kFaceRows + 7];
+    if (glm::vec3(row.y, row.z, row.w) == hemi)
+        return;
+    row = glm::vec4(row.x, hemi);
+}
+
+void MicroSvoPass::setFaceWind(size_t world, glm::vec4 wind)
+{
+    if (!m_faceTable.mapped || world >= size_t(kMicroMaxWorlds))
+        return;
+    auto* face = static_cast<glm::vec4*>(m_faceTable.mapped);
+    face[world * kFaceRows + 4] = wind;
+}
+
+void MicroSvoPass::setHairSwing(size_t world, glm::vec4 swing)
+{
+    if (!m_faceTable.mapped || world >= size_t(kMicroMaxWorlds))
+        return;
+    auto* face = static_cast<glm::vec4*>(m_faceTable.mapped);
+    face[world * kFaceRows + 10] = swing;
 }
 
 void MicroSvoPass::setMeshes(
@@ -490,7 +897,6 @@ void MicroSvoPass::setMeshes(
             rows[mesh.first].hi[3] = 1.0f;
         for (size_t i = 0; i < m_worldCount; ++i)
             m_meshWorldCount += rows[i].hi[3] > 0.5f ? 1 : 0;
-        vmaFlushAllocation(m_ctx->allocator(), m_worldTable.alloc, 0, VK_WHOLE_SIZE);
     }
     for (const auto& [worldIndex, verts] : usable) {
         std::string levels;
@@ -525,7 +931,7 @@ bool MicroSvoPass::init(const Context& ctx)
     const VkShaderStageFlags gfx = VkShaderStageFlags(
         VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT |
         VK_SHADER_STAGE_FRAGMENT_BIT);
-    VkDescriptorSetLayoutBinding b[20] = {};
+    VkDescriptorSetLayoutBinding b[25] = {};
     int n = 0;
     // 1-6: the micro worlds' own six pools (separate from the world's SVO set).
     for (uint32_t i = 1; i < 7; ++i)
@@ -540,6 +946,8 @@ bool MicroSvoPass::init(const Context& ctx)
     // objects concatenated (the vertex shader indexes it with gl_VertexIndex,
     // so a world's slice is just the draw's firstVertex).
     b[n++] = { 11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, gfx, nullptr };
+    // 15: per-world face animation anchors + params (glb_mesh.vert).
+    b[n++] = { 15, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, gfx, nullptr };
     // 8/9: terrain height texture + coarse object volume (declared by the
     // fragment/compute shaders themselves, NOT by the vertex stage - see
     // micro_rig.glsl; shared_model includes reference them by name).
@@ -563,6 +971,11 @@ bool MicroSvoPass::init(const Context& ctx)
     // the same draw writes (a read/write hazard made the world/micro verdict
     // depend on fragment completion order).
     b[n++] = { 41, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, gfx, nullptr };
+    // 16/42: the scale table one frame ago, and the meshes' motion since then
+    b[n++] = { 16, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, gfx, nullptr };
+    b[n++] = { 42, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, gfx, nullptr };
+    // 46: the sun map (sun_map.glsl)
+    b[n++] = { 46, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, gfx, nullptr };
 
     VkDescriptorSetLayoutCreateInfo li { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     li.bindingCount = n;
@@ -578,6 +991,46 @@ bool MicroSvoPass::init(const Context& ctx)
     pli.pPushConstantRanges = &pc;
     if (vkCreatePipelineLayout(dev, &pli, nullptr, &m_layout) != VK_SUCCESS)
         return false;
+
+    // Set 1 of the shaded GLB pipeline ONLY: the per-world material textures
+    // (albedo + normal + optional ORM roughness), bound at draw time. The depth
+    // prepass keeps the plain set-0 layout - it has no fragment stage and reads
+    // no texture.
+    {
+        VkDescriptorSetLayoutBinding tb[3] = {
+            { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
+              nullptr },
+            { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
+              nullptr },
+            { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
+              nullptr },
+        };
+        VkDescriptorSetLayoutCreateInfo tli { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        tli.bindingCount = 3;
+        tli.pBindings = tb;
+        if (vkCreateDescriptorSetLayout(dev, &tli, nullptr, &m_glbTexLayout) != VK_SUCCESS)
+            return false;
+        // set 2: the studio's reference picture (one combined image sampler)
+        // (binding 1: the figures' own sun shadows; 2: what a mirror shows)
+        VkDescriptorSetLayoutBinding rb[3] = {
+            { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+            { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+            { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+        };
+        VkDescriptorSetLayoutCreateInfo rli { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        rli.bindingCount = 3;
+        rli.pBindings = rb;
+        if (vkCreateDescriptorSetLayout(dev, &rli, nullptr, &m_glbRefLayout) != VK_SUCCESS)
+            return false;
+        VkDescriptorSetLayout layouts[3] = { m_setLayout, m_glbTexLayout, m_glbRefLayout };
+        VkPipelineLayoutCreateInfo tpli { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        tpli.setLayoutCount = 3;
+        tpli.pSetLayouts = layouts;
+        tpli.pushConstantRangeCount = 1;
+        tpli.pPushConstantRanges = &pc;
+        if (vkCreatePipelineLayout(dev, &tpli, nullptr, &m_glbLayout) != VK_SUCCESS)
+            return false;
+    }
 
     auto spirv = loadSpirv(std::string(vf::shaderDir()) + "/micro_overlay.comp.spv");
     if (spirv.empty())
@@ -599,6 +1052,25 @@ bool MicroSvoPass::init(const Context& ctx)
     if (r != VK_SUCCESS) {
         spdlog::critical("micro: pipeline failed ({})", int(r));
         return false;
+    }
+    // The hair's frayed edge (hair_edge.comp): over the pixels beside a hair
+    // shell's edge, after the meshes drew. Without it the edge stays hard.
+    {
+        auto hs = loadSpirv(std::string(vf::shaderDir()) + "/hair_edge.comp.spv");
+        VkShaderModule hm = VK_NULL_HANDLE;
+        VkShaderModuleCreateInfo hci { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+        hci.codeSize = hs.size();
+        hci.pCode = reinterpret_cast<const uint32_t*>(hs.data());
+        if (!hs.empty() && vkCreateShaderModule(dev, &hci, nullptr, &hm) == VK_SUCCESS) {
+            VkComputePipelineCreateInfo hp = cpi;
+            hp.stage.module = hm;
+            if (vkCreateComputePipelines(dev, m_ctx->pipelineCache(), 1, &hp, nullptr,
+                                         &m_hairEdgePipeline) != VK_SUCCESS)
+                m_hairEdgePipeline = VK_NULL_HANDLE;
+            vkDestroyShaderModule(dev, hm, nullptr);
+        }
+        if (!m_hairEdgePipeline)
+            spdlog::warn("micro: hair edge pass failed - hair keeps its hard edge");
     }
 
     // ---- the raster MESH pipeline ----------------------------------------
@@ -772,8 +1244,84 @@ bool MicroSvoPass::init(const Context& ctx)
         spdlog::info("micro: creating the mesh pipeline (depth prepass)");
         const VkResult dr = vkCreateGraphicsPipelines(
             dev, m_ctx->pipelineCache(), 1, &gpd, nullptr, &m_meshDepthPipeline);
-        vkDestroyShaderModule(dev, vs, nullptr);
         vkDestroyShaderModule(dev, fs, nullptr);
+
+        // The glTF meshes: the same state, their own shaders and a real vertex
+        // buffer (voxel::GlbGpuVertex).
+        VkShaderModule gvs = VK_NULL_HANDLE, gfs = VK_NULL_HANDLE;
+        if (makeModule("glb_mesh.vert.spv", &gvs) && makeModule("glb_mesh.frag.spv", &gfs)) {
+            const VkVertexInputBindingDescription binding {
+                0, sizeof(voxel::GlbGpuVertex), VK_VERTEX_INPUT_RATE_VERTEX
+            };
+            const VkVertexInputAttributeDescription attrs[9] = {
+                { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(voxel::GlbGpuVertex, pos) },
+                { 1, 0, VK_FORMAT_R8G8B8A8_SNORM, offsetof(voxel::GlbGpuVertex, normal) },
+                { 2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(voxel::GlbGpuVertex, color) },
+                { 3, 0, VK_FORMAT_R8G8B8A8_UINT, offsetof(voxel::GlbGpuVertex, bone) },
+                { 4, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(voxel::GlbGpuVertex, weight) },
+                { 5, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(voxel::GlbGpuVertex, uv) },
+                { 6, 0, VK_FORMAT_R8G8B8A8_SNORM, offsetof(voxel::GlbGpuVertex, tangent) },
+                { 7, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(voxel::GlbGpuVertex, face) },
+                { 8, 0, VK_FORMAT_R8G8B8A8_SNORM, offsetof(voxel::GlbGpuVertex, smile) },
+            };
+            VkPipelineVertexInputStateCreateInfo gvi = vi;
+            gvi.vertexBindingDescriptionCount = 1;
+            gvi.pVertexBindingDescriptions = &binding;
+            gvi.vertexAttributeDescriptionCount = 9;
+            gvi.pVertexAttributeDescriptions = attrs;
+            VkPipelineShaderStageCreateInfo gstages[2] = { stages[0], stages[1] };
+            gstages[0].module = gvs;
+            gstages[1].module = gfs;
+            VkGraphicsPipelineCreateInfo shaded = gpi;
+            shaded.pStages = gstages;
+            shaded.pVertexInputState = &gvi;
+            shaded.layout = m_glbLayout; // set 0 + the per-world texture set 1
+            VkGraphicsPipelineCreateInfo prepass = gpd;
+            prepass.pStages = gstages;
+            prepass.pVertexInputState = &gvi;
+            if (vkCreateGraphicsPipelines(dev, m_ctx->pipelineCache(), 1, &shaded, nullptr,
+                                          &m_glbPipeline) != VK_SUCCESS ||
+                vkCreateGraphicsPipelines(dev, m_ctx->pipelineCache(), 1, &prepass, nullptr,
+                                          &m_glbDepthPipeline) != VK_SUCCESS)
+                spdlog::error("micro: glTF mesh pipeline failed - glTF models are not drawn");
+            // flames: in front of the solid things' depth, leaving it alone
+            VkPipelineDepthStencilStateCreateInfo dsf = ds;
+            dsf.depthCompareOp = VK_COMPARE_OP_LESS;
+            VkGraphicsPipelineCreateInfo flame = shaded;
+            flame.pDepthStencilState = &dsf;
+            if (vkCreateGraphicsPipelines(dev, m_ctx->pipelineCache(), 1, &flame, nullptr,
+                                          &m_glbFlamePipeline) != VK_SUCCESS)
+                spdlog::error("micro: flame pipeline failed - flames are not drawn");
+            // the own shadow: the prepass seen along the sun (kShadowPass = 1),
+            // both faces (hair cards are one sheet), into the 16-bit tiles
+            const VkSpecializationMapEntry se { 0, 0, sizeof(int32_t) };
+            const int32_t one = 1;
+            const VkSpecializationInfo spec { 1, &se, sizeof(one), &one };
+            VkPipelineShaderStageCreateInfo sstage = gstages[0];
+            sstage.pSpecializationInfo = &spec;
+            VkPipelineRasterizationStateCreateInfo rss = rs;
+            rss.cullMode = VK_CULL_MODE_NONE;
+            VkPipelineRenderingCreateInfo prs = prc;
+            prs.depthAttachmentFormat = VK_FORMAT_D16_UNORM;
+            VkGraphicsPipelineCreateInfo shadow = prepass;
+            shadow.pNext = &prs;
+            shadow.stageCount = 1; // depth only: no fragment stage
+            shadow.pStages = &sstage;
+            shadow.pRasterizationState = &rss;
+            if (vkCreateGraphicsPipelines(dev, m_ctx->pipelineCache(), 1, &shadow, nullptr,
+                                          &m_glbShadowPipeline) != VK_SUCCESS) {
+                m_glbShadowPipeline = VK_NULL_HANDLE;
+                spdlog::warn("micro: own-shadow pipeline failed - figures cast no shadow on themselves");
+            }
+            if (!createSunMap(shadow, gvs, vs, vi))
+                spdlog::warn("micro: sun map pipelines failed - meshes cast no shadow");
+        } else {
+            spdlog::error("micro: glTF mesh shader load failed - glTF models are not drawn");
+        }
+        if (gvs)
+            vkDestroyShaderModule(dev, gvs, nullptr);
+        if (gfs)
+            vkDestroyShaderModule(dev, gfs, nullptr);
         if (mr != VK_SUCCESS || dr != VK_SUCCESS) {
             // Not fatal: without the raster path every micro world is drawn
             // from its traced field (meshAvailable() reports it).
@@ -792,10 +1340,10 @@ bool MicroSvoPass::init(const Context& ctx)
     // Pool sizes cover every binding above: STORAGE_IMAGE 8/9/12/13/14/41 (6),
     // STORAGE_BUFFER 1-7 + 10 + 11 + 25 (10), UNIFORM_BUFFER 23 (2 sized),
     // COMBINED_IMAGE_SAMPLER 22/26 (2).
-    VkDescriptorPoolSize sizes[4] = { { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6 },
-                                       { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 10 },
+    VkDescriptorPoolSize sizes[4] = { { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 7 },
+                                       { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 12 },
                                        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 },
-                                       { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 } };
+                                       { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 } };
     VkDescriptorPoolCreateInfo pi { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     pi.maxSets = 1;
     pi.poolSizeCount = 4;
@@ -809,6 +1357,14 @@ bool MicroSvoPass::init(const Context& ctx)
     ai.pSetLayouts = &m_setLayout;
     if (vkAllocateDescriptorSets(dev, &ai, &m_set) != VK_SUCCESS)
         return false;
+    if (!createSunMapImage())
+        return false;
+    {
+        const VkDescriptorImageInfo map = sunMapInfo();
+        const VkWriteDescriptorSet w { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 46, 0, 1,
+                                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &map, nullptr, nullptr };
+        vkUpdateDescriptorSets(dev, 1, &w, 0, nullptr);
+    }
 
     // world table: kMicroMaxWorlds rows + the 16 B count word
     {
@@ -822,17 +1378,31 @@ bool MicroSvoPass::init(const Context& ctx)
             return false;
         }
     }
-    m_worldTable = makeBuffer(ctx, sizeof(MicroWorldRow) * kMicroMaxWorlds + 16,
-                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                              VMA_MEMORY_USAGE_AUTO_PREFER_HOST, true);
-    if (!m_worldTable.buf || !m_worldTable.mapped)
+    if (!m_worldTable.create(ctx, sizeof(MicroWorldRow) * kMicroMaxWorlds + 16))
         return false;
-    memset(m_worldTable.mapped, 0, sizeof(MicroWorldRow) * kMicroMaxWorlds + 16);
-    VkDescriptorBufferInfo wtInfo { m_worldTable.buf, 0, VK_WHOLE_SIZE };
+    VkDescriptorBufferInfo wtInfo { m_worldTable.gpu.buf, 0, VK_WHOLE_SIZE };
     VkWriteDescriptorSet wwt { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 7, 0,
                                1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &wtInfo,
                                nullptr };
     vkUpdateDescriptorSets(dev, 1, &wwt, 0, nullptr);
+    m_worldsBefore = makeBuffer(ctx, m_worldTable.gpu.size,
+                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, false);
+    if (!m_worldsBefore.buf)
+        return false;
+    VkDescriptorBufferInfo wbInfo { m_worldsBefore.buf, 0, VK_WHOLE_SIZE };
+    VkWriteDescriptorSet wwb { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 16, 0,
+                               1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &wbInfo,
+                               nullptr };
+    vkUpdateDescriptorSets(dev, 1, &wwb, 0, nullptr);
+    // face table: 4 vec4 per world (anim, jaw anchor, eye anchors)
+    if (!m_faceTable.create(ctx, sizeof(glm::vec4) * kFaceRows * kMicroMaxWorlds))
+        return false;
+    VkDescriptorBufferInfo ftInfo { m_faceTable.gpu.buf, 0, VK_WHOLE_SIZE };
+    VkWriteDescriptorSet wft { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 15, 0,
+                               1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &ftInfo,
+                               nullptr };
+    vkUpdateDescriptorSets(dev, 1, &wft, 0, nullptr);
 
     // Binding 11 must be WRITTEN even when no layer uses a mesh: an unwritten
     // binding in a declared layout is what silently invalidates the whole set
@@ -849,6 +1419,84 @@ bool MicroSvoPass::init(const Context& ctx)
                                  0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr,
                                  &meshInfo, nullptr };
     vkUpdateDescriptorSets(dev, 1, &wmesh, 0, nullptr);
+
+    // The per-world GLB texture sets (set 1): sampler, pool, and the dummy
+    // pair (white / flat normal) untextured models bind so their texture
+    // multiplies stay identity. The sets themselves are allocated per upload
+    // in setGlbMeshes.
+    {
+        VkPhysicalDeviceProperties props {};
+        vkGetPhysicalDeviceProperties(ctx.physicalDevice(), &props);
+        VkSamplerCreateInfo si { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+        si.magFilter = VK_FILTER_LINEAR;
+        si.minFilter = VK_FILTER_LINEAR;
+        si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        si.anisotropyEnable = props.limits.maxSamplerAnisotropy > 1.f ? VK_TRUE : VK_FALSE;
+        si.maxAnisotropy = std::min(8.f, props.limits.maxSamplerAnisotropy);
+        si.maxLod = 16.f;
+        if (vkCreateSampler(dev, &si, nullptr, &m_glbSampler) != VK_SUCCESS)
+            return false;
+        VkDescriptorPoolSize ps { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * 384 };
+        VkDescriptorPoolCreateInfo pi2 { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        pi2.maxSets = 384; // one per model and one per further texture of it
+        pi2.poolSizeCount = 1;
+        pi2.pPoolSizes = &ps;
+        if (vkCreateDescriptorPool(dev, &pi2, nullptr, &m_glbTexPool) != VK_SUCCESS)
+            return false;
+        voxel::GlbTexture white, flat, noOrm;
+        white.width = white.height = 1;
+        white.rgba = { 255, 255, 255, 255 };
+        flat.width = flat.height = 1;
+        flat.rgba = { 128, 128, 255, 255 };
+        // A=0 marks "no ORM map": the mesh shader then keeps its old roughness
+        // rule, so models without the texture stay bit-identical.
+        noOrm.width = noOrm.height = 1;
+        noOrm.rgba = { 255, 133, 0, 0 };
+        if (!uploadGlbTexture(white, true, m_glbDummyAlbedo) ||
+            !uploadGlbTexture(flat, false, m_glbDummyNormal) ||
+            !uploadGlbTexture(noOrm, false, m_glbDummyOrm))
+            return false;
+        glbDummyTexSet();
+        // set 2: the studio reference picture's set + its 1x1 black dummy
+        voxel::GlbTexture black;
+        black.width = black.height = 1;
+        black.rgba = { 0, 0, 0, 255 };
+        if (!uploadGlbTexture(black, false, m_glbRefDummy))
+            return false;
+        // the own-shadow tiles: sampled by texelFetch, so any sampler does
+        m_ownShadow = makeImage2D(*m_ctx, kOwnShadowTile * kOwnShadowTiles, kOwnShadowTile,
+                                  VK_FORMAT_D16_UNORM,
+                                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                                      VK_IMAGE_USAGE_SAMPLED_BIT,
+                                  VK_IMAGE_ASPECT_DEPTH_BIT);
+        if (m_ownShadow.img &&
+            !m_ctx->immediateSubmit([&](VkCommandBuffer cmd) {
+                vf::transitionImage(cmd, m_ownShadow.img, VK_IMAGE_ASPECT_DEPTH_BIT,
+                                    VK_IMAGE_LAYOUT_UNDEFINED,
+                                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                                    VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            }))
+            destroyImage3D(*m_ctx, m_ownShadow);
+        if (!m_ownShadow.img)
+            spdlog::warn("micro: no own-shadow image - figures cast no shadow on themselves");
+        VkDescriptorPoolSize rps { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 };
+        VkDescriptorPoolCreateInfo rpi { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        rpi.maxSets = 1;
+        rpi.poolSizeCount = 1;
+        rpi.pPoolSizes = &rps;
+        if (vkCreateDescriptorPool(dev, &rpi, nullptr, &m_glbRefPool) != VK_SUCCESS)
+            return false;
+        VkDescriptorSetAllocateInfo rai { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        rai.descriptorPool = m_glbRefPool;
+        rai.descriptorSetCount = 1;
+        rai.pSetLayouts = &m_glbRefLayout;
+        if (vkAllocateDescriptorSets(dev, &rai, &m_glbRefSet) != VK_SUCCESS)
+            return false;
+        writeGlbRefSet();
+    }
     return true;
 }
 
@@ -862,15 +1510,22 @@ void MicroSvoPass::updateDescriptors(const Image3D& hdrImage, const Image3D& gpo
     // is made here instead, while the device is idle: it needs a descriptor, and
     // record() must not rewrite one of a set that frames are using.
     m_gposImage = gposImage.img;
+    m_hdrImage = hdrImage.img;
     const uint32_t sw = hdrImage.extent.width, sh = hdrImage.extent.height;
     const bool haveScene = m_meshPipeline != VK_NULL_HANDLE && sw > 0 && sh > 0 &&
                            ensureMeshScene(sw, sh);
+    if (haveScene && !m_mirrors.empty() && ensureMirrorPicture())
+        writeGlbRefSet();
     VkDescriptorImageInfo ii { VK_NULL_HANDLE, hdrImage.view, VK_IMAGE_LAYOUT_GENERAL };
     VkDescriptorImageInfo gi { VK_NULL_HANDLE, gposImage.view, VK_IMAGE_LAYOUT_GENERAL };
     VkDescriptorImageInfo ni { VK_NULL_HANDLE, gnormImage.view, VK_IMAGE_LAYOUT_GENERAL };
     VkDescriptorImageInfo hi { VK_NULL_HANDLE, m_heightView, VK_IMAGE_LAYOUT_GENERAL };
     VkDescriptorImageInfo oi { VK_NULL_HANDLE, m_objVolView, VK_IMAGE_LAYOUT_GENERAL };
-    VkWriteDescriptorSet w[6] = {};
+    ensureMotion(sw, sh);
+    VkDescriptorImageInfo mi { VK_NULL_HANDLE, m_motion.view, VK_IMAGE_LAYOUT_GENERAL };
+    VkWriteDescriptorSet w[7] = {};
+    w[6] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 42, 0, 1,
+             VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &mi, nullptr, nullptr };
     w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 8, 0, 1,
              VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &hi, nullptr, nullptr };
     w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 9, 0, 1,
@@ -896,6 +1551,54 @@ void MicroSvoPass::updateDescriptors(const Image3D& hdrImage, const Image3D& gpo
             w[have++] = one;
     if (have)
         vkUpdateDescriptorSets(m_ctx->device(), have, w, 0, nullptr);
+}
+
+// Full size while the temporal anti-aliasing asks for it, else a single pixel
+// (the binding must name an image).
+void MicroSvoPass::ensureMotion(uint32_t w, uint32_t h)
+{
+    if (!m_motionOn || !w || !h)
+        w = h = 1;
+    if (m_motion.img && m_motion.extent.width == w && m_motion.extent.height == h)
+        return;
+    destroyImage3D(*m_ctx, m_motion);
+    m_motion = makeImage2D(*m_ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
+                           VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    if (m_motion.img)
+        m_ctx->immediateSubmit([&](VkCommandBuffer cmd) {
+            vf::transitionImage(cmd, m_motion.img, VK_IMAGE_ASPECT_COLOR_BIT,
+                                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                                VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                                VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT);
+        });
+}
+
+// The device must be idle.
+void MicroSvoPass::setMotionEnabled(bool on, const Image3D& hdr, const Image3D& gpos,
+                                    const Image3D& gnorm)
+{
+    m_motionOn = on;
+    updateDescriptors(hdr, gpos, gnorm);
+}
+
+// Before the main view is drawn: nothing has moved yet.
+void MicroSvoPass::clearMotion(VkCommandBuffer cmd)
+{
+    if (!m_motion.img)
+        return;
+    vf::transitionImage(cmd, m_motion.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                        VK_IMAGE_LAYOUT_GENERAL,
+                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                        VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    const VkClearColorValue none {};
+    const VkImageSubresourceRange all { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    vkCmdClearColorImage(cmd, m_motion.img, VK_IMAGE_LAYOUT_GENERAL, &none, 1, &all);
+    vf::transitionImage(cmd, m_motion.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                        VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                        VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 }
 
 bool MicroSvoPass::ensureMeshDepth(uint32_t slot, uint32_t w, uint32_t h)
@@ -1022,10 +1725,13 @@ void MicroSvoPass::setLights(const vf::voxel::LightUBO& lights)
     if (!m_lightsBuf.buf)
         m_lightsBuf = makeBuffer(*m_ctx,
                                  sizeof(vf::voxel::LightUBO) + vf::voxel::LampShadowAtlas::gpuBytes(),
-                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                  VMA_MEMORY_USAGE_AUTO_PREFER_HOST, true);
     if (!m_lightsBuf.buf || !m_lightsBuf.mapped)
         return;
+    // The mapped lights buffer is read by an in-flight frame; drain the queue
+    // before rewriting it (lights change on reload/edit, never per frame).
+    vkQueueWaitIdle(m_ctx->graphicsQueue());
     memcpy(m_lightsBuf.mapped, &lights, sizeof(lights));
     vf::voxel::lampShadows().upload(static_cast<uint8_t*>(m_lightsBuf.mapped) + sizeof(lights),
                                     lights.posRadius, lights.count, m_shadowSeen);
@@ -1040,6 +1746,96 @@ void MicroSvoPass::setLights(const vf::voxel::LightUBO& lights)
                                  nullptr };
         vkUpdateDescriptorSets(m_ctx->device(), 1, &w, 0, nullptr);
     }
+}
+
+bool MicroSvoPass::FrameTable::create(const Context& ctx, VkDeviceSize size)
+{
+    gpu = makeBuffer(ctx, size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                     VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, false);
+    for (Buffer& s : stage) {
+        s = makeBuffer(ctx, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                       VMA_MEMORY_USAGE_AUTO_PREFER_HOST, true);
+        if (!s.buf || !s.mapped)
+            return false;
+    }
+    rows.assign(size_t(size + 15) / 16, glm::vec4(0.f));
+    mapped = rows.data();
+    return gpu.buf != VK_NULL_HANDLE;
+}
+
+void MicroSvoPass::FrameTable::destroy(const Context& ctx)
+{
+    if (gpu.buf)
+        destroyBuffer(ctx, gpu);
+    for (Buffer& s : stage)
+        if (s.buf)
+            destroyBuffer(ctx, s);
+    rows.clear();
+    mapped = nullptr;
+}
+
+void MicroSvoPass::FrameTable::upload(const Context& ctx, VkCommandBuffer cmd, uint32_t slot,
+                                      VkBuffer before)
+{
+    Buffer& from = stage[slot];
+    std::memcpy(from.mapped, mapped, size_t(gpu.size));
+    vmaFlushAllocation(ctx.allocator(), from.alloc, 0, VK_WHOLE_SIZE);
+    constexpr VkPipelineStageFlags2 readers = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                                              VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                                              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    const auto barrier = [&](VkPipelineStageFlags2 ss, VkAccessFlags2 sa, VkPipelineStageFlags2 ds,
+                             VkAccessFlags2 da) {
+        VkMemoryBarrier2 mb { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+        mb.srcStageMask = ss;
+        mb.srcAccessMask = sa;
+        mb.dstStageMask = ds;
+        mb.dstAccessMask = da;
+        VkDependencyInfo di { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        di.memoryBarrierCount = 1;
+        di.pMemoryBarriers = &mb;
+        vkCmdPipelineBarrier2(cmd, &di);
+    };
+    // The frames before this one have read it first: a barrier covers all that
+    // was submitted to the queue earlier, not only this command buffer. (The
+    // copy before it too: a mirror's view uploads in the same frame.)
+    barrier(readers | VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    const VkBufferCopy all { 0, 0, gpu.size };
+    if (before) {
+        barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        vkCmdCopyBuffer(cmd, gpu.buf, before, 1, &all);
+        barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    }
+    vkCmdCopyBuffer(cmd, from.buf, gpu.buf, 1, &all);
+    barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, readers,
+            VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+}
+
+// What the setters wrote since the last frame, whole and only now: the frames
+// still being drawn keep the table they were recorded with. (Once a frame: the
+// sun map, a mirror's view and the frame itself all draw the same poses.)
+void MicroSvoPass::uploadWorldTable(VkCommandBuffer cmd, uint32_t slot)
+{
+    if (m_tableFresh)
+        return;
+    m_worldTable.upload(*m_ctx, cmd, slot, m_motionOn && !m_rolled ? m_worldsBefore.buf : VK_NULL_HANDLE);
+    m_rolled = m_tableFresh = true;
+}
+
+MicroSvoPass::GlbWorld MicroSvoPass::lookOf(GlbWorld g)
+{
+    if (g.look > 0) {
+        const GlbWorld::Run& run = g.looks[size_t(g.look - 1)];
+        g.vertexBase = run.vertexBase;
+        g.indexBase = run.indexBase;
+        g.indexCount = run.indexCount;
+        g.unseenCount = run.unseenCount;
+        g.flameCount = g.mirrorCount = 0;
+    }
+    return g;
 }
 
 void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
@@ -1063,6 +1859,19 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
         voxel::MeshLevel level;
     };
     std::vector<MeshDraw> meshDraws;
+    std::vector<GlbWorld> glbDraws;
+    // per glbDraws entry: its posed centre, the radius it can reach, posed or not
+    struct GlbSphere {
+        glm::vec3 c;
+        float r;
+        bool posed;
+    };
+    std::vector<GlbSphere> glbSpheres;
+    const bool mirrored = isMirrorView(push);
+    // The figures that may cast a shadow on themselves. With a mirror in view
+    // both views share the tiles and the table, so both must pick the same:
+    // those near the eye, whichever of the views they are in.
+    std::vector<std::pair<GlbWorld, GlbSphere>> posedNear;
     {
         const float tanHalf = push.a.x;
         const float aspect = push.a.y;
@@ -1081,28 +1890,28 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
         // and those pixels were simply never dispatched - the animal went fully
         // or partly transparent while it walked, while the fur pass (which
         // already mirrored this chain) still drew its coat.
-        auto rowMat = [](const float* a, const float* b2, const float* c2) {
-            glm::mat3 M;
-            M[0] = glm::vec3(a[0], a[1], a[2]);
-            M[1] = glm::vec3(b2[0], b2[1], b2[2]);
-            M[2] = glm::vec3(c2[0], c2[1], c2[2]);
-            return M;
-        };
-        auto posedCentre = [&rowMat](const MicroWorldRow& r) {
-            glm::vec3 c(0.5f * (r.lo[0] + r.hi[0]), 0.5f * (r.lo[1] + r.hi[1]),
-                        0.5f * (r.lo[2] + r.hi[2]));
-            if (r.pivot[3] > 0.5f) {
-                const glm::vec3 pv(r.pivot[0], r.pivot[1], r.pivot[2]);
-                c = pv + rowMat(r.rot0, r.rot1, r.rot2) * (c - pv);
-            }
-            if (r.anim[3] > 0.5f) {
-                const glm::vec3 pv(r.apivot[0], r.apivot[1], r.apivot[2]);
-                c = pv + rowMat(r.arot0, r.arot1, r.arot2) * (c - pv) +
-                    glm::vec3(r.anim[0], r.anim[1], r.anim[2]);
-            }
-            if (r.preview[3] > 0.5f)
-                c += glm::vec3(r.preview[0], r.preview[1], r.preview[2]);
-            return c;
+        // The edges of what is drawn, as slopes from the view's axis: the whole
+        // picture, or the part a mirror's glass covers.
+        float x0 = -tanHalf * aspect, x1 = -x0, y0 = -tanHalf, y1 = tanHalf;
+        if (m_window.extent.width > 0) {
+            const float ox = float(m_window.offset.x), oy = float(m_window.offset.y);
+            x1 = x0 + 2.f * tanHalf * aspect * (ox + float(m_window.extent.width)) / float(W);
+            x0 += 2.f * tanHalf * aspect * ox / float(W);
+            y0 = y1 - 2.f * tanHalf * (oy + float(m_window.extent.height)) / float(H);
+            y1 -= 2.f * tanHalf * oy / float(H);
+        }
+        const auto ballInView = [&](const glm::vec3& at, float radius) {
+            const glm::vec3 d = at - glm::vec3(push.camPos);
+            const float x = glm::dot(d, glm::vec3(push.camRight));
+            const float y = glm::dot(d, glm::vec3(push.camUp));
+            const float z = glm::dot(d, glm::vec3(push.camFwd));
+            const auto past = [radius](float off, float slope) {
+                return off > radius * std::sqrt(1.f + slope * slope);
+            };
+            if (past(x - x1 * z, x1) || past(x0 * z - x, x0) || past(y - y1 * z, y1) || past(y0 * z - y, y0))
+                return false;
+            const glm::vec4 cut = cutPlane(push); // (behind the glass)
+            return !mirrored || glm::dot(glm::vec3(cut), at) + cut.w > -radius;
         };
         for (int i = 0; i < m_worldCount; ++i) {
             const MicroWorldRow& r = rows[i];
@@ -1116,27 +1925,32 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
             // in, and the shader's field answers for it (the field is the rest
             // pose, sampled through the bone's inverse).
             const float radius = 0.5f * glm::length(mx - mn) + 0.30f;
+            if (m_mirrorNow >= 0 && r.bones[0] > 0.5f)
+                for (const GlbWorld& g : m_glbWorlds)
+                    if (g.world == uint32_t(i))
+                        posedNear.push_back({ lookOf(g), { c, radius, true } });
             if (zc < -radius)
                 continue; // fully behind the camera
             // A mesh world whose bounding sphere meets the view is submitted,
             // with the level its distance calls for. Whether it shows is still
             // decided below: the pass runs only if some micro world is within
             // the horizon below, and draws inside the rectangle of those worlds.
-            if (size_t(i) < m_meshWorlds.size() &&
-                !m_meshWorlds[size_t(i)].lods.levels.empty()) {
-                const float sx = tanHalf * aspect, sy = tanHalf;
-                const float x = std::fabs(glm::dot(d, glm::vec3(push.camRight)));
-                const float y = std::fabs(glm::dot(d, glm::vec3(push.camUp)));
-                if (x - sx * zc <= radius * std::sqrt(1.0f + sx * sx) &&
-                    y - sy * zc <= radius * std::sqrt(1.0f + sy * sy)) {
-                    const auto& levels = m_meshWorlds[size_t(i)].lods.levels;
-                    const float nearest = glm::length(d) - 0.5f * glm::length(mx - mn);
-                    const float pixelAngle = 2.0f * tanHalf / float(H);
-                    meshDraws.push_back(
-                        { uint32_t(i), levels[voxel::selectMeshLevel(
-                                           levels, nearest, pixelAngle * m_lodPixels)] });
+            const bool inView = ballInView(c, radius);
+            for (const GlbWorld& g : m_glbWorlds)
+                if (inView && g.world == uint32_t(i)) {
+                    glbDraws.push_back(lookOf(g));
+                    glbSpheres.push_back({ c, radius, r.bones[0] > 0.5f });
                 }
+            if (inView && size_t(i) < m_meshWorlds.size() &&
+                !m_meshWorlds[size_t(i)].lods.levels.empty()) {
+                const auto& levels = m_meshWorlds[size_t(i)].lods.levels;
+                const float nearest = glm::length(d) - 0.5f * glm::length(mx - mn);
+                const float pixelAngle = 2.0f * tanHalf / float(H);
+                meshDraws.push_back({ uint32_t(i), levels[voxel::selectMeshLevel(
+                                                       levels, nearest, pixelAngle * m_lodPixels)] });
             }
+            if (mirrored && !inView)
+                continue;
 #ifdef VF_MOBILE
             if (zc > 15.0f + radius)
 #else
@@ -1170,6 +1984,14 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
         }
         if (!anyVisible)
             return;
+        if (m_window.extent.width > 0) {
+            rectMinX = std::max(rectMinX, m_window.offset.x);
+            rectMinY = std::max(rectMinY, m_window.offset.y);
+            rectMaxX = std::min(rectMaxX, m_window.offset.x + int(m_window.extent.width));
+            rectMaxY = std::min(rectMaxY, m_window.offset.y + int(m_window.extent.height));
+            if (rectMaxX <= rectMinX || rectMaxY <= rectMinY)
+                return;
+        }
         // clamp
         rectMinX = std::max(0, std::min(rectMinX, (int)W - 1));
         rectMinY = std::max(0, std::min(rectMinY, (int)H - 1));
@@ -1196,15 +2018,7 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
             }
         }
     }
-    // Flush the host-written world table before the GPU reads it. makeBuffer
-    // allocates with VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
-    // which on a discrete GPU is host-visible but NOT host-coherent, so a
-    // plain memcpy into the mapped range does not reach the device. The
-    // symptom is silent and confusing: the dispatch runs and every early-out
-    // passes, but `uWorldInfo.x` still reads 0, so the shader returns before
-    // tracing anything and the pass renders nothing at all.
-    if (m_worldTable.mapped)
-        vmaFlushAllocation(m_ctx->allocator(), m_worldTable.alloc, 0, VK_WHOLE_SIZE);
+    uploadWorldTable(cmd, frameSlot % kMeshSlots);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_layout, 0, 1, &m_set, 0,
                             nullptr);
@@ -1258,8 +2072,10 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
                      m_meshSceneExtent.width, m_meshSceneExtent.height,
                      uint32_t(push.a.z), uint32_t(push.a.w));
     }
-    if (!meshDraws.empty() && m_meshPipeline != VK_NULL_HANDLE &&
-        m_meshIndexBuf.buf != VK_NULL_HANDLE &&
+    if (m_glbPipeline == VK_NULL_HANDLE || m_glbDepthPipeline == VK_NULL_HANDLE)
+        glbDraws.clear();
+    if ((!meshDraws.empty() || !glbDraws.empty()) && m_meshPipeline != VK_NULL_HANDLE &&
+        (meshDraws.empty() || m_meshIndexBuf.buf != VK_NULL_HANDLE) &&
         ensureMeshDepth(meshSlot, uint32_t(push.a.z), uint32_t(push.a.w)) &&
         meshDepth.img && m_meshScene.img &&
         m_meshDepthExtent[meshSlot].width == uint32_t(push.a.z) &&
@@ -1341,15 +2157,115 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
         // its own in-flight slot, which the frame loop's fence already proves
         // idle. See kMeshSlots in the header.
 
+        // OWN SHADOWS: the nearest posed figures, each drawn depth-only along
+        // the sunlight into its tile, before anything reads the tiles.
+        if (m_faceTable.mapped) {
+            auto* face = static_cast<glm::vec4*>(m_faceTable.mapped);
+            for (const GlbWorld& g : m_glbWorlds)
+                face[g.world * kFaceRows + 9] = glm::vec4(0.f);
+            std::vector<std::pair<float, size_t>> near;
+            static const bool ownShadowOff = std::getenv("VF_NO_OWN_SHADOW") != nullptr;
+            const glm::vec3 eye = m_mirrorNow >= 0 ? m_mirrorEye : glm::vec3(push.camPos);
+            if (m_mirrorNow < 0)
+                for (size_t k = 0; k < glbDraws.size(); ++k)
+                    posedNear.push_back({ glbDraws[k], glbSpheres[k] });
+            if (m_glbShadowPipeline && m_ownShadow.img && !ownShadowOff)
+                for (size_t k = 0; k < posedNear.size(); ++k) {
+                    const GlbSphere& b = posedNear[k].second;
+                    const float dist = glm::length(b.c - eye);
+                    // (beyond a few metres the shadow of a strand is under a pixel)
+                    if (b.posed && dist - b.r < 12.f)
+                        near.push_back({ dist, k });
+                }
+            std::sort(near.begin(), near.end());
+            if (near.size() > kOwnShadowTiles)
+                near.resize(kOwnShadowTiles);
+            for (size_t t = 0; t < near.size(); ++t) {
+                const auto& [g, b] = posedNear[near[t].second];
+                face[g.world * kFaceRows + 8] = glm::vec4(b.c, b.r);
+                face[g.world * kFaceRows + 9] = glm::vec4(float(t + 1), 0.f, 0.f, 0.f);
+            }
+            m_faceTable.upload(*m_ctx, cmd, meshSlot);
+            if (!near.empty() && !(m_ownShadowDrawn && !mirrored)) {
+                m_ownShadowDrawn = mirrored;
+                auto barrier = [&](VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 ss,
+                                   VkAccessFlags2 sa, VkPipelineStageFlags2 dst, VkAccessFlags2 da) {
+                    VkImageMemoryBarrier2 ib { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+                    ib.srcStageMask = ss;
+                    ib.srcAccessMask = sa;
+                    ib.dstStageMask = dst;
+                    ib.dstAccessMask = da;
+                    ib.oldLayout = from;
+                    ib.newLayout = to;
+                    ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    ib.image = m_ownShadow.img;
+                    ib.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+                    VkDependencyInfo di { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+                    di.imageMemoryBarrierCount = 1;
+                    di.pImageMemoryBarriers = &ib;
+                    vkCmdPipelineBarrier2(cmd, &di);
+                };
+                // (the earlier frames' reads come first: same queue, earlier submissions)
+                barrier(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE,
+                        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                            VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+                VkRenderingAttachmentInfo sd { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+                sd.imageView = m_ownShadow.view;
+                sd.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                sd.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                sd.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                sd.clearValue.depthStencil = { 1.0f, 0 };
+                VkRenderingInfo sri { VK_STRUCTURE_TYPE_RENDERING_INFO };
+                sri.renderArea = { { 0, 0 }, { kOwnShadowTile * kOwnShadowTiles, kOwnShadowTile } };
+                sri.layerCount = 1;
+                sri.pDepthAttachment = &sd;
+                vkCmdBeginRendering(cmd, &sri);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_glbShadowPipeline);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1,
+                                        &m_set, 0, nullptr);
+                const VkDeviceSize zero = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &m_glbVertsBuf.buf, &zero);
+                vkCmdBindIndexBuffer(cmd, m_glbIndexBuf.buf, 0, VK_INDEX_TYPE_UINT32);
+                for (size_t t = 0; t < near.size(); ++t) {
+                    const GlbWorld& g = posedNear[near[t].second].first;
+                    const VkViewport tv { float(t * kOwnShadowTile), 0.f, float(kOwnShadowTile),
+                                          float(kOwnShadowTile), 0.f, 1.f };
+                    const VkRect2D ts { { int32_t(t * kOwnShadowTile), 0 },
+                                        { kOwnShadowTile, kOwnShadowTile } };
+                    vkCmdSetViewport(cmd, 0, 1, &tv);
+                    vkCmdSetScissor(cmd, 0, 1, &ts);
+                    RaymarchPush mp = push;
+                    mp.b.z = float(g.world);
+                    vkCmdPushConstants(cmd, m_layout, kSharedPushStages, 0, sizeof(mp), &mp);
+                    vkCmdDrawIndexed(cmd, g.indexCount, 1, g.indexBase, int32_t(g.vertexBase), 0);
+                }
+                vkCmdEndRendering(cmd);
+                barrier(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            }
+        }
         const VkRect2D rect { { rectMinX, rectMinY },
                               { uint32_t(rectMaxX - rectMinX),
                                 uint32_t(rectMaxY - rectMinY) } };
+        // (what only mirrors show lies behind the solid part and the flame)
+        auto unseenFirst = [](const GlbWorld& g) {
+            return g.indexBase + g.indexCount + g.flameCount;
+        };
         VkRenderingAttachmentInfo depth {};
         depth.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         depth.imageView = meshDepth.view;
         depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
         depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        const bool burning = std::any_of(glbDraws.begin(), glbDraws.end(),
+                                         [](const GlbWorld& g) { return g.flameCount > 0; });
+        depth.storeOp = burning ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
         depth.clearValue.depthStencil = { 1.0f, 0 };
         VkRenderingInfo ri { VK_STRUCTURE_TYPE_RENDERING_INFO };
         ri.renderArea = rect;
@@ -1367,8 +2283,52 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
         // names the world (the fragment stage needs it for the field lookups).
         // The depth attachment orders the objects, so the order they are drawn
         // in does not change the result.
-        vkCmdBindIndexBuffer(cmd, m_meshIndexBuf.buf, 0, VK_INDEX_TYPE_UINT32);
+        auto drawGlbWorlds = [&](VkPipeline pipe, const GlbWorld* only = nullptr) {
+            if (glbDraws.empty())
+                return;
+            const bool flames = pipe == m_glbFlamePipeline;
+            const bool textured = flames || pipe == m_glbPipeline;
+            const VkPipelineLayout layout = textured ? m_glbLayout : m_layout;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+                                    0, 1, &m_set, 0, nullptr);
+            const VkDeviceSize zero = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &m_glbVertsBuf.buf, &zero);
+            vkCmdBindIndexBuffer(cmd, m_glbIndexBuf.buf, 0, VK_INDEX_TYPE_UINT32);
+            for (const GlbWorld& g : glbDraws) {
+                if (flames && (g.flameCount == 0 || (only && only != &g)))
+                    continue;
+                if (textured) {
+                    const VkDescriptorSet texSet =
+                        g.texSet != VK_NULL_HANDLE ? g.texSet : m_glbDummySet;
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+                                            1, 1, &texSet, 0, nullptr);
+                    if (m_glbRefSet)
+                        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+                                                2, 1, &m_glbRefSet, 0, nullptr);
+                }
+                RaymarchPush mp = push;
+                mp.b.z = float(g.world);
+                vkCmdPushConstants(cmd, layout, kSharedPushStages, 0, sizeof(mp), &mp);
+                vkCmdDrawIndexed(cmd, flames ? g.flameCount : g.indexCount, 1,
+                                 flames ? g.indexBase + g.indexCount : g.indexBase,
+                                 int32_t(g.vertexBase), 0);
+                if (flames)
+                    continue;
+                if (mirrored && g.unseenCount > 0)
+                    vkCmdDrawIndexed(cmd, g.unseenCount, 1, unseenFirst(g),
+                                     int32_t(g.vertexBase), 0);
+                // the glass; the instance's number tells glb_mesh.vert, and
+                // whether the picture of what it shows is this frame's
+                if (!mirrored && g.mirrorCount > 0)
+                    vkCmdDrawIndexed(cmd, g.mirrorCount, 1, unseenFirst(g) + g.unseenCount,
+                                     int32_t(g.vertexBase), g.mirror == m_mirrorNow ? 2 : 1);
+            }
+        };
         auto drawMeshWorlds = [&](VkPipeline pipe) {
+            if (meshDraws.empty())
+                return;
+            vkCmdBindIndexBuffer(cmd, m_meshIndexBuf.buf, 0, VK_INDEX_TYPE_UINT32);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout,
                                     0, 1, &m_set, 0, nullptr);
@@ -1396,6 +2356,7 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
         // outcome is the nearest depth per pixel, which the rasterizer
         // resolves by comparison, not by arrival order.
         drawMeshWorlds(m_meshDepthPipeline);
+        drawGlbWorlds(m_glbDepthPipeline);
         // No barrier between the two draws: depth tests and writes of one
         // rendering happen in the order the draws were recorded.
         // SHADED pass, EQUAL against the prepass depth: only the fragment that
@@ -1403,7 +2364,37 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
         // frame is deterministic even though `imageStore` is not gated by a
         // late depth test.
         drawMeshWorlds(m_meshPipeline);
+        drawGlbWorlds(m_glbPipeline);
         vkCmdEndRendering(cmd);
+
+        // FLAMES. They read what the solid things wrote and lay their light
+        // over it, so they wait for it, and go in a rendering of their own: one
+        // each, for the smoke over a fire reads what the fire wrote.
+        for (const GlbWorld& fire : glbDraws) {
+            if (fire.flameCount == 0 || m_glbFlamePipeline == VK_NULL_HANDLE)
+                continue;
+            VkMemoryBarrier2 mb { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+            mb.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                              VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+            mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            mb.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                              VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
+            mb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+            VkDependencyInfo di { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            di.memoryBarrierCount = 1;
+            di.pMemoryBarriers = &mb;
+            vkCmdPipelineBarrier2(cmd, &di);
+            depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            vkCmdBeginRendering(cmd, &ri);
+            vkCmdSetViewport(cmd, 0, 1, &gvp);
+            vkCmdSetScissor(cmd, 0, 1, &rect);
+            drawGlbWorlds(m_glbFlamePipeline, &fire);
+            vkCmdEndRendering(cmd);
+        }
 
         // The FRAGMENT stage wrote the G-buffer, and the caller's next barrier
         // only names COMPUTE as the source (it was written for the dispatch).
@@ -1420,7 +2411,95 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
             di.pMemoryBarriers = &mb;
             vkCmdPipelineBarrier2(cmd, &di);
         }
+        // THE HAIR'S EDGE is drawn later, after the foliage and fur cards
+        // (recordHairEdge): they are drawn behind her hair and would cover it.
+        m_hairEdgeDue = std::any_of(glbDraws.begin(), glbDraws.end(),
+                                    [&](const GlbWorld& g) {
+                                        return g.hasShell || (mirrored && g.unseenShell);
+                                    });
+        m_hairEdgeRect[0] = rectMinX;
+        m_hairEdgeRect[1] = rectMinY;
+        m_hairEdgeRect[2] = rectMaxX;
+        m_hairEdgeRect[3] = rectMaxY;
     }
+}
+
+void MicroSvoPass::recordHairEdge(VkCommandBuffer cmd, const RaymarchPush& push)
+{
+    if (!m_hairEdgeDue)
+        return;
+    m_hairEdgeDue = false;
+    // THE HAIR'S EDGE: the picture blurred across a hair shell's edge and
+    // loose strands drawn beside it (hair_edge.comp). It reads a copy of the
+    // picture, made here into the snapshot image (binding 41), which the
+    // meshes no longer need by now.
+    static const bool hairEdgeOff = std::getenv("VF_NO_HAIR_EDGE") != nullptr;
+    const int rectMinX = m_hairEdgeRect[0], rectMinY = m_hairEdgeRect[1];
+    const int rectMaxX = m_hairEdgeRect[2], rectMaxY = m_hairEdgeRect[3];
+    if (m_hairEdgePipeline && !hairEdgeOff && m_hdrImage != VK_NULL_HANDLE &&
+        m_meshScene.img && m_meshSceneExtent.width == uint32_t(push.a.z) &&
+        m_meshSceneExtent.height == uint32_t(push.a.w) && rectMaxX > rectMinX) {
+        const int reach = 40; // hair_edge.comp: the strands' reach and the blur, in pixels
+        const int x0 = std::max(rectMinX - reach, 0), y0 = std::max(rectMinY - reach, 0);
+        const int x1 = std::min(rectMaxX + reach, int(push.a.z));
+        const int y1 = std::min(rectMaxY + reach, int(push.a.w));
+        auto barrier = [&](VkPipelineStageFlags2 ss, VkAccessFlags2 sa,
+                           VkPipelineStageFlags2 ds, VkAccessFlags2 da) {
+            VkMemoryBarrier2 mb { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+            mb.srcStageMask = ss;
+            mb.srcAccessMask = sa;
+            mb.dstStageMask = ds;
+            mb.dstAccessMask = da;
+            VkDependencyInfo di { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            di.memoryBarrierCount = 1;
+            di.pMemoryBarriers = &mb;
+            vkCmdPipelineBarrier2(cmd, &di);
+        };
+        // (after the fur and foliage cards: raster and compute, storage and colour writes)
+        barrier(VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkImageCopy cp {};
+        cp.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        cp.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        cp.srcOffset = cp.dstOffset = { x0, y0, 0 };
+        cp.extent = { uint32_t(x1 - x0), uint32_t(y1 - y0), 1 };
+        vkCmdCopyImage(cmd, m_hdrImage, VK_IMAGE_LAYOUT_GENERAL, m_meshScene.img,
+                       VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+        barrier(VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_hairEdgePipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_layout, 0, 1, &m_set,
+                                0, nullptr);
+        // two runs, both from the copy: across rows (upright edges, strands),
+        // then down columns (level edges); each takes the slants nearer its way
+        for (int run = 0; run < 1; ++run) { // (one run: each pixel looks both ways)
+            if (run > 0)
+                barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            RaymarchPush hp = push;
+            hp.b.x = float(x0);
+            hp.b.y = float(y0);
+            hp.b.z = float(run);
+            vkCmdPushConstants(cmd, m_layout, kSharedPushStages, 0, sizeof(hp), &hp);
+            vkCmdDispatch(cmd, uint32_t(x1 - x0 + 7) / 8, uint32_t(y1 - y0 + 7) / 8, 1);
+        }
+    }
+    // what follows (post) reads the picture
+    VkMemoryBarrier2 mb { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+    mb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    mb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    mb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    VkDependencyInfo di { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+    di.memoryBarrierCount = 1;
+    di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(cmd, &di);
 }
 
 void MicroSvoPass::destroy()
@@ -1437,6 +2516,28 @@ void MicroSvoPass::destroy()
     destroySsbo(m_field);
     destroySsbo(m_meshVertsBuf);
     destroySsbo(m_meshIndexBuf);
+    destroySsbo(m_glbVertsBuf);
+    destroySsbo(m_glbIndexBuf);
+    m_glbWorlds.clear();
+    clearGlbTextures();
+    if (m_ctx) {
+        destroyImage3D(*m_ctx, m_glbDummyAlbedo);
+        destroyImage3D(*m_ctx, m_glbDummyNormal);
+        destroyImage3D(*m_ctx, m_glbDummyOrm);
+        destroyImage3D(*m_ctx, m_glbRefDummy);
+    }
+    if (m_glbSampler)
+        vkDestroySampler(dev, m_glbSampler, nullptr);
+    if (m_glbTexPool)
+        vkDestroyDescriptorPool(dev, m_glbTexPool, nullptr);
+    if (m_glbRefPool)
+        vkDestroyDescriptorPool(dev, m_glbRefPool, nullptr);
+    if (m_glbLayout)
+        vkDestroyPipelineLayout(dev, m_glbLayout, nullptr);
+    if (m_glbTexLayout)
+        vkDestroyDescriptorSetLayout(dev, m_glbTexLayout, nullptr);
+    if (m_glbRefLayout)
+        vkDestroyDescriptorSetLayout(dev, m_glbRefLayout, nullptr);
     if (m_irrSampler)
         vkDestroySampler(dev, m_irrSampler, nullptr);
     if (m_pipeline)
@@ -1445,24 +2546,57 @@ void MicroSvoPass::destroy()
         vkDestroyPipeline(dev, m_meshPipeline, nullptr);
     if (m_meshDepthPipeline)
         vkDestroyPipeline(dev, m_meshDepthPipeline, nullptr);
+    if (m_glbPipeline)
+        vkDestroyPipeline(dev, m_glbPipeline, nullptr);
+    if (m_glbDepthPipeline)
+        vkDestroyPipeline(dev, m_glbDepthPipeline, nullptr);
+    if (m_glbFlamePipeline)
+        vkDestroyPipeline(dev, m_glbFlamePipeline, nullptr);
+    if (m_glbShadowPipeline)
+        vkDestroyPipeline(dev, m_glbShadowPipeline, nullptr);
+    if (m_hairEdgePipeline)
+        vkDestroyPipeline(dev, m_hairEdgePipeline, nullptr);
+    destroyImage3D(*m_ctx, m_ownShadow);
+    destroySunMap();
     for (int s = 0; s < kMeshSlots; ++s) {
         destroyImage3D(*m_ctx, m_meshDepth[s]);
         m_meshDepthExtent[s] = { 0, 0 };
     }
     destroyImage3D(*m_ctx, m_meshScene);
+    destroyImage3D(*m_ctx, m_mirrorPicture);
+    m_mirrors.clear();
     m_meshSceneExtent = { 0, 0 };
     m_gposImage = VK_NULL_HANDLE;
+    m_hdrImage = VK_NULL_HANDLE;
     m_meshWorlds.clear();
     m_meshWorldCount = 0;
     m_meshPipeline = VK_NULL_HANDLE;
     m_meshDepthPipeline = VK_NULL_HANDLE;
+    m_glbPipeline = VK_NULL_HANDLE;
+    m_glbDepthPipeline = VK_NULL_HANDLE;
+    m_glbFlamePipeline = VK_NULL_HANDLE;
+    m_glbShadowPipeline = VK_NULL_HANDLE;
+    m_hairEdgePipeline = VK_NULL_HANDLE;
+    m_glbSampler = VK_NULL_HANDLE;
+    m_glbTexPool = VK_NULL_HANDLE;
+    m_glbLayout = VK_NULL_HANDLE;
+    m_glbTexLayout = VK_NULL_HANDLE;
+    m_glbDummySet = VK_NULL_HANDLE;
+    m_glbRefLayout = VK_NULL_HANDLE;
+    m_glbRefPool = VK_NULL_HANDLE;
+    m_glbRefSet = VK_NULL_HANDLE;
+    m_glbRefView = VK_NULL_HANDLE;
     if (m_layout)
         vkDestroyPipelineLayout(dev, m_layout, nullptr);
     if (m_setLayout)
         vkDestroyDescriptorSetLayout(dev, m_setLayout, nullptr);
     if (m_pool)
         vkDestroyDescriptorPool(dev, m_pool, nullptr);
-    destroyBuffer(*m_ctx, m_worldTable);
+    m_worldTable.destroy(*m_ctx);
+    if (m_worldsBefore.buf)
+        destroyBuffer(*m_ctx, m_worldsBefore);
+    destroyImage3D(*m_ctx, m_motion);
+    m_faceTable.destroy(*m_ctx);
     destroyBuffer(*m_ctx, m_lightsBuf);
     m_lightsBoundSet = VK_NULL_HANDLE;
     m_pipeline = VK_NULL_HANDLE;

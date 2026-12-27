@@ -160,6 +160,8 @@ bool parseMicroClip(const std::string& text, MicroClip& out)
             if (!j.num(out.stride)) return false;
         } else if (k == "blendIn") {
             if (!j.num(out.blendIn)) return false;
+        } else if (k == "ownHead") {
+            if (!j.boolean(out.ownHead)) return false;
         } else if (k == "body" && j.eat('[')) {
             while (j.peek('{')) {
                 BodyKey bk;
@@ -272,6 +274,8 @@ std::string serializeMicroClip(const MicroClip& clip)
     o << "  \"speed\": " << clip.speed << ",\n";
     o << "  \"stride\": " << clip.stride << ",\n";
     o << "  \"blendIn\": " << clip.blendIn << ",\n";
+    if (clip.ownHead)
+        o << "  \"ownHead\": true,\n";
 
     o << "  \"body\": [";
     for (size_t i = 0; i < clip.body.size(); ++i) {
@@ -385,6 +389,52 @@ glm::mat3 boneEulerMatrix(const glm::vec3& rotDeg)
     return boneAxisRotation(0, glm::radians(rotDeg.x)) *
            boneAxisRotation(1, glm::radians(rotDeg.y)) *
            boneAxisRotation(2, glm::radians(rotDeg.z));
+}
+
+std::vector<glm::mat3> poseRotFromQuads(size_t boneCount,
+                                        const std::vector<float>& quads)
+{
+    std::vector<glm::mat3> out(boneCount, glm::mat3(1.f));
+    for (size_t k = 0; k + 3 < quads.size(); k += 4) {
+        const int bi = int(quads[k]);
+        if (bi < 0 || size_t(bi) >= boneCount)
+            continue;
+        out[size_t(bi)] =
+            boneEulerMatrix(glm::vec3(quads[k + 1], quads[k + 2], quads[k + 3]));
+    }
+    return out;
+}
+
+MicroClip microClipFromPose(const MicroRig& rig, const std::vector<float>& pose,
+                            const std::string& name, const std::string& layerFile,
+                            const std::string& description)
+{
+    MicroClip c;
+    c.name = name;
+    c.description = description;
+    c.layer = layerFile;
+    c.length = 1.f;
+    c.fps = 30.f;
+    c.loop = true;
+    c.clock = ClipClock::Time;
+    c.speed = 0.20f;
+    c.stride = 0.90f;
+    c.blendIn = 0.20f;
+    for (size_t k = 0; k + 3 < pose.size(); k += 4) {
+        const int bi = int(pose[k]);
+        if (bi < 0 || size_t(bi) >= rig.bones.size())
+            continue;
+        const glm::vec3 e(pose[k + 1], pose[k + 2], pose[k + 3]);
+        if (e == glm::vec3(0.f))
+            continue; // identity adds nothing: the sampler starts there
+        BoneTrack tr;
+        const uint32_t rid = rig.bones[size_t(bi)].id;
+        tr.boneId = rid != 0 ? rid : uint32_t(bi) + 1u; // sample's fallback
+        tr.name = rig.bones[size_t(bi)].name;
+        tr.keys.push_back(BoneKey{ 0.f, e, ClipEase::Step });
+        c.tracks.push_back(std::move(tr));
+    }
+    return c;
 }
 
 glm::vec3 boneEulerFromMatrix(const glm::mat3& m)
@@ -512,8 +562,8 @@ std::vector<std::string> MicroClip::validate(const MicroRig& rig) const
         if (bk.t < 0.f || bk.t > length + 1e-4f)
             issues.push_back("body key outside [0,length]");
         for (int c = 0; c < 3; ++c) {
-            if (std::fabs(bk.offset[c]) > 0.11f)
-                issues.push_back("body offset exceeds 0.1 m");
+            if (std::fabs(bk.offset[c]) > 1.0f)
+                issues.push_back("body offset exceeds 1.0 m");
         }
         if (std::fabs(bk.headingDeg) > 15.1f)
             issues.push_back("body heading exceeds 15 deg");

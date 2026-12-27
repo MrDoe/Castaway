@@ -9,13 +9,14 @@
 
 namespace vf::app::gameui {
 
+// Baked for the screen they are on (App::rebuildUiFont): scaled down from one large size,
+// small letters lost their thin strokes, and on a big screen they were soft.
 struct Fonts {
-    ImFont* body = nullptr;  // Noto Serif, baked at kBodyPx
-    ImFont* bold = nullptr;  // Noto Serif Bold, baked at kBodyPx
-    ImFont* title = nullptr; // Noto Serif Display Bold, baked at kTitlePx
+    ImFont* body = nullptr;  // Noto Serif
+    ImFont* bold = nullptr;  // Noto Serif Bold
+    ImFont* title = nullptr; // Noto Serif Display Bold
+    float px = 0.f;          // the body size they are baked at, in pixels
 };
-inline constexpr float kBodyPx = 28.f;
-inline constexpr float kTitlePx = 48.f;
 Fonts& fonts();
 ImFont* body();
 ImFont* bold();
@@ -35,6 +36,7 @@ inline constexpr ImU32 kPaperDim = IM_COL32(122, 98, 66, 255);
 inline constexpr ImU32 kDanger = IM_COL32(214, 70, 58, 255);
 inline constexpr ImU32 kWater = IM_COL32(88, 168, 226, 255);
 inline constexpr ImU32 kFood = IM_COL32(226, 150, 62, 255);
+inline constexpr ImU32 kTired = IM_COL32(150, 134, 214, 255);
 inline constexpr ImU32 kGreen = IM_COL32(112, 168, 84, 255);
 
 // One unit scales everything: 1 at 1080 px of screen height.
@@ -46,7 +48,7 @@ inline float textSize(float u) { return 22.f * u; }
 enum class Icon {
     None, Spade, Pickaxe, Axe, Torch, Bottle, BottleFull, Droplet, Food, Stone, Log, Rope,
     Coconut, Corn, Carrot, Cabbage, Herb, Book, Key, Compass, Bag, Fire, Note, Cassette,
-    Can, Cog, Gem, Bubbles
+    Can, Cog, Gem, Bubbles, Sleep, Mussel, Shell, Pan, Pot, Stick
 };
 Icon iconNamed(const std::string& name);
 // An icon in the square of `size` about `centre`.
@@ -60,6 +62,9 @@ ImVec2 text(ImDrawList* dl, ImFont* font, float size, ImVec2 at, ImU32 col, cons
 ImVec2 textCentred(ImDrawList* dl, ImFont* font, float size, ImVec2 centre, ImU32 col,
                    const std::string& s, bool shadow = true);
 
+// Starting at `at.x`, its letters level with `at.y`: beside an icon, in a bar.
+void textBeside(ImDrawList* dl, ImFont* font, float size, ImVec2 at, ImU32 col, const std::string& s);
+
 // ---- frames ----------------------------------------------------------------
 enum class Surface { Wood, Parchment, Plate };
 void panel(ImDrawList* dl, ImVec2 a, ImVec2 b, float u, Surface surface = Surface::Wood);
@@ -71,6 +76,9 @@ void slot(ImDrawList* dl, ImVec2 a, ImVec2 b, float u, bool selected, bool hover
 // A meter with an icon in a round frame at its left. `danger` pulses and shows a mark.
 void meter(ImDrawList* dl, ImVec2 a, ImVec2 b, float level, ImU32 fill, Icon ic, bool danger,
            float time, float u);
+// Its name and number, on a dark ground of their own: cream letters are lost on a bright fill.
+// `a` and `height` are the meter's.
+void meterLabel(ImDrawList* dl, ImVec2 a, float height, const std::string& s, float u);
 
 // ---- menu windows ----------------------------------------------------------
 // Begins a centred window with a wood panel, a title and the themed widgets. Draw the

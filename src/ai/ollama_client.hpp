@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <string_view>
 #include <vector>
 #include <functional>
 
@@ -26,6 +27,10 @@ struct ChatResult {
     std::string rawResponse;
     std::string error;
 };
+
+// Gets each new piece of an answer, and "" at least every 200 ms while there is
+// none; false stops the request.
+using OnText = std::function<bool(std::string_view)>;
 
 // Minimal Ollama /api/chat client using POSIX sockets, no extra deps.
 // Supports both non-streaming and streaming (callback per chunk).
@@ -56,12 +61,35 @@ public:
                              bool enableTools,
                              std::function<void(const std::string& token, bool isThinking)> onToken) const;
 
+    // The answer as it is being written. A server that does not stream, or has no
+    // /v1/chat/completions, gives it in one piece. Stopped by `onText`: not ok,
+    // error "stopped".
+    ChatResult chatStream(const std::vector<ChatMessage>& history, const std::string& systemPrompt,
+                          const OnText& onText) const;
+
     // Quick health check: GET /api/tags or POST /api/show
     bool ping(std::string* outError = nullptr) const;
+    // Model ids from GET /v1/models (OpenAI-compatible) or /api/tags (Ollama).
+    std::vector<std::string> listModels(std::string* outError = nullptr) const;
+
+    // Raw JSON requests (e.g. llama-swap's /v1/systemone decision endpoint,
+    // /v1/models status, /api/models/unload).
+    void setBearer(std::string t) { m_bearer = std::move(t); }
+    bool postJson(const std::string& path, const std::string& body,
+                  std::string& outResponseBody, std::string& outError) const
+    {
+        return httpPost(path, body, outResponseBody, outError);
+    }
+    bool getJson(const std::string& path, std::string& outResponseBody,
+                 std::string& outError) const
+    {
+        return httpGet(path, outResponseBody, outError);
+    }
 
 private:
     std::string m_baseUrl;
     std::string m_model;
+    std::string m_bearer; // Authorization: Bearer <token> when set (llama-swap)
     int m_timeoutMs;
     // endpoint that last worked ("/api/chat" for Ollama,
     // "/v1/chat/completions" for llama.cpp / OpenAI-compatible servers);
@@ -73,7 +101,10 @@ private:
                               bool enableTools,
                               bool stream) const;
     ChatResult parseChatResponse(const std::string& body) const;
+    std::string openAiBody(const std::vector<ChatMessage>& history, const std::string& systemPrompt,
+                           bool enableTools, bool stream) const;
     // low-level HTTP
+    int sendPost(const std::string& path, const std::string& body, std::string& outError) const;
     bool httpPost(const std::string& path, const std::string& body,
                   std::string& outResponseBody, std::string& outError,
                   int* outStatus = nullptr) const;
@@ -82,6 +113,8 @@ private:
 
 // Helpers for ChatUi
 std::string escapeJsonString(const std::string& s);
+// The JSON string that begins at the quote `pos`; false on garbage. `pos` moves past it.
+bool readJsonStringAt(const std::string& json, size_t& pos, std::string& out);
 std::string buildToolDefsJson(); // returns JSON array string for our 4 tools
 bool parseToolCallsFromResponse(const std::string& json, std::vector<ToolCall>& out, std::string& outContent, std::string& outThinking);
 }

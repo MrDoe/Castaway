@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <unordered_set>
 
@@ -20,6 +21,8 @@ void App::collectMicroEmitters(const std::vector<glm::vec3>& emission)
     m_microClusters.clear();
     const size_t n = std::min(m_microFields.size(), m_microOccluders.size());
     for (size_t i = 0; i < n; ++i) {
+        if (i < m_microDark.size() && m_microDark[i])
+            continue; // no power
         const vf::voxel::MicroField& f = m_microFields[i];
         const glm::vec3 origin = m_microOccluders[i].worldOffset + f.origin;
         std::vector<vf::voxel::EmissiveCell> cells;
@@ -45,6 +48,9 @@ void App::collectMicroEmitters(const std::vector<glm::vec3>& emission)
         vf::voxel::clusterEmissiveCells(
             cells, 1, [this](const glm::vec3& p) { return !worldSolidAt(p); }, own);
         m_microClusters.insert(m_microClusters.end(), own.begin(), own.end());
+        if (std::getenv("VF_TRACE_LIGHTS") && !own.empty())
+            spdlog::info("light of {} at ({:.2f},{:.2f},{:.2f})", m_microOccluders[i].layerFile, own[0].pos.x,
+                         own[0].pos.y, own[0].pos.z);
     }
 }
 

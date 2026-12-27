@@ -60,6 +60,16 @@ FetchContent_Declare(meshoptimizer GIT_REPOSITORY https://github.com/zeux/meshop
                      GIT_TAG v1.3 GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(meshoptimizer)
 
+# ---- cgltf (binary glTF models, drawn as meshes) -----------------------------
+FetchContent_Declare(cgltf GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git
+                     GIT_TAG v1.15 GIT_SHALLOW TRUE)
+FetchContent_GetProperties(cgltf)
+if(NOT cgltf_POPULATED)
+    FetchContent_Populate(cgltf)
+    add_library(vf_cgltf INTERFACE)
+    target_include_directories(vf_cgltf SYSTEM INTERFACE ${cgltf_SOURCE_DIR})
+endif()
+
 FetchContent_Declare(miniaudio GIT_REPOSITORY https://github.com/mackron/miniaudio.git
                      GIT_TAG 0.11.21 GIT_SHALLOW TRUE)
 FetchContent_GetProperties(miniaudio)
@@ -70,6 +80,19 @@ if(NOT miniaudio_POPULATED)
     target_link_libraries(vf_miniaudio INTERFACE ${CMAKE_DL_LIBS})
 endif()
 
+# Reads the opening film (H.264 baseline, plain C, Apache 2.0). Only its decoder
+# is built; compiled for speed in every build type, or a debug build stutters.
+FetchContent_Declare(h264bsd GIT_REPOSITORY https://github.com/oneam/h264bsd.git
+                     GIT_TAG 42bcb5d753ad86d84903354bf3c68423c28adb7b)
+FetchContent_GetProperties(h264bsd)
+if(NOT h264bsd_POPULATED)
+    FetchContent_Populate(h264bsd)
+    file(GLOB h264bsd_sources ${h264bsd_SOURCE_DIR}/src/*.c)
+    add_library(vf_h264 STATIC ${h264bsd_sources})
+    target_include_directories(vf_h264 SYSTEM PUBLIC ${h264bsd_SOURCE_DIR}/src)
+    target_compile_options(vf_h264 PRIVATE -w -O3)
+endif()
+
 FetchContent_Declare(vma GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
                      GIT_TAG v3.1.0 GIT_SHALLOW TRUE)
 FetchContent_GetProperties(vma)
@@ -77,15 +100,6 @@ if(NOT vma_POPULATED)
     FetchContent_Populate(vma)
     add_library(vf_vma INTERFACE)
     target_include_directories(vf_vma INTERFACE ${vma_SOURCE_DIR}/include)
-endif()
-
-FetchContent_Declare(doctest GIT_REPOSITORY https://github.com/doctest/doctest.git
-                     GIT_TAG v2.4.12 GIT_SHALLOW TRUE)
-FetchContent_GetProperties(doctest)
-if(NOT doctest_POPULATED)
-    FetchContent_Populate(doctest)
-    add_library(vf_doctest INTERFACE)
-    target_include_directories(vf_doctest INTERFACE ${doctest_SOURCE_DIR})
 endif()
 
 # ---- Dear ImGui -------------------------------------------------------------
@@ -123,21 +137,23 @@ add_library(vf_core STATIC src/core/camera.cpp
                           src/voxel/live_editor.cpp
                           src/voxel/surfelize.cpp
                           src/voxel/micro_field.cpp src/voxel/micro_svo.cpp
-                          src/voxel/micro_behaviour.cpp src/voxel/micro_rig.cpp
+                          src/voxel/micro_behaviour.cpp src/voxel/micro_rig.cpp src/voxel/arm_reach.cpp src/voxel/body_shape.cpp
                           src/voxel/micro_clip.cpp
                           src/voxel/micro_mesh.cpp
                           src/voxel/mesh_lod.cpp
+                          src/voxel/glb_mesh.cpp src/voxel/prop_track.cpp
                           src/voxel/fur_cards.cpp
                           src/voxel/grass_cards.cpp
                           src/voxel/heightmap.cpp src/voxel/worldfile.cpp
                           src/voxel/scenery.cpp
                           src/voxel/picking.cpp src/voxel/editable_world.cpp
-                          src/ai/ollama_client.cpp
-                          src/ai/opencode_client.cpp)
+                          src/ai/ollama_client.cpp src/ai/stream_decoder.cpp
+                          src/ai/opencode_client.cpp src/ai/chat_llm.cpp)
 target_include_directories(vf_core PUBLIC src PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external)
 target_compile_definitions(vf_core PUBLIC
     VOXELFORGE_ASSET_DIR="${VF_ASSET_PATH}")
 target_link_libraries(vf_core PUBLIC vf_glm spdlog::spdlog vf_platform)
+target_link_libraries(vf_core PRIVATE vf_cgltf)
 target_link_libraries(vf_core PRIVATE meshoptimizer)
 
 # ---- game logic (pure: no Vulkan, no window; unit-tested directly) -------------
@@ -145,12 +161,15 @@ add_library(vf_game STATIC src/game/json.cpp
                           src/game/game_data.cpp
                           src/game/player.cpp
                           src/game/game_state.cpp src/game/dig.cpp src/game/settings.cpp
-                          src/game/well.cpp src/game/gamepad.cpp
+                          src/game/well.cpp src/game/gamepad.cpp src/game/sophia_intent.cpp
+                          src/game/sophia_regard.cpp src/game/talk.cpp src/game/memory.cpp src/game/gesture.cpp
+                          src/game/walk_path.cpp
                           src/audio/synth.cpp src/audio/clip.cpp
-                          src/audio/mixer.cpp src/audio/spatial.cpp
-                          src/audio/miniaudio_impl.cpp)
+                          src/audio/mixer.cpp src/audio/spatial.cpp src/audio/room.cpp
+                          src/audio/miniaudio_impl.cpp
+                          src/film/film_reader.cpp)
 target_include_directories(vf_game PUBLIC src)
-target_link_libraries(vf_game PUBLIC vf_core vf_miniaudio)
+target_link_libraries(vf_game PUBLIC vf_core vf_miniaudio PRIVATE vf_h264)
 
 # 3D audio for headphones: the binauraliser of the Spatial Audio Framework (the
 # engine of the SPARTA plug-in; its core is ISC, the GPL modules stay off). It
@@ -181,86 +200,14 @@ if(VF_SPATIAL_AUDIO)
     endif()
 endif()
 
-# ---- heightmap + world assets ---------------------------------------------------
-# Name of the shipped default scenery. Keep in sync with
-# scenery::kDefaultScenery (src/voxel/scenery.hpp) — it is the compile-time
-# fallback; the runtime pointer file and --scenery win over it.
-set(VF_DEFAULT_SCENERY LakesideHamlet)
-add_executable(heightmap_gen tools/heightmap_gen.cpp)
-target_include_directories(heightmap_gen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(heightmap_gen PRIVATE vf_core)
-
-# ---- authoring tools ------------------------------------------------------------
-add_executable(vf_slice tools/scene_slice.cpp)
-target_include_directories(vf_slice PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(vf_slice PRIVATE vf_core)
-
-# Procedural tree generator (space colonization + pipe model). Explicit tool:
-# never wired into the default build; run it to regenerate assets/<name>.vxw.
-add_executable(vf_trees tools/tree_gen.cpp)
-target_include_directories(vf_trees PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(vf_trees PRIVATE vf_core)
-
-# STL/OBJ -> voxel converter. Explicit tool: never wired into the default
-# build; run it to write assets/<name>.vxw from a mesh file.
-add_executable(vf_mesh2vox tools/mesh_to_voxel.cpp)
-target_include_directories(vf_mesh2vox PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(vf_mesh2vox PRIVATE vf_core)
-
-# High-detail micro-voxel object -> a SEPARATE SVO world (own fine lattice).
-# Explicit tool: never wired into the default build or the world bake target.
-add_executable(vf_microvox tools/micro_voxel.cpp)
-target_include_directories(vf_microvox PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(vf_microvox PRIVATE vf_core)
-
-# Offline proof for the MESH-driven micro deformation (skin -> pose -> voxelize
-# -> delta). Explicit tool: never wired into the default build or the tests; run
-# it to measure the rest round-trip and the per-pose delta budget.
-add_executable(vf_micro_mesh_check tools/micro_mesh_check.cpp)
-target_include_directories(vf_micro_mesh_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(vf_micro_mesh_check PRIVATE vf_core)
-
-# Micro field -> MESH exporter: derives a closed STL from the layer's own
-# dense SDF (table-free marching cubes), in the object's Y-up lattice frame.
-# This turns a traced micro object into a raster-owned mesh actor WITHOUT
-# touching its authored .vxw - the non-destructive migration route. Explicit
-# tool.
-add_executable(vf_micro_mesh_export tools/micro_mesh_export.cpp)
-target_include_directories(vf_micro_mesh_export PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(vf_micro_mesh_export PRIVATE vf_core)
-
-# Regenerate a micro mesh's `.skin` from the rig's ONE ownership rule (the
-# capsule test). Explicit tool: the `.skin` is a derived cache, so this is how
-# a rig edit (segment or radius) reaches the body without a scratch script.
-add_executable(vf_micro_skin tools/micro_skin.cpp)
-target_include_directories(vf_micro_skin PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(vf_micro_skin PRIVATE vf_core)
-
-# ---- MCP server -----------------------------------------------------------------
-add_executable(vf_mcp src/ai/mcp_server.cpp)
-target_include_directories(vf_mcp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(vf_mcp PRIVATE vf_core)
-
-# The baker (re)emits the DEFAULT scenery's terrain shell; the baked outputs
-# live inside that scenery folder, which is tracked authored content.
-set(VF_SCENERY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/scenery/${VF_DEFAULT_SCENERY})
-set(VF_HEIGHTMAP_PNG ${VF_SCENERY_DIR}/heightmap.png)
-set(VF_WORLD_LAYERS ${VF_SCENERY_DIR}/world.json
-    ${VF_SCENERY_DIR}/landscape.vxw)
-add_custom_command(OUTPUT ${VF_HEIGHTMAP_PNG} ${VF_WORLD_LAYERS}
-    COMMAND heightmap_gen ${VF_HEIGHTMAP_PNG} ${VF_SCENERY_DIR}/world.vxw
-    DEPENDS heightmap_gen
-    COMMENT "heightmap_gen -> ${VF_DEFAULT_SCENERY}/heightmap.png + landscape.vxw + world.json"
-    VERBATIM)
-add_custom_target(vf_heightmap DEPENDS ${VF_HEIGHTMAP_PNG} ${VF_WORLD_LAYERS})
-
 add_library(vf_rhi STATIC src/rhi/context.cpp src/rhi/resources.cpp src/rhi/swapchain.cpp)
 target_link_libraries(vf_rhi PUBLIC vf_platform vf_vma spdlog::spdlog)
 
-add_library(vf_render STATIC src/render/svo_pass.cpp src/render/taa_pass.cpp src/render/post_pass.cpp src/render/splat_pass.cpp
+add_library(vf_render STATIC src/render/svo_pass.cpp src/render/post_pass.cpp src/render/taa_pass.cpp src/render/studio_ref_pass.cpp src/render/splat_pass.cpp
     src/render/micro_svo_pass.cpp
+    src/render/micro_sun_map.cpp
     src/render/fur_pass.cpp
-    src/render/ssr_pass.cpp src/render/ssao_pass.cpp src/render/volumetric_fog_pass.cpp
+    src/render/ssr_pass.cpp src/render/ssao_pass.cpp
     src/render/motion_blur_pass.cpp src/render/dof_pass.cpp src/render/exposure_pass.cpp src/render/oit_composite_pass.cpp src/render/environment_pass.cpp
     src/render/texture_atlas.cpp src/render/relight_pass.cpp)
 target_include_directories(vf_render PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external)
@@ -276,14 +223,18 @@ file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 
 set(VF_SHADER_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/svo_raymarch.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/post.comp
+    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/taa_resolve.comp
+    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/studio_ref.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/exposure.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/oit_composite.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/taa_resolve.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/splat.vert
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/splat.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_overlay.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_mesh.vert
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_mesh.frag
+    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/glb_mesh.vert
+    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/glb_mesh.frag
+    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/hair_edge.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/fur.vert
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/fur.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/fur_composite.comp
@@ -300,7 +251,6 @@ set(VF_SHADER_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/svo_raymarch.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ssr.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ssao.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ssao_apply.comp
-    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/volumetric_fog.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/motion_blur.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/depth_of_field.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/env_map.comp
@@ -311,7 +261,7 @@ foreach(src_file ${VF_SHADER_SRCS})
     set(out_file ${CMAKE_CURRENT_BINARY_DIR}/shaders/${name}.spv)
     add_custom_command(OUTPUT ${out_file}
         COMMAND ${GLSLANG_VALIDATOR} -V --target-env vulkan1.3 -I${CMAKE_CURRENT_SOURCE_DIR}/shaders -o ${out_file} ${src_file}
-        DEPENDS ${src_file} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_base.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_svo.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_splat.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_surfel.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_irradiance.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_fur.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_shade.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_rig.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_weights.glsl
+        DEPENDS ${src_file} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_base.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_svo.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_splat.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_surfel.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_irradiance.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_fur.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_shade.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_rig.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_weights.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_motion.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/mirror_cut.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sun_map.glsl
         COMMENT "glslangValidator ${name}")
     list(APPEND VF_SHADER_SPVS ${out_file})
 endforeach()
@@ -332,7 +282,11 @@ add_executable(voxelforge
     src/app/world/store_overlay.cpp
     src/app/world/surfel_stream.cpp
     src/app/frame/relight.cpp
-    src/app/world/micro_objects.cpp
+    src/app/world/micro_load.cpp src/app/world/micro_pick.cpp
+    src/app/world/micro_fur.cpp src/app/world/micro_behaviours.cpp
+    src/app/world/micro_studio.cpp
+    src/app/world/studio_lamps.cpp
+    src/app/world/studio_reference.cpp
     src/app/world/lamps.cpp
     src/app/world/ui_settings.cpp
     src/app/textures/texture_bindings.cpp
@@ -343,6 +297,7 @@ add_executable(voxelforge
     src/app/mesh/mesh_import.cpp
     src/app/ui/ui_primitives.cpp
     src/app/ui/gizmo_math.cpp
+    src/app/ui/style.cpp
     src/app/ui/theme.cpp
     src/app/ui/sidebar.cpp
     src/app/ui/panel_edit.cpp
@@ -365,13 +320,31 @@ add_executable(voxelforge
     src/app/frame/run_hotkeys.cpp
     src/app/frame/record_headless.cpp
     src/app/frame/record_interactive.cpp
+    src/app/frame/record_film.cpp
     src/app/frame/record_fx.cpp
     src/app/frame/record_studio.cpp
+    src/app/frame/figure_shade.cpp
+    src/app/frame/record_mirror.cpp
     src/app/frame/selftest.cpp
     src/app/frame/screenshot.cpp
     src/app/frame/profiler.cpp
-    src/app/game/game_mode.cpp
+    src/app/game/game_mode.cpp src/app/game/game_targets.cpp
+    src/app/game/game_save.cpp src/app/game/game_update.cpp
+    src/app/game/sophia_ai.cpp
+    src/app/game/sophia_mind.cpp
+    src/app/game/sophia_tour.cpp
+    src/app/game/sophia_walk.cpp
+    src/app/game/game_room.cpp
+    src/app/game/sophia_swim.cpp
+    src/app/game/sophia_chop.cpp
+    src/app/game/sophia_hands.cpp
+    src/app/game/sophia_bag.cpp
+    src/app/game/sophia_body.cpp
+    src/app/game/sophia_close.cpp
+    src/app/game/player_work.cpp
+    src/app/game/game_chat.cpp src/app/game/game_voice.cpp
     src/app/game/game_hud.cpp
+    src/app/game/game_film.cpp
     src/app/game/game_ui.cpp
     src/app/game/game_script.cpp
     src/app/game/game_audio.cpp
@@ -381,4 +354,3 @@ target_compile_definitions(voxelforge PRIVATE
 target_link_libraries(voxelforge PRIVATE vf_render vf_game vf_core imgui_core
                                          vf_miniaudio)
 add_dependencies(voxelforge vf_shaders)
-add_custom_target(world DEPENDS ${VF_HEIGHTMAP_PNG} ${VF_WORLD_LAYERS})

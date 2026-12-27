@@ -139,12 +139,40 @@ int App::grassCardLayerAt(float x, float z, int /*hintMat*/,
     return -1;
 }
 
+namespace {
+
+// The scenery's "pasture": the ground round every animal of the flock, and what feet have trodden.
+vf::voxel::GrassPasture pastureOf(const std::string& manifest)
+{
+    vf::voxel::GrassPasture out;
+    const auto def = vf::voxel::worldfile::loadPastureTuning(manifest);
+    std::vector<vf::voxel::worldfile::WorldLayer> layers;
+    for (const auto& s : def.trodden)
+        out.grounds.push_back({ s[0], s[1], s[2], s[3] });
+    if (def.flock.empty() || !vf::voxel::worldfile::loadManifest(manifest, layers))
+        return out;
+    for (const auto& l : layers)
+        if (l.enabled && l.behaviour.find("flock " + def.flock) != std::string::npos)
+            out.grounds.push_back({ l.pos[0], l.pos[2], def.radius, def.cut });
+    return out;
+}
+
+} // namespace
+
 bool App::rebuildGrassCards()
 {
     const auto wind = vf::voxel::worldfile::loadWindTuning(m_manifestPath);
     m_furPass.setWind(wind.strength, wind.headingDeg);
+    m_windStrength = wind.strength;
+    m_windHeadingDeg = wind.headingDeg;
     loadTreeCards(); // the trees keep their leaves with the grass switched off
     m_grassCardsOn = (m_renderFlags & (1 << 13)) != 0;
+    // the animation studio's stage is bare: no grass, no trees
+    if (m_studio.active && !m_studio.overWorld) {
+        m_grassCardsCache.clear();
+        m_furPass.setGrassCards({}, {});
+        return true;
+    }
     if (!m_grassCardsOn) {
         m_grassCardsCache.clear();
         m_furPass.setGrassCards({}, m_treeCards);
@@ -154,7 +182,8 @@ bool App::rebuildGrassCards()
     m_grassCardsCache = voxel::buildGrassCards(
         [this](float x, float z, int mat, float& h, int& m) {
             return grassCardLayerAt(x, z, mat, h, m);
-        });
+        },
+        0.15f, 3, nullptr, pastureOf(m_manifestPath));
     const float ms = float(std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - t0).count());
     spdlog::info("foliage cards: full rebuild {} cards ({:.1f} ms) from live ground",
@@ -210,7 +239,7 @@ bool App::rebuildGrassCardsRegion(float x0, float z0, float x1, float z1)
         [this](float x, float z, int mat, float& h, int& m) {
             return grassCardLayerAt(x, z, mat, h, m);
         },
-        0.15f, 3, &region);
+        0.15f, 3, &region, pastureOf(m_manifestPath));
     m_grassCardsCache.insert(m_grassCardsCache.end(), added.begin(), added.end());
     const float ms = float(std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - t0).count());

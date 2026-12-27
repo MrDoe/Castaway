@@ -45,6 +45,7 @@ layout(push_constant) uniform PC {
     vec4 sunDir;
     vec4 misc;
 } pc;
+#include "mirror_cut.glsl"
 
 // shared kernel-tuning UBO: x=buried, y=sigma2, z=quad extent, w=debug mode;
 // uSplat2.x = radius scale (mirrors splat.vert)
@@ -107,7 +108,8 @@ void main()
             const float facing = dot(n, camPos - c);
             const float mat = s.mat_ao.x;
             const bool thinShell = abs(mat - 8.0) < 0.5 || abs(mat - 7.0) < 0.5;
-            const bool collapse = facing < 0.0 && !noCollapse && !thinShell;
+            const bool collapse = (facing < 0.0 && !noCollapse && !thinShell) ||
+                                  beforeMirror(c) <= 0.0;
             if (!collapse) {
                 // conservative sphere frustum test (radii grow with the
                 // runtime scale like the VS quads do)

@@ -5,3 +5,4 @@ __pycache__/
 scenery/last.json
 scenery/*/saves/
 scenery/*/runtime_edits.vxw*
+imgui.ini

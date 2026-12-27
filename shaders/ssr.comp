@@ -94,7 +94,8 @@ void main()
     float hitType = gp.w; // 0 sky, 1 solid, 2 water, 3 tree card
 
     vec3 baseCol = imageLoad(uScene, pix).rgb;
-    if (hitType < 0.5 || hitType > 2.5) { // sky, or a tree's leaf card
+    if (hitType < 0.5 || hitType > 2.5 || // sky, or a tree's leaf card
+        imageLoad(uGNorm, pix).w > 0.5) { // or a surface that says it is matte (glb_mesh.frag)
         imageStore(uOut, pix, vec4(baseCol, 1.0));
         return;
     }

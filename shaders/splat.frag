@@ -134,6 +134,7 @@ bool inBrushVolume(vec3 p, float packedAo)
 
 #include "common_base.glsl"
 #include "common_splat.glsl"
+#include "sun_map.glsl"
 
 void main()
 {
@@ -469,6 +470,10 @@ void main()
         if (surfelIsObject(vMat.w) && surfelBakedSky(vShade.w) < 0.5 && (gRenderFlags & 2) != 0)
             shB = dot(n, kSunDir) > 0.02 ? surfelBakedShadow(vShade.w) * sp.uSplat3.z : 0.0;
         float aoB = ((gRenderFlags & 1) != 0) ? clamp(aoBaked, 0.0, 1.0) : 1.0;
+        const vec2 figure = PASS_MODE == 5 ? vec2(1.0) : figureShade(q, nShade);
+        shB *= figure.x;
+        if (PASS_MODE != 5 && shB > 0.0)
+            shB *= sunMapVis(q, n, 0.0);
         vec3 bentB = normalize(vShade.xyz);
         vec3 albEff = alb;  // the albedo shadeSurfel actually shaded with
         if (PASS_MODE == 5) {
@@ -484,7 +489,7 @@ void main()
             col = alb * (0.45 + 0.55 * shB * aoB);
         } else {
             col = shadeSurfel(q, rd, alb, rr, ro, nShade, bentB, shB, aoB, mId, vShade.w, vMat.w,
-                              albEff);
+                              albEff) * figure.y;
         }
         // The sea bed: pale sand in ripples, as on a reef. Done on the lit colour,
         // because the material's own texture would override an albedo change.
@@ -492,12 +497,40 @@ void main()
                              q.y < kWaterLevel - 0.25 && underWater(q.xz);
         if (seaSand) {
             const float into = smoothstep(0.25, 0.7, kWaterLevel - q.y);
-            const float wave = dot(q.xz, vec2(0.93, 0.37)) * 23.0 +
+            const float near = 1.0 - smoothstep(7.0, 18.0, t); // far detail would shimmer
+            // not swept clean: silt lies in patches, the ripples come and go and run crooked
+            const float silt = smoothstep(0.38, 0.72, 0.6 * vnoise(q.xz * 0.37 + 3.1) + 0.4 * vnoise(q.xz * 1.35 + 9.7));
+            const float scour = smoothstep(0.30, 0.70, vnoise(q.xz * 0.24 + 21.0));
+            const float wave = dot(q.xz, vec2(0.93, 0.37)) * 23.0 + 5.0 * vnoise(q.xz * 0.8) +
                                2.3 * sin(q.x * 1.7 + q.z * 0.6) + 1.6 * sin(q.z * 2.9 - q.x * 0.4);
             const float crest = pow(0.5 + 0.5 * sin(wave), 2.0);
-            const float near = 1.0 - smoothstep(7.0, 18.0, t); // far ripples would shimmer
-            const float luma = dot(col, vec3(0.299, 0.587, 0.114));
-            const vec3 sand = luma * vec3(2.25, 2.15, 1.95) * mix(1.0, 0.80 + 0.45 * crest, near);
+            // the light on the bed's broad shape: the sand picture's own bumps, lit by a low sun,
+            // made sandpaper of it. A little of them stays.
+            const float e = 0.45;
+            const vec3 broad = normalize(vec3(heightAt(q.xz - vec2(e, 0.0)) - heightAt(q.xz + vec2(e, 0.0)), 2.0 * e,
+                                              heightAt(q.xz - vec2(0.0, e)) - heightAt(q.xz + vec2(0.0, e))));
+            const float rough = dot(col, vec3(0.299, 0.587, 0.114));
+            const float even = dot(alb * (skyIrradiance(broad) * (0.12 + 0.14 * aoB) * 1.8 * dayAmbient(0.0) +
+                                          sunCol() * max(dot(broad, kSunDir), 0.0) * shB),
+                                   vec3(0.299, 0.587, 0.114));
+            const float luma = mix(even, rough, 0.22 * near);
+            // (light in the sea comes from all round: what stands close above takes the sun's share too)
+            vec3 sand = luma * vec3(1.95, 1.86, 1.66) * smoothstep(0.0, 0.85, aoB);
+            sand *= mix(1.0, mix(0.96, 0.78 + 0.45 * crest, scour * (1.0 - 0.7 * silt)), near);
+            sand = mix(sand, luma * vec3(0.98, 1.04, 0.80) * (0.85 + 0.3 * vnoise(q.xz * 6.0)), 0.72 * silt);
+            sand *= mix(1.0, 0.86 + 0.28 * vnoise(q.xz * 17.0), near);
+            // pebbles and bits of shell, a few to the square metre
+            const vec2 cell = floor(q.xz / 0.17);
+            const float pick = hashN(cell + 0.5);
+            if (pick > 0.80 && near > 0.0) {
+                const vec2 at = (cell + 0.25 + 0.5 * vec2(hashN(cell + 7.3), hashN(cell + 13.9))) * 0.17;
+                const float turn = 6.2831853 * hashN(cell + 3.7);
+                const vec2 d = mat2(cos(turn), -sin(turn), sin(turn), cos(turn)) * (q.xz - at);
+                const float size = 0.012 + 0.030 * hashN(cell + 29.1);
+                const float in_ = smoothstep(1.0, 0.75, length(d / vec2(size, size * 0.62))) * near;
+                const vec3 bit = pick > 0.955 ? vec3(2.7, 2.5, 2.2) : mix(vec3(0.55, 0.50, 0.42), vec3(0.95, 0.80, 0.62), hashN(cell + 41.0));
+                sand = mix(sand, luma * bit * (0.75 + 0.5 * smoothstep(-size, size, d.y)), in_);
+            }
             col = mix(col, sand, 0.85 * into);
             // towards the end of the world the bed is lost in the water, so it
             // has no straight rim against the open sea (applied after the fog)
@@ -521,8 +554,17 @@ void main()
         col = mix(col, fc, clamp(fog + mist * 0.45, 0.0, 1.0));
     }
 
-    // underwater volumetric when the camera itself is submerged
-    if (gUnderwater) {
+    // Under water nothing above the surface is seen: there one sees the surface from
+    // below (its own splats face upwards and are not drawn from there, so the island
+    // stood clear in front of the sky).
+    const bool aboveSea = gUnderwater && !isWater && q.y > kWaterLevel - 0.004;
+    if (aboveSea) {
+        col = seaFromInside(ro, rd);
+        gAlbedo = vec3(0.0);
+        gLight = col;
+        gRough = 2.0;
+        gRefl = 0.0;
+    } else if (gUnderwater) {
         col = underwaterFog(col, t);
         if (seaRim > 0.0) // into exactly the colour of the open water behind
             col = mix(col, seaFromInside(ro, vec3(rd.x, min(rd.y, 0.0), rd.z)), seaRim);
@@ -643,11 +685,12 @@ void main()
     // PASS_MODE 5 writes alpha into attachment 1 (the reveal target) here, at
     // the shared site, so the standard G-buffer position write cannot clobber
     // the transmittance accumulation.
-    oGPos = (PASS_MODE == 5) ? vec4(alpha) : vec4(q, hitType);
+    // (to the screen-space effects the surface in front of the island is background)
+    oGPos = (PASS_MODE == 5) ? vec4(alpha) : (aboveSea ? vec4(0.0) : vec4(q, hitType));
     // Shading normal for the screen-space effects (SSAO/SSR). Water writes
     // the flat plane normal: SSR's water reflection must stay plane-stable
     // (the ripple normal is a shading-only detail, applied in-shader).
-    oGNorm = vec4(isWater ? vec3(0.0, 1.0, 0.0) : nShade, 0.0);
+    oGNorm = aboveSea ? vec4(0.0) : vec4(isWater ? vec3(0.0, 1.0, 0.0) : nShade, 0.0);
     // Guidance lanes. Never blended (see the declaration comment): the base pass
     // writes them opaquely and the band pass's blend state leaves them alone, so
     // the surviving value is the same fragment's that won the depth test.

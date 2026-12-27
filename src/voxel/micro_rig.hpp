@@ -63,7 +63,33 @@ enum class BoneRole {
     Tail,   // the tail: the back extension
     Neck,   // a link of the front extension BELOW the head (the chain)
     Wing,   // a wing of a flyer (see makeFlyerRig)
+    // The lower part of a leg, below the knee (front) or the hock (hind),
+    // hanging off its Leg. Appended last so the values above keep their
+    // numbers in caches and clips.
+    LowerLeg,
+    // An arm link (upper arm / forearm) of a BIPED GLB actor, hanging off
+    // the chest. Appended last for the same id-stability reason; only the
+    // GLB rig builder creates these (field rigs derive legs, never arms).
+    Arm,
+    // A foot, hanging off its LowerLeg: lets a clip keep soles flat while
+    // the shin angle changes (ankle compensation a rigid shin cannot do).
+    // GLB builder only, appended after arms for id stability.
+    Foot,
+    // A knee helper: a short posterior segment at the knee whose clip
+    // rotation is half the shin bend, carrying the back-of-knee verts that
+    // otherwise pinch between the thigh and shin capsules at deep flexion.
+    // GLB builder only, appended after feet for id stability.
+    Knee,
+    // A biped's hand at the end of its forearm, so a clip can lay the palm
+    // flat. No gait moves it. GLB builder only, appended after the knees.
+    Hand,
+    // A finger's link, hanging off the hand or the link before it: lets a hand
+    // close round a thing. No gait moves it. GLB builder only, the very last.
+    Finger,
 };
+
+// The role's name as the rig override JSON spells it ("leg", "lowerleg", ...).
+const char* boneRoleName(BoneRole r);
 
 struct MicroBone {
     // Stable id, assigned at derivation (index + 1) and preserved across
@@ -112,7 +138,7 @@ struct MicroBone {
 // bones makes it WORSE (17.2x at reach 3.5) - the tail of the blend is doing
 // real work - so the influence list carries every bone, and the shader blends
 // them all.
-inline constexpr int kMicroMaxInfluences = 12;
+inline constexpr int kMicroMaxInfluences = 32;
 inline constexpr float kMicroWeightReach = 3.5f;
 inline constexpr int kMicroWeightFalloff = 4;
 
@@ -133,6 +159,9 @@ struct MicroRig {
     glm::vec3 forward { 0.f, 0.f, 1.f }; // the spine's direction
     float length = 0.f;        // the spine's length
     int legCount = 0;
+    // Bones that all stand by themselves, placed one by one by the program (a
+    // bag and its strap): no gait, but the graphics card keeps its bones.
+    bool loose = false;
 
     bool valid() const { return !bones.empty(); }
     // The bone influences of a point, by the kernel above. THE one skinning
@@ -146,6 +175,11 @@ struct MicroRig {
     // "how much".
     int boneAt(glm::vec3 p) const;
 };
+
+// Move a derived rig to where its object stands. Everything in it that is a
+// POSITION moves together: the gait compares the bones with the centre to tell
+// front from back and left from right.
+void placeMicroRig(MicroRig& rig, glm::vec3 offset);
 
 // Derive a rig from a micro object's field. `field` must be the object's
 // own field (the cells are the object's voxels, in its local frame).

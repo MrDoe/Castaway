@@ -1,21 +1,21 @@
 # Castaway
 
-A small first-person adventure: you are washed ashore on an island with a dark
-lighthouse. It runs on the Voxelforge engine (Vulkan, voxels drawn as surfels).
+A first-person adventure on a lonely island. A sailing trip for a diving lesson ends in a
+storm. You and Sophia, who only wanted to learn to dive, drift ashore in a leaking dinghy.
+There is a lighthouse, but it is dark, and nobody answers.
 
-![The island seen from the sea](docs/images/castaway_evening.jpg)
+Find water and food, make a fire, look around the houses and find out how to get the great
+lamp burning before a ship passes in the night.
 
-![Sheep grazing between the trees](docs/images/castaway_animals.jpg)
+![The island from the sea](docs/images/island.jpg)
 
-| Main menu | Sound options |
+| The opening film | |
 |---|---|
-| ![Main menu](docs/images/castaway_title.jpg) | ![Sound options](docs/images/castaway_options.jpg) |
+| ![On the way to the island](docs/images/film_boat.jpg) | ![The reef in the storm](docs/images/film_reef.jpg) |
 
-![The whole island from above](docs/images/isle_day.jpg)
-
-| The screen while you play | The backpack | The mission book |
+| In the game | | |
 |---|---|---|
-| ![Quest scroll, needs, tool bar](docs/images/castaway_hud.jpg) | ![Tools, satchel and actions](docs/images/castaway_bag.jpg) | ![Missions with their steps](docs/images/castaway_book.jpg) |
+| ![The lighthouse](docs/images/lighthouse.jpg) | ![The cottage](docs/images/cottage.jpg) | ![The camp fire](docs/images/fire.jpg) |
 
 ## Download (Linux x86_64)
 
@@ -39,8 +39,34 @@ Vulkan headers and loader, GLFW's X11/Wayland build packages, and for 3D audio
 OpenBLAS and LAPACKE. Other libraries are downloaded by CMake.
 
 ```sh
+git clone https://github.com/MrDoe/Castaway.git
+cd Castaway
 ./play.sh
 ```
+
+The first call builds the game, later ones only start it. `./play.sh --new-game` starts over,
+`--windowed` stays in a window.
+
+## How to play
+
+- The scroll at the top left shows the next step; `J` opens the mission book with all of them.
+- Look at a thing with the middle of the screen: if you can use it, a prompt with its key appears.
+- Water, food and tiredness are shown at the top right. Water comes from a well you dig on low
+  grass, food from the garden, the palms and the sea.
+- With a fire burning you can cook. Corn goes on a stick and is held into the flames; for soup
+  you need a pot to hang over them.
+- Sophia has her own needs and opinions. Call her with `V`, say something to her with `T`, or
+  look at her and press `E`. Be kind to her.
+- Under **Options** you find picture quality, sound, 3D audio for headphones, the
+  **subtitles** and how much the game helps you on the way.
+- Holding any key for a second skips the opening film.
+
+### Talking freely with Sophia (optional)
+
+The game is complete without it. If you run a language model with an OpenAI-compatible server
+(for example llama.cpp), Sophia can answer whatever you type. The game looks for it at
+`http://127.0.0.1:8080/v1`; address and model can be changed in the chat window. Her answers
+then appear as text.
 
 ## Controls
 
@@ -58,7 +84,9 @@ OpenBLAS and LAPACKE. Other libraries are downloaded by CMake.
 | `J` | the mission book |
 | `L` | torch, once you have one |
 | `Q` | drink from a full bottle |
-| `F` | break open a coconut, or grill corn at a burning fire |
+| `F` | break open a coconut, or grill corn on a stick at a burning fire |
+| `V` | call Sophia |
+| `T` | say something to Sophia |
 | `Esc` | pause menu and options |
 | `F11` | fullscreen on or off |
 

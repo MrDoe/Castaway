@@ -82,10 +82,18 @@ struct MicroWorld {
     // world table - their segments and joints never change, and the gait
     // rewrites only their rotations.
     vec4 bones;
-    MicroBone bone[12];
+    MicroBone bone[32]; // = MICRO_MAX_INFLUENCES
+    // The studio's REFERENCE PROJECTION (studio_reference.cpp): the three rows
+    // of the map from the REST vertex (aPos) to homogeneous picture pixels,
+    // and info = (mix, rest-world camera xyz). mix 0 = off. Mirrors the tail
+    // of MicroWorldRow in micro_svo_pass.cpp.
+    vec4 refRow0;
+    vec4 refRow1;
+    vec4 refRow2;
+    vec4 refInfo;
 };
 layout(std140, set = 0, binding = 7) readonly buffer WorldTable {
-    MicroWorld uWorlds[256]; // = MAX_MICRO_WORLDS = kMicroMaxWorlds
+    MicroWorld uWorlds[320]; // = MAX_MICRO_WORLDS = kMicroMaxWorlds
     ivec4 uWorldInfo; // x = world count, y = finest voxel size (float bits)
 } wt;
 
@@ -116,6 +124,28 @@ layout(push_constant) uniform PC {
     vec4 misc; // x = renderFlags, y = animTime, z = tonemapLook, w = exposure
 } pc;
 
+// A glTF figure's own sun shadow (her hair on her face, her head on her chest):
+// glb_mesh.vert draws the figure into a square tile looking along the sunlight,
+// glb_mesh.frag reads it. The tile's frame comes from the sun alone, so both
+// stages build the same one.
+const float kOwnShadowTile = 2048.0; // texels a side (MicroSvoPass::kOwnShadowTile)
+void ownShadowFrame(vec3 sun, out vec3 r, out vec3 u, out vec3 f)
+{
+    f = -normalize(sun);
+    r = normalize(cross(abs(f.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), f));
+    u = cross(f, r);
+}
+
+// where a point lies in a picture of the sun map: pc.camPos = its centre and half
+// width (render/micro_sun_map.cpp), 48 m deep to each side (sun_map.glsl kSunMapDepth)
+vec4 sunMapPlace(vec3 p)
+{
+    vec3 r, u, f;
+    ownShadowFrame(pc.sunDir.xyz, r, u, f);
+    const vec3 q = p - pc.camPos.xyz;
+    return vec4(dot(q, r) / pc.camPos.w, dot(q, u) / pc.camPos.w, 0.5 + 0.5 * dot(q, f) / 48.0, 1.0);
+}
+
 #include "micro_weights.glsl"
 
 const uint kEmpty = 0xFFFFFFFFu;
@@ -123,7 +153,7 @@ const uint kSolid = 0xFFFFFFFEu;
 const int BRICK_N = 8;
 const int BRICK_WORDS = BRICK_N * BRICK_N * BRICK_N * 2;
 const float kWaterLevel = -0.9;
-const int MAX_MICRO_WORLDS = 256;
+const int MAX_MICRO_WORLDS = 320;
 
 struct MBases {
     uint node;

@@ -33,6 +33,7 @@ layout(push_constant) uniform PC {
     vec4 sunDir;
     vec4 misc; // x=renderFlags, y=animTime, z=tonemapLook, w=exposure
 } pc;
+#include "mirror_cut.glsl"
 
 #include "common_fur.glsl"
 
@@ -51,12 +52,16 @@ layout(location = 7) flat out vec3 vTint;
 layout(location = 8) flat out int vBone;
 layout(location = 9) flat out int vWorld;
 layout(location = 10) flat out float vJit; // per-card tone: clumps are not clones
+layout(location = 11) flat out float vHair; // 0 fur, 1 a hair strand's segment, 2 its tip
+layout(location = 12) flat out vec3 vDir;   // the strand's direction (rest frame)
 
 void main()
 {
     const uint ci = uint(gl_InstanceIndex);
     const int w = furWorldOf(ci);
-    if (w < 0) {
+    vHair = 0.0;
+    vDir = vec3(0.0, 1.0, 0.0);
+    if (w < 0 || ft.uWorlds[max(w, 0)].items.y > 0.5) {
         // Not owned by any object (a stale instance count): collapse the quad.
         gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
         vRest = vec3(0.0); vRestN = vec3(0.0, 1.0, 0.0); vS = 0.0; vUGeo = 0.0;
@@ -77,7 +82,10 @@ void main()
     const float len = max(rootLen.w, 1e-4);
     const float wid = max(dirWidth.w, 1e-4);
     const vec3 n = nrmAlpha.xyz;
-    const int bone = int(shade.w);
+    // shade.w <= -2: a card on a glTF mesh, rigid on bone -2 - shade.w (the
+    // mesh is skinned by its file's weights, not by the kernel below)
+    const bool rigid = shade.w < -1.5;
+    const int bone = rigid ? -2 - int(shade.w) : int(shade.w);
 
     // THE COAT'S WEIGHTS, evaluated ONCE at the card's ROOT: the ribbon's
     // width axis is perpendicular to `dir` in the card's own frame, so all
@@ -85,7 +93,7 @@ void main()
     int bi[MICRO_MAX_INFLUENCES];
     float bw[MICRO_MAX_INFLUENCES];
     int dom;
-    int nb = furBoneWeights(w, root, bi, bw, dom);
+    int nb = rigid ? 0 : furBoneWeights(w, root, bi, bw, dom);
     if (nb == 0 && bone >= 0) {
         // No rig: fall back to the side-car's per-card bone.
         bi[0] = bone; bw[0] = 1.0; nb = 1;
@@ -149,7 +157,7 @@ void main()
     int vbi[MICRO_MAX_INFLUENCES];
     float vbw[MICRO_MAX_INFLUENCES];
     int vdom;
-    int vnb = furBoneWeights(w, rest, vbi, vbw, vdom);
+    int vnb = rigid ? 0 : furBoneWeights(w, rest, vbi, vbw, vdom);
     if (vnb == 0 && bone >= 0) {
         vbi[0] = bone; vbw[0] = 1.0; vnb = 1;
     }
@@ -164,7 +172,9 @@ void main()
     vB = vec4(shade.y, shade.z, curl.x, curl.y);
     vCurlPhase = curl.z;
     vTint = tint.rgb;
-    vBone = bone;
+    vHair = curl.w;
+    vDir = dir;
+    vBone = rigid ? -2 - bone : bone;
     vWorld = w;
     // A per-card tone offset. Every card is a CLUMP, not a clone: real
     // fleece varies from tuft to tuft, and without it the coat reads as one
@@ -183,4 +193,6 @@ void main()
     const vec2 ndc = vec2(vx / (wq * pc.a.x * pc.a.y), -vy / (wq * pc.a.x));
     // leaf.vert's depth, so that a tree card in front hides the fur
     gl_Position = vec4(ndc * wq, wq * wq / (abs(wq) + 1.0), wq);
+    if (beforeMirror(pWorld) <= 0.0) // behind a mirror's glass, in the view it shows
+        gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
 }

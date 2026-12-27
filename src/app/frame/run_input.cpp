@@ -122,7 +122,7 @@ vf::voxel::PickHit App::pickAtWindowPos(double mx, double my)
     const ImVec2 pickDisplay = pickIo.DisplaySize;
     if (pickDisplay.x > 0.f && pickDisplay.y > 0.f)
         fb = glm::ivec2(int(pickDisplay.x), int(pickDisplay.y));
-    const float tanHalf = tanHalfFov60();
+    const float tanHalf = viewTanHalfFov();
     const float aspect = float(fb.x) / float(fb.y);
     const glm::vec3 rd =
         vf::voxel::screenRayDir(mx, my, fb.x, fb.y, tanHalf, aspect,
@@ -455,7 +455,6 @@ void App::processInput(bool textCaptures, bool rotateLiveTest)
                 m_rotateLastMouse = inputMouse;
                 if (!m_rotationStaged)
                     m_rotateDy = m_rotateDx = m_rotateDz = 0.f;
-                m_taaFirstFrame = true;
                 if (getenv("VF_TRACE"))
                     spdlog::info("trackball input: ring={} centre=({:.1f},{:.1f}) radius={:.1f}",
                                  int(m_rotateHandle), m_gizmoCentre.x,
@@ -486,7 +485,6 @@ void App::processInput(bool textCaptures, bool rotateLiveTest)
                     m_rotateHandle = TrackballHandle::None;
                     if (!m_rotationStaged)
                         m_rotateDy = m_rotateDx = m_rotateDz = 0.f;
-                    m_taaFirstFrame = true;
                     spdlog::info("rotate: activated {}", m_rotateLayer);
                 }
             }
@@ -615,7 +613,6 @@ void App::processInput(bool textCaptures, bool rotateLiveTest)
                     m_hasSelection = true;
                     m_moving = true;
                     m_moveLastMouse = inputMouse;
-                    m_taaFirstFrame = true;
                     spdlog::info("move: grabbed {} on axis {}",
                                  m_moveLayer, moveAxisName(m_moveAxis));
                 }

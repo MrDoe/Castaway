@@ -72,6 +72,9 @@ layout(location = 1) in vec3 vWorld; // the posed world point (m)
 layout(location = 2) flat in uint vWord;
 layout(location = 3) in float vAo; // baked occlusion, 1 = open
 layout(location = 4) in float vSun; // a door's baked sun; -1 = none
+layout(location = 5) in vec3 vBefore; // from here to where it was one frame ago (m)
+// for taa_resolve.comp: from a mesh's surface to where it was one frame ago (m); w = 1
+layout(set = 0, binding = 42, rgba16f) uniform writeonly highp image2D uOutMotion;
 
 void main()
 {
@@ -92,6 +95,8 @@ void main()
     const vec3 p = vWorld;
     const vec3 rd = normalize(p - ro);
     gUnderwater = ((gRenderFlags & 8) != 0) && ro.y < kWaterLevel && underWater(ro.xz);
+    if (gUnderwater && p.y > kWaterLevel - 0.004)
+        discard; // above the sea, seen from in it: the surface is in front (splat.frag)
 
     // THE WORLD/MICRO BOUNDARY is the same distance comparison the traced path
     // makes: the main backend already resolved this pixel, and a micro surface
@@ -107,8 +112,19 @@ void main()
     const vec4 gp = imageLoad(uSceneGPos, pix);
     const float sceneT = dot(gp.xyz - ro, rd);
     const bool sceneHasGeometry = !(gp.xyz == vec3(0.0)) && sceneT > 0.0;
+    // A micro hit type (2 = surface, 3 = flame hull) lying within a hand's
+    // width of my own point is this pass's OWN store from one frame ago that
+    // overtook the next frame's snapshot copy (frames overlap in the queue, and
+    // the mesh's imageStores are graphics writes the copy does not wait for).
+    // Ignoring it is free: raster actors are already ordered by the shared
+    // mesh-depth prepass; only the self-tie - which discarded whole bodies for
+    // a frame (the reported Sophia flicker) - goes away. The WATER plane also
+    // carries hit type 2 (common_base) and is real geometry to hide behind, so
+    // a hit sitting on the water level is never treated as a leak.
+    const bool selfLeak = gp.w > 1.5 && abs(gp.y - kWaterLevel) > 1e-3 &&
+                          length(gp.xyz - p) < 0.08;
     const float t = length(p - ro);
-    if (sceneHasGeometry && t >= sceneT - 0.5 * vs)
+    if (sceneHasGeometry && !selfLeak && t >= sceneT - 0.5 * vs)
         discard;
 
     // The REST-POSE normal, from the field's own gradient - the normal the
@@ -177,7 +193,9 @@ void main()
 
     gMeshSun = vSun;
     gMeshAo = vAo;
-    const vec3 col = shadeMicroLit(w, p, vRest, n, rd, alb, rr, mId);
+    vec3 col = shadeMicroLit(w, p, vRest, n, rd, alb, rr, mId);
+    if (gUnderwater) // the water between the eye and it, as for the bed round it
+        col = underwaterFog(col, length(p - ro));
     if (any(isnan(col)) || any(isinf(col))) {
         // DIAGNOSTIC: paint yellow for NaN/Inf (proves the speckle source).
         imageStore(uOutHdr, pix, vec4(1.0, 1.0, 0.0, 1.0));
@@ -189,4 +207,6 @@ void main()
     imageStore(uOutHdr, pix, vec4(col, 1.0));
     imageStore(uOutGPos, pix, vec4(p, 2.0));
     imageStore(uOutGNorm, pix, vec4(n, 0.0));
+    if ((gRenderFlags & (1 << 15)) != 0)
+        imageStore(uOutMotion, pix, vec4(vBefore, 1.0));
 }

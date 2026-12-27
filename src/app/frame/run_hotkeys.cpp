@@ -153,11 +153,6 @@ void App::handleHotkeys(bool textCaptures, bool headlessRun)
                          : next == RenderMode::Dgs  ? "3dgs"
                                                     : "hybrid");
         }
-        if (edge(GLFW_KEY_N, hw)) {
-            m_taaEnabled = !m_taaEnabled;
-            m_taaFirstFrame = true; // never blend stale history on re-enable
-            spdlog::info("TAA -> {}", m_taaEnabled ? "on" : "off");
-        }
         // splat disk size ([ shrink / ] grow), live for the splat backend.
         // On a German layout the '+' keycap sits at the AD12 position, which
         // GLFW reports as RIGHT_BRACKET - so while editing, a '+' press must
@@ -329,10 +324,6 @@ void App::handleHotkeys(bool textCaptures, bool headlessRun)
             m_renderFlags ^= (1 << 7); // texture detail normals
             spdlog::info("detail normals -> {}", (m_renderFlags >> 7) & 1);
         }
-        if (edge(GLFW_KEY_J, hw)) {
-            m_volFogEnabled = !m_volFogEnabled;
-            spdlog::info("volumetric fog -> {}", m_volFogEnabled);
-        }
         if (edge(GLFW_KEY_K, hw)) {
             m_motionBlurEnabled = !m_motionBlurEnabled;
             spdlog::info("motion blur -> {}", m_motionBlurEnabled);
@@ -341,6 +332,8 @@ void App::handleHotkeys(bool textCaptures, bool headlessRun)
             m_dofEnabled = !m_dofEnabled;
             spdlog::info("depth of field -> {}", m_dofEnabled);
         }
+        if (edge(GLFW_KEY_N, hw))
+            requestTaaEnabled(!m_taaEnabled);
         // P toggles the coarse day/night switch (Render panel Sun section).
         // Same sunIsNight() the Night button's highlight uses, read back off
             // m_sunDir rather than a parallel bool, so it agrees with whatever

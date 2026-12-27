@@ -10,14 +10,18 @@
 
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace vf::game {
 
 struct Effect {
-    enum class Kind { Flag, Light, Sun, Sound, Message, Win, Voice, Drink, Eat };
+    enum class Kind { Flag, Light, Dark, Sun, Sound, Message, Win, Voice, Drink, Eat, Stage, Order };
     Kind kind = Kind::Message;
     std::string arg;
+    // Optional conditions (flags): the effect applies only while `when` holds
+    // and only while `unless` does not. Empty = no condition.
+    std::string when, unless;
 };
 
 struct SurfaceDef {
@@ -35,6 +39,16 @@ struct PropDef {
     float yawDeg = 0.f;
     float tiltDeg = 0.f;   // rotation about X; 90 lays a flat object down
     float scale = 1.f;     // size multiplier about the base centre
+    // a drawer, say: slid by `slide` (m, world) once the flag `slideWhen` holds;
+    // a door: turned `swing` degrees about the upright through `hinge` (a lid: about `swingAxis`)
+    glm::vec3 slide { 0.f };
+    std::string slideWhen;
+    float swing = 0.f;
+    glm::vec3 swingAxis { 0.f, 1.f, 0.f }; // its length is of no matter
+    glm::vec3 hinge { 0.f };
+    std::string showWhen; // a flag: out of sight until it holds
+    std::string hideWhen; // a flag: gone once it holds
+    bool held = false;    // out of sight but while somebody holds it up (SophActionDef::dressShow)
 };
 
 // A micro layer of the scenery that is broken until the player repairs it:
@@ -45,6 +59,15 @@ struct MachineDef {
     std::string brokenFile; // micro .vxw, relative to the scenery folder
 };
 
+// Which texture a mesh model shows while the flag holds: other clothes, another
+// condition. `layer` is a manifest layer's name, or the id of a prop or of an
+// item in the hand. The last entry of a layer whose flag holds wins.
+struct VariantDef {
+    std::string layer;
+    std::string variant; // a texture's name in the model file
+    std::string when;    // a flag; empty = always
+};
+
 // The day clock. Without one the sun stays where the scenery puts it.
 struct ClockDef {
     bool enabled = false;
@@ -52,9 +75,17 @@ struct ClockDef {
     float stop = 20.f;             // hours; the evening holds here
     float secondsPerMinute = 3.f;  // real seconds per game minute
     float nightAt = 20.f;          // where a called night ends up (>= stop)
+    float morning = -1.f;          // when he wakes after sleeping at dusk (< 0: there is no next day)
+    bool nightFalls = false;       // the evening does not hold at `stop`: it goes on to nightAt, by itself
 };
 
-// Thirst and hunger. The meters run from 1 (full) to 0, which ends the game.
+// The island's electricity: these micro objects (their files) are lamps on its
+// wires, and stay dark until the flag says that it runs.
+struct PowerDef {
+    std::string when;
+    std::vector<std::string> lamps;
+};
+
 // Diving: how long a breath lasts below the surface, and how fast it comes back above it.
 struct DiveDef {
     bool enabled = false;
@@ -62,11 +93,17 @@ struct DiveDef {
     float recoverSeconds = 3.f;
 };
 
+// Thirst and hunger. The meters run from 1 (full) to 0, which ends the game.
+// Tiredness runs the other way, from 0 (rested) to 1 (worn out), and ends nothing.
 struct NeedsDef {
     bool enabled = false;
     float thirstMinutes = 18.f; // real minutes from the start until empty
     float hungerMinutes = 25.f;
     float refillMinutes = 20.f; // how long a drink or a meal lasts after that
+    float tireMinutes = 45.f;   // real minutes of standing and walking about until worn out
+    float sitMinutes = 5.f;     // ... of sitting until rested again
+    float tireStroke = 0.004f;  // what one stroke of a tool adds
+    float tireWell = 0.f;       // ... and one course of stones laid in the well
     std::string thirstVoice, hungerVoice; // spoken with the warnings
 };
 
@@ -105,6 +142,51 @@ struct FireDef {
     std::vector<std::string> needs; // flags to light it, e.g. "item:torch"
     std::string missing;           // said when one is missing
     std::string region;            // RegionDef of the flames: lit while it burns
+    // The flames themselves, while it burns: a glTF micro file with a flame
+    // hull (tools/player_hands/fire_flame.py), its base centre at flamePos.
+    std::string flame;
+    glm::vec3 flamePos { 0.f };
+    // Smoke from its chimney while it burns (a stove): a glTF micro file with a
+    // smoke hull (tools/player_hands/chimney_smoke.py), its base centre at smokePos.
+    std::string smoke;
+    glm::vec3 smokePos { 0.f };
+    // The pit only: a pot hung over it from three poles (a recipe with "pot").
+    struct Pot {
+        std::string needs;       // the flag to hang it, e.g. "item:pot"; empty: none
+        std::string model, full; // the poles with the empty pot, and with a dish in it
+        std::string flame;       // the lower flames under it
+        std::string steam;       // over it while it simmers
+        glm::vec3 pos { 0.f }, steamPos { 0.f }; // the middle of the models' foot, and the steam's
+        std::string prompt = "Hang the pot over the fire", message;
+    } pot;
+    // Meals held into the flames on a stick (items with "cook").
+    struct Roast {
+        std::vector<std::string> needs;   // flags, e.g. "item:stick"
+        std::string missing, message;     // said without them, and as he begins
+        std::string raw, done;            // the stick with the cob on it: models for the hand
+        float seconds = 8.f;
+        std::string offer;                // prompt: to hold it out to Sophia while he eats it
+        std::vector<std::string> thanks;  // what she says after her bite, in turn
+    } roast;
+    // A log bench on one side of the pit: the direction to it (x, z) and the
+    // height of its top. Without one (zero) people sit on the ground.
+    glm::vec2 seatDir { 0.f };
+    float seatY = 0.f;
+    float seatTop = 0.f; // world height of the bench top: the seated are placed from it
+    // Flags it sets: "done:<flag>" once laid, "<flag>:lit" while it burns
+    // ("fire" for the pit, "stove" for the kitchen stove).
+    std::string flag = "fire";
+    // A stove only: the hinge group (world.json "hinge <group> ...") of the
+    // door that keeps its warmth in; "<flag>:shut" holds while that door is
+    // shut. And where its glow lights the room from while it burns.
+    std::string door;
+    glm::vec3 glow { 0.f };
+    float glowRadius = 0.f; // 0: no light
+    // The companion's wet hair dries once she has sat this long at the fire
+    // (the first time she sits there; 0 = never); she then wears the second
+    // look of her model.
+    float drySeconds = 0.f;
+    std::string dryMessage; // said once, when it has
 };
 
 // A place that can be used again and again (the kitchen's table and barrel).
@@ -121,6 +203,25 @@ struct ChopDef {
     int strikes = 3;              // blows per log
     int need = 9;                 // no more can be carried
     std::vector<SpotDef> blocks;
+    // Logs to split, carried from a pile (game.json chop.logs; absent: the
+    // block always has one) and put on the block one by one. Each splits into
+    // `perRound` pieces of firewood.
+    bool rounds = false;
+    int perRound = 3, carry = 3;
+    std::vector<SpotDef> piles;
+    std::vector<std::string> pileNeeds;
+    std::string pilePrompt = "Take logs", pileMissing, pileFull, noRound;
+    std::string putPrompt = "Put a log on the block"; // ... and what is said to one who strikes before
+    std::string bare = "Put a log on the block first.";
+    std::string leavePrompt = "Leave the axe in the block";
+    // The block this place (x, z) is on; -1: none.
+    int blockAt(glm::vec2 p) const
+    {
+        for (size_t i = 0; i < blocks.size(); ++i)
+            if (glm::distance(p, glm::vec2(blocks[i].pos.x, blocks[i].pos.z)) <= blocks[i].radius)
+                return int(i);
+        return -1;
+    }
 };
 
 struct ItemDef {
@@ -128,6 +229,10 @@ struct ItemDef {
     std::vector<std::string> grants; // abilities: "dig", "compass", "torch"
     std::vector<Effect> effects;
     bool buried = false; // may only be taken once it is dug out
+    std::string until;   // a flag: hidden and not to be had before it holds (a shut drawer)
+    // what it takes to light it (the torch: a lighter), and what is said without
+    std::vector<std::string> lightNeeds;
+    std::string lightMissing;
     std::string note;    // text to read in a panel once taken
     bool meal = false;   // opened with the pickaxe and eaten; hangs again later
     bool cook = false;   // a meal that is grilled at a burning fire instead
@@ -161,35 +266,482 @@ struct EmitterDef {
     std::string when;         // flag it waits for; empty = always
 };
 
+// The sea: a loop heard from the nearest shore, softer the further off it is,
+// and not at all in a house whose doors are shut.
+struct ShoreDef {
+    std::string sound;                    // empty = none
+    float nearDist = 3.f, farDist = 45.f; // full volume .. silent (m)
+    float gain = 0.4f;
+};
+
+// The wind outside: a loop all round him, stronger the higher he stands. It
+// comes and goes, and like the sea it stays outside when the doors are shut.
+struct WindDef {
+    std::string sound;                 // empty = none
+    float gain = 0.12f, highGain = 0.3f; // at the water; `high` metres above it
+    float high = 20.f;
+};
+
 // The scenery's audio. Files are paths inside the scenery folder. A sound name
 // without files keeps the synthesised sound of that name.
 struct AudioDef {
     std::map<std::string, std::vector<std::string>> sounds; // name -> variants
     std::map<std::string, std::string> music;  // "title", "explore", "win"
     std::map<std::string, std::string> voices; // line id -> file
+    std::map<std::string, std::string> spoken; // exact text of a message -> voice id; a message can
+                                               // also name its line itself: "@<voice id>"
+    std::map<std::string, std::string> hints;  // voice id -> what is written beside it (keys to press)
+    struct Line {
+        std::string speaker, words;
+    };
+    std::map<std::string, Line> lines;         // voice id -> its words (audio/lines.json), for subtitles
     std::string intro;                         // line read with the intro text
     // What he says at a moment of play: event name -> voice line ids, taken in turn
     // ("fire_lit", "dive_first", ...; the names the game code calls, see gameSay)
     std::map<std::string, std::vector<std::string>> say;
     std::vector<EmitterDef> emitters;
+    ShoreDef shore;
+    WindDef wind;
+    // How much of a sound a surface swallows (0..1), by its family (SurfaceDef::sound).
+    // Only what is listed makes a room or stops a sound: leaves are not.
+    std::map<std::string, float> absorb;
+};
+
+// What she has to tell him in a scene. The model puts `facts` into her own
+// words; without one the recordings `voice` play and `message` is shown.
+struct SophTellDef {
+    std::string he;                 // what he says to begin with (in his recording)
+    std::string facts;              // "" = the scene has nothing to tell
+    std::vector<std::string> voice;
+    std::string message;
 };
 
 struct InteractDef {
     std::string id, prompt, missing;
     std::string missingVoice; // spoken with `missing`
-    glm::vec3 pos { 0.f };
+    // Words for one need that is the only one missing (flag -> text); with
+    // more missing, or none listed, `missing` is said.
+    std::map<std::string, std::string> missingEach;
+    glm::vec3 pos { 0.f };    // aim point (or the home, when `layer` is set)
+    glm::vec3 to { 0.f };     // a long thing (a log): its other end (default: pos)
     float radius = 1.2f;
     std::vector<std::string> needs; // flags, e.g. "item:gascan"
+    std::vector<std::string> unless; // flags that end it: it is offered no more
     bool dusk = false;              // only once the day has reached its stop
+    std::string restText;           // the rest offer's words here (empty: the lamp's "too early")
+    std::string restNight;          // the same from dusk on, when he sleeps until morning (empty: he cannot)
+    bool enabled = true;            // false: never offered (entry kept in data)
+    // A micro layer of world.json (by NAME) whose object this follows - a
+    // person who walks about, say. The aim point is the object's centre,
+    // wherever it currently stands; `pos` is then only its home.
+    std::string layer;
+    bool repeat = false; // stays usable: done:<id> is not latched
+    // Wins over the close-range typed-chat fallback ("Talk freely"): a
+    // one-shot authored beat (the fire-side courtship, the kiss, the evening
+    // talk) is offered even while she is within chat distance.
+    bool overChat = false;
+    // For Sophia: offered in her choices while the AI chat is there; all else
+    // is then said and done by talking to her.
+    bool withChat = false;
+    // For a person: offered in her choices once these flags hold, even before
+    // `needs` do (choosing it early answers with `missing`).
+    std::vector<std::string> offer;
     std::vector<Effect> effects;
+    SophTellDef tells; // after the effects
+};
+
+// A hinged door that starts locked. Keyed by the `group` in a micro layer's
+// "hinge <group> ..." behaviour, so a lock lives in game.json and the code
+// knows no door by name. `needs` are ordinary flags (e.g. "item:barnkey");
+// until all hold the leaves refuse to open and `missing` is shown.
+struct DoorLockDef {
+    std::string group;
+    std::vector<std::string> needs;
+    std::string missing;
+    std::string missingVoice;
+    std::string unlock; // shown on the first successful opening
+    std::string flag;   // latches that first opening (optional)
 };
 
 // A box of voxels that glows or not: cells of material `lit` inside it are
 // painted `unlit` when a new game starts, and back when the effect fires.
+// One job Sophia does on her own while the player is away (see the work
+// cycle in game_mode): chop wood, fetch water, gather food, tend the fire.
+// Outcomes land through the same state the player's own work uses; the line
+// and message play when she hands the result over on the player's return.
+struct SophWorkDef {
+    std::string id;
+    float everyLo = 0.1f, everyHi = 0.2f; // game-hours between jobs (random)
+    std::vector<std::string> needs;       // flags, like an interactable's
+    std::string uses;                     // a tool there is only one of: not while he has it
+    int wood = 0;                         // logs stacked for the player
+    std::string item;                     // item granted on delivery
+    bool water = false;                   // fills the bottle (or slakes thirst)
+    float fuel = 0.f;                     // layFire worths added at once
+    std::string line;                     // voice id spoken on delivery
+    std::string message;                  // text shown on delivery
+};
+
+// Something Sophia can be asked (or decide) to do. A job has a spot: she walks
+// there, works `seconds`, comes back and hands the outcome over. With `goto`
+// (game.json "goto": true) the place is the whole order: she walks there and
+// waits, facing `face`, until another order calls her away.
+struct SophActionDef {
+    std::string id;
+    std::string hint;                 // told to the model: when to pick it
+    std::vector<std::string> phrases; // plain requests, without a model
+    bool hasSpot = false;
+    bool gotoSpot = false;            // walk there and wait (no work, no return)
+    glm::vec2 spot { 0.f };           // x, z: where she stands to work
+    glm::vec2 face { 0.f };           // x, z: what she turns to
+    float seconds = 6.f;              // time at work
+    float holdSeconds = 0.f;          // goto: wait this long, then return (0 = until another order)
+    std::string clip;                 // her animation while working / waiting there
+    std::string tool;                 // prop model held in her hand on the way and at work
+    std::string carry;                // prop model in her hand on the way back
+    bool toolThere = false;           // `tool` is there: not in her hand on the way
+    // The one thing of this name on the island that the work takes (an item id):
+    // out of his bag or from its place, and back there when she is done.
+    std::string uses;
+    std::string asks;                 // what she says when she takes it from him,
+    std::string without;              // and when he has it after all once she is there
+    // Logs she fetches first ("fetch": the pile) and then splits at the chopping
+    // block at `face`, one after the other (sophia_chop.cpp).
+    int logs = 0;
+    glm::vec2 fetchSpot { 0.f }, fetchFace { 0.f };
+    float fetchSeconds = 3.f;
+    std::string fetchClip, load;      // her motion at the pile; what she carries from it
+    // He comes closer than this (m) while the axe flies: she stops and says so.
+    float warnNear = 0.f;
+    std::vector<std::string> warns;
+    // How a held prop lies in her hand, both ways ("grip"): the place of its
+    // base centre from the wrist (m) and its turn (degrees), in the hand as it
+    // hangs at rest. Without it the prop hangs from the forearm like a tool.
+    bool hasGrip = false;
+    glm::vec3 gripAt { 0.f }, gripTurn { 0.f };
+    std::string gripHand;             // clip whose tracks close her hand round it ("hand")
+    bool here = false;                // done where she stands: no spot, no way there
+    std::string sets;                 // flag that holds once the work is done
+    std::string then;                 // the action she takes up when she is back with him
+    std::string instead;              // taken up in its place while its needs are missing
+    float againMinutes = 0.f;         // real minutes before she takes it up herself again
+    float tires = 0.f;                // what doing it once adds to her tiredness, 0..1
+    std::vector<std::string> needs;   // flags, like an interactable's
+    std::vector<std::string> unless;  // flags that must be absent for her to offer it
+    std::string condition;            // live-state gate: water / food / fire_low / wood_low
+    int wood = 0;
+    int stones = 0;                   // for the well
+    std::string item;
+    bool water = false;
+    float fuel = 0.f;
+    std::string line;                 // voice id at delivery
+    std::string message;              // text at delivery
+    std::string label;                // place orders: her name for this spot, so
+                                      // her location sense can say "near the barn"
+    // Self-agency (sophia-agency-roadmap): when she chooses work herself.
+    std::vector<std::pair<float, float>> hours; // clock windows [lo,hi) in hours she
+                                                // tends to do this (hi<lo wraps;
+                                                // lo==hi is rejected as empty)
+    std::vector<std::string> why;     // lines she says when she takes it up herself
+    std::string arrived;              // line she says once, when she has reached
+                                      // him (the come order: "I'm here — what is it?")
+    bool idleOk = false;              // may be taken up for want of something to do
+    float drive = 1.f;                // base urgency of the need it answers
+    // Her own will: asked for it when she would rather not, she says so and does
+    // not. Reason ("night", "cold", "tired", "again", "mood", "hurt") -> what she says. "needs":
+    // said when its needs are missing and she takes up `instead` first; or one of
+    // its needs by name: said when that one is missing; or one of `unless`: while it holds.
+    std::map<std::string, std::string> refuse;
+    std::string accept;               // what she says to a request for it, without a model
+    // A swim: from the spot along these points (x, z) into the sea and back to
+    // the last of them, on the beach. It wets her hair, which is dry again
+    // after `dryMinutes` (real ones; 0 = only by the fire).
+    std::vector<glm::vec2> swim;
+    float dryMinutes = 0.f;
+    // Changing for the swim: `dressItem` (an item id) she takes from his
+    // backpack first; he holds it up (the towel) while she changes into her
+    // bikini at the spot (the app's "sophia:bikini" flag, game.json
+    // "variants"), and the like again coming ashore. `dressAsk` she says
+    // taking it, `dressMissing` when his pack holds none (no swim then).
+    std::string dressItem, dressAsk, dressMissing;
+    std::string dressShow; // the prop (`held`) he holds up; "" = the item's own
+    // The reasons of `refuse` he can talk her out of, once these flags hold
+    // ("persuade"), and what she says giving in.
+    std::vector<std::string> persuade, persuadeNeeds, persuadeWords;
+    std::string persuaded;
+    std::string stage;                // a moment close with him: kiss, hug, arm (StageKind)
+    bool quiet = false;               // never offered to the model: the game asks for it
+    // Which of her own needs it stills (SophBodyDef::states) -> the flag that
+    // must hold for that ("" = always): the camp fire warms while it burns.
+    std::map<std::string, std::string> eases;
+};
+
+// Her body, like the player's (game.json sophia.body): warmth, tiredness, food
+// and water run while she lives beside him, and she looks after them herself.
+struct SophStateDef {
+    float below = 0.35f; // the state holds under this level (tired: over 1 - below)
+    std::string say;     // when she goes to do something about it
+    std::string without; // when nothing here helps (no fire burns)
+    std::string clip;    // how it shows on her while she stands about
+    std::string she, you; // told to the model, about her and to her
+    std::string inBed;    // tired: to her, while she lies in in the morning
+    std::string woken;    // tired: to her, when he has just woken her
+    std::string wokenSay; // what she says then without a model
+};
+struct SophBodyDef {
+    bool enabled = false;
+    float waterMinutes = 24.f;  // real minutes from full to empty
+    float foodMinutes = 30.f;
+    float tireMinutes = 40.f;   // ... of walking until worn out
+    float sitMinutes = 6.f;     // ... of sitting until rested
+    float dayWarmth = 0.95f, nightWarmth = 0.1f; // where her warmth settles, dry
+    float wetChill = 0.45f;     // and how much lower with wet hair
+    float coolMinutes = 5.f;    // how slowly it gets there; by the fire far quicker
+    float cheerMinutes = 20.f;  // real minutes from the bottom of despair to good spirits
+    float gloomMinutes = 6.f;   // ... and down again, in the dark alone or in real want
+    std::vector<std::pair<float, float>> sleepy; // hour -> what it adds to her tiredness
+    float sleepHours = 10.f;    // hours of sleep from worn out to rested
+    float lieIn = 0.1f;         // over this she stays in bed in the morning
+    std::map<std::string, SophStateDef> states; // cold, tired, hungry, thirsty, desperate
+};
+
+// Her shoulder bag: lost on the beach, looked for, found, looked through, and
+// from then on worn (game.json sophia.bag; src/app/game/sophia_bag.cpp).
+struct SophBagDef {
+    bool enabled = false;
+    std::string model, track;    // the bag, and how it moves in her hands (prop_track.hpp)
+    std::string flag;            // holds once she has it back
+    std::string action;          // the sophia.actions entry that looks for it
+    std::string clip;            // her motion with it, on the track's clock
+    glm::vec2 pos { 0.f };       // x, z: where it lies until then
+    float yawDeg = 0.f;          // which way she faces before it (0 = +z, 90 = +x)
+    std::vector<glm::vec2> search; // where she looks on the way there
+    std::string seen;            // flag: he has shown it to her, so she goes straight to it
+    std::string missed, missedFlag; // said once, near him, that it is gone
+    std::string none, found;     // said on the way: nothing here; there it is
+    std::vector<std::pair<float, std::string>> say; // s into the clip -> line
+    float grab = 0.f, wear = 0.f;  // s into the clip: her hand closes on the strap; it is on her
+    std::string brushOf;         // the action whose tool she takes out of it,
+    float brushFrom = 0.f, brushTo = 0.f; // between these seconds
+    std::vector<std::pair<float, float>> fists; // when her right hand is closed
+    bool hasBed = false;
+    glm::vec3 bedAt { 0.f };     // where it stands while she sleeps in the bed
+    float bedYawDeg = 0.f;
+    std::string without, with;   // told to the model: before and after
+};
+
+// What shows while something is chopped open: models parked until needed.
+struct ChoppingDef {
+    std::string round, roundHalf;
+    std::string coconut, coconutHalf;
+    float blockTop = 0.f; // world height of the chopping block's top
+};
+
+// One way his words can come across to her (sophia_regard.hpp).
+struct SophRegardKind {
+    std::string id;
+    std::string means;              // told to the model: when to choose it
+    std::string noticed;            // told to the model: what she makes of it
+    std::string tired;              // ... and once it wears on her
+    // What it does to her affection, in percent: the 1st, 2nd, ... of late (the
+    // last one repeats), and to the other measures, each time.
+    std::vector<float> points;
+    std::map<std::string, float> moves;
+    std::vector<std::string> words; // read without a model: lower case, as substrings
+    std::vector<std::string> ofHer; // the same, one word each, but only said of her: "you look stunning"
+    bool asks = false;              // ... and only in a question
+    bool sure = false;              // the words settle it, whatever the model says
+    bool toHer = false;             // the model's word for it counts only where he speaks to her, or of her
+    bool once = false;              // it makes up for things only once, until he hurts her again
+};
+// What she measures him by, in percent (affection is always there).
+struct SophMeasureDef {
+    std::string id;
+    float start = 0.f;
+    float fadeMinutes = 0.f; // real minutes from 100 to 0 by itself (0 = it stays)
+};
+struct SophRegardDef {
+    std::vector<SophRegardKind> kinds;
+    std::vector<std::string> her; // what he calls her: "you", "your" (SophRegardKind::ofHer)
+    std::vector<SophMeasureDef> measures;
+    // From `coolAt` percent of this measure up she is cool towards him: short,
+    // at a distance. Time alone does not take it below that. "" = never.
+    std::string coolMeasure;
+    float coolAt = 100.f;
+    std::string coolYou;          // told to the model meanwhile
+    const SophRegardKind* kind(const std::string& id) const
+    {
+        for (const SophRegardKind& k : kinds)
+            if (!id.empty() && k.id == id)
+                return &k;
+        return nullptr;
+    }
+};
+
+struct SophChatDef {
+    std::string system; // persona prompt for the LIVE conversation (Gemma)
+    SophRegardDef regard;
+};
+
+// What becomes of a thing he gives her (game.json sophia.give): the first entry
+// that fits the item counts; one without item, ingredient and meal fits all.
+struct SophGiveDef {
+    std::string item, ingredient;
+    bool meal = false;
+    std::string eases;              // the state of hers it stills: hungry, thirsty, cold
+    bool keep = false;              // he has it still (she only borrows it)
+    bool takes = false;             // a present: hers from then on, though it stills nothing
+    std::string flag;               // holds from then on
+    std::string action;             // the sophia.actions entry she does with it, on her feet
+    std::vector<std::string> lines; // what she says, in turn
+    std::string full;               // ... when she does not need it now
+    std::string unready;            // ... when it cannot be had like this (raw, shut, empty)
+};
+
+// How she keeps up a talk (game.json sophia.talk).
+struct SophTalkDef {
+    float followLo = 8.f, followHi = 14.f;             // s of silence until she may add something
+    float chanceAsked = 0.6f, chanceElse = 0.35f;      // that she does: after a question of hers, else
+    float textWait = 4.f;                              // s a sentence waits for its voice
+    float hears = 12.f;                                // m within which a talk goes on
+    float restSeconds = 25.f;                          // s of silence that end it
+    float feelSeconds = 40.f;                          // s over which a feeling fades from her face
+    std::string chatty, quiet;                         // told to the model, in a good mood and in a low one
+    std::vector<std::string> himWords;                 // one of them: the sentence is about him
+};
+
+// How a feeling sounds and shows (game.json sophia.feelings, by id). Every answer
+// of hers carries one.
+struct SophFeelDef {
+    std::string hint;                // told to the model: when she feels so
+    std::string sound;               // put before the text, for a voice that knows such sounds
+    float voice = 0.55f, pace = 0.5f; // Chatterbox: exaggeration, cfg_weight
+    float smile = 0.f, lids = 1.f;   // 0..1; lids 1 = open
+    float headDown = 0.f;            // degrees
+    float tilt = 0.f;                // degrees her head leans aside as she listens
+    std::string eyes = "him";        // where she looks: him, hold (they do not leave him), down, away
+    bool flirts = false;             // she may flirt while she feels so
+};
+
+// Where she looks in a talk once `flag` holds (game.json sophia.gaze, in rising
+// order), and how she flirts.
+struct SophGazeDef {
+    std::string flag;                     // "" = from the start
+    float listen = 0.85f, speak = 0.65f;  // share of the time her eyes are on him; 1 = always
+    float aside = 1.f;                    // the look aside while she thinks; 0 = none
+    glm::vec2 flirtEvery { 0.f };         // s from one to the next, at random between the two; 0 = never
+    float smile = 0.f, lids = 1.f, tilt = 0.f, dip = 0.f; // of a flirt; tilt in degrees, dip of her eyes in rad
+    float soft = 1.f;                     // size and speed of her gestures
+    bool flirtHand = false;               // every other flirt is a slow hand to her hair
+    float nearTo = 1.6f;                  // m she comes to him as a talk begins ("near")
+};
+
+// What her hands do in a talk (game.json sophia.gestures).
+struct SophGestureDef {
+    std::string id;
+    std::string clip;       // whose arm tracks are laid over her pose; "" = her arm reaches there itself
+    std::string when;       // explains, you, seated, listens, asked, worried, back, laughs, tender, closed
+    std::string from;       // the flag from which on she does it ("" = from the start)
+    float seconds = 1.6f;   // it lasts ("closed": as long as the reason for it)
+    float again = 0.f;      // s before she touches herself (`self`) or him (`within`) again
+    float within = 0.f;     // she touches him: he is no further away than this (m)
+    bool self = false;      // she touches herself
+    bool quick = false;     // at double speed
+};
+bool sophiaGestureKnown(const std::string& when);
+
+// What has happened, told to the model once `flag` holds.
+struct SophStoryDef {
+    std::string flag, text;
+};
+
+struct SophTopicDef {
+    std::string id;   // an interactable id
+    std::string when; // decision-model criteria text for this topic
+    std::string tell; // what there is to tell (empty: the interactable's messages)
+    std::vector<std::string> about; // words that show it has been talked about in the live chat
+};
+
+struct SophAffinityDef {
+    std::string flag;
+    int points = 0;
+};
+
+// A moment Sophia reacts to with her own words (game.json sophia.reactions):
+// `hint` is what the moment is about; `fallback` is her line when no LLM is
+// available. `lines` are voice ids recorded for that fallback text (audio/
+// lines.json), taken in turn and then held on the last, so a repeat beat
+// (the kiss) can have a first, second and settled line. `cooldown` is seconds
+// between repeats of the same reaction.
+struct SophReactionDef {
+    std::string id;
+    std::string hint;
+    std::vector<std::string> needs; // flags
+    std::string fallback;           // authored line (offline / deterministic)
+    std::vector<std::string> lines; // voice ids spoken with the fallback
+    float cooldown = 60.f;
+    std::string gesture;            // optional: nod, look_sea, look_fire, smile, ...
+    bool leans = false;             // she leans on him with it (sophia.leans)
+    std::string feel;               // optional: how she feels about it (sophia.feelings)
+    std::string he;                 // optional: what his words count as (sophia.chat.regard)
+};
+
+// A kiss she leans in for herself once: when the moments named by `needs` hold
+// (and, with `dusk`, the day has reached its stop), while the player is within
+// `near` metres of her, she takes the `action` and says `message`.
+struct SophTourDef {
+    struct Stop {
+        glm::vec3 spot { 0.f };          // where she stands (feet)
+        glm::vec2 face { 0.f };          // x, z: what she looks at
+        std::string line;                // said once he is there too
+        float near = 4.f;                // m: how close that is
+        float hold = 5.f;                // s she stays after it
+        std::vector<std::string> needs, unless;
+    };
+    std::string id, label;               // label: what the place is called
+    glm::vec3 min { 0.f }, max { 0.f };  // both of them in this box: she begins
+    std::vector<std::string> needs, unless;
+    std::vector<Stop> stops;
+};
+
+// On the log beside him she leans on his shoulder of her own accord, when they
+// have sat there quietly for `after` seconds and `needs` hold; not again for
+// `againMinutes`. (game.json sophia.leans)
+struct SophLeanDef {
+    bool enabled = false;
+    std::vector<std::string> needs;
+    float after = 12.f;
+    float againMinutes = 4.f;
+    std::string noticed; // what she is told has just happened
+    std::string measure; // she trusts him that far ("trust:high") from `at` percent
+    float at = 0.f;      // of this measure up (chat.measures)
+    std::vector<std::string> lapNeeds; // with these she lies down with her head on his lap,
+    float lapAfter = 20.f;             // so long (s) after she leaned on him
+};
+
+struct SophKissDef {
+    bool enabled = false;
+    std::string action = "kiss";    // the sophia.actions entry she takes
+    std::vector<std::string> needs; // flags, like an interactable's
+    bool dusk = false;              // only once the day has reached its stop
+    float near = 4.f;               // metres from him
+    std::string message;            // shown as she leans in
+    std::string voice;              // voice id spoken as she leans in ("" = none)
+};
+
 struct RegionDef {
     std::string id;
     glm::vec3 min { 0.f }, max { 0.f };
     int lit = -1, unlit = -1;
+};
+
+// Something that happens by itself, once, when he comes into the box and the flags
+// hold ("done:<id>" from then on): the lanterns on the lighthouse stair going out.
+struct MomentDef {
+    std::string id;
+    glm::vec3 min { 0.f }, max { 0.f }; // where his feet are
+    std::vector<std::string> needs, unless;
+    std::vector<Effect> effects;
 };
 
 // A shape painted onto the ground at a new game (marks a buried item): an X
@@ -212,12 +764,39 @@ struct MissionDef {
 
 // What can be cooked at the burning fire from the ingredients carried.
 struct RecipeDef {
-    bool enabled = false;
     std::string name;
     std::map<std::string, int> needs; // ingredient kind -> how many
     bool water = false;               // also a full bottle, emptied by the cooking
+    std::vector<std::string> with;    // flags of what it is cooked in, e.g. "item:pan"; kept
+    std::string missing;              // the hint at the fire when only that is not there
+    bool pot = false;                 // at the pit it simmers in the pot over the flames ...
+    float simmer = 20.f;              // ... for so many seconds
+    std::string start, ready;         // said as it goes on, and when it is done
+    std::string flag = "cooked";      // cooking it sets "done:<flag>"
     std::string message;              // shown when it is cooked and eaten
     std::string voice;
+};
+
+// How the game helps him find the next step (game.json guidance), by the level
+// he chose in the options (settings.hpp Guidance).
+struct GuideDef {
+    float stuckSeconds = 240.f; // so long at one step and the compass points the way
+    float glint = 7.f;          // m: the gold mark over a thing in reach of the eye
+    float glintLess = 3.f;      // ... when he wants to look for himself
+};
+
+// Rain water in an open barrel: some bottles full, then it is empty for good,
+// and the well has to be dug.
+struct RainDef {
+    bool enabled = false;
+    glm::vec3 pos { 0.f };
+    float radius = 0.5f;
+    int bottles = 6;                 // drawn by him or by her
+    std::string mission;             // the one he follows once it is empty ("" = he keeps his)
+    std::string last;                // told with the last bottle
+    std::string low;                 // told while no more than two are left
+    std::string empty;               // told at the empty barrel
+    std::string holds, dry, well;    // told to the model: how it stands with the water
 };
 
 struct ObjectiveDef {
@@ -228,44 +807,123 @@ struct ObjectiveDef {
     glm::vec3 marker { 0.f };   // compass target
 };
 
+// The film before a new game: paths inside the scenery folder. Without the
+// files the page with the player's name tells the story instead.
+struct FilmDef {
+    std::string pictures; // raw H.264, baseline profile ("" = no film)
+    std::string sound;
+    float rate = 24.f;    // pictures a second
+};
+
 struct GameData {
     std::string title = "Game";
     std::string intro;
+    FilmDef film;
     glm::vec3 spawn { 0.f };
     float spawnYawDeg = 0.f;
     PlayerParams player;
     float reach = 2.8f;
+    // Nothing is carried without this flag (the backpack): its item excepted.
+    std::string carryNeeds, carryMissing;
     float digDiameter = 0.7f;
     float pickDiameter = 0.45f; // one blow of the pickaxe (m)
     std::string animalRefusal = "I don't do things like that.";
     std::vector<SurfaceDef> surfaces;
     std::vector<PropDef> props;
     std::vector<MachineDef> machines;
+    std::vector<VariantDef> variants;
     ClockDef clock;
+    PowerDef power;
     NeedsDef needs;
     DiveDef dive;
     QuarryDef quarry;
     WellDef well;
     ChopDef chop;
     FireDef fire;
+    FireDef stove; // the kitchen stove: same rules, its own logs and burn time
     std::vector<Climbable> climbables;
     SpotDef table, barrel;
+    RainDef rain;
     std::vector<ItemDef> items;
     std::vector<InteractDef> interactables;
+    std::vector<MomentDef> moments;
+    std::vector<DoorLockDef> doorLocks; // hinged door groups that start locked
+    std::vector<SophWorkDef> sophiaWork;
+    std::vector<SophAffinityDef> sophiaAffinity;
+    std::vector<SophReactionDef> sophiaReactions; // game.json sophia.reactions
+    std::vector<SophTopicDef> sophiaTopics;
+    std::vector<SophStoryDef> sophiaStory; // game.json sophia.story, in the order it happens
+    std::vector<SophGiveDef> sophiaGive;     // game.json sophia.give
+    std::string sophiaCoolMessage;           // affinity.coolMessage: a tier is lost again
+    SophTalkDef sophiaTalk;
+    std::vector<SophGestureDef> sophiaGestures;
+    std::vector<SophGazeDef> sophiaGaze; // "" first; empty = her eyes wander as they always did
+    std::map<std::string, SophFeelDef> sophiaFeelings; // game.json sophia.feelings
+    SophChatDef sophiaChat; // live-conversation persona (game.json sophia.chat)
+    std::vector<SophActionDef> sophiaActions; // game.json sophia.actions
+    std::vector<SophTourDef> sophiaTours;     // game.json sophia.tours
+    SophBagDef sophiaBag;                     // game.json sophia.bag
+    SophBodyDef sophiaBody;
+    SophKissDef sophiaKiss;                   // game.json sophia.kissInitiation
+    SophLeanDef sophiaLeans;
+    std::string sophiaBedTaken;               // game.json sophia.bedTaken: she has the bed to herself
+    // A note she leaves him when a tier of the affinity is first reached
+    // (game.json sophia.affinity warmMessage / closeMessage / inloveMessage).
+    std::string sophiaWarmMessage, sophiaCloseMessage, sophiaLoveMessage;
+    // She speaks up of her own accord every [min, max] seconds while the
+    // player is within `near` metres (game.json sophia.initiative).
+    float sophiaTalkMin = 60.f, sophiaTalkMax = 150.f, sophiaTalkNear = 30.f;
+    // Farther off than that she calls him, by his name (game.json sophia.call).
+    struct Call {
+        float near = 0.f, far = 0.f;           // m between which she calls; far 0 = never
+        float min = 45.f, max = 100.f;         // s between two calls
+        float voiceNear = 7.f, voiceFar = 60.f; // a call carries farther than talk
+        std::vector<std::string> lines;        // "{name}" stands for his name
+        std::vector<std::string> unnamed;      // when he has not told it
+    } sophiaCall;
+    std::string callWords(const std::string& name, unsigned pick) const;
+    std::vector<std::string> sophiaMoods; // what may be on her mind, one per remark
+    // What may be on her mind once she is warm / close / in love with him
+    // (game.json sophia.initiative.tiers.<tier>.moods and its `.seated.moods`);
+    // replaces the plain list while the tier holds.
+    std::map<std::string, std::vector<std::string>> sophiaTierMoods;
+    std::map<std::string, std::vector<std::string>> sophiaSeatedTierMoods;
+    // Sitting together (at the start, at the fire) she talks more often and of
+    // other things (game.json sophia.initiative.seated).
+    float sophiaSeatedMin = 14.f, sophiaSeatedMax = 32.f;
+    std::vector<std::string> sophiaSeatedMoods;
+    ChoppingDef chopping; // game.json chopping
+    // A new game begins with the player sitting beside her (game.json opening).
+    bool openingSits = false;
+    glm::vec2 openingSeat { 0.f }; // x, z
+    float openingYawDeg = 0.f;
+    float openingTalkAfter = 4.f; // seconds until the first talk begins by itself
+    int sophiaWarmAt = 2, sophiaCloseAt = 5, sophiaLoveAt = 8;
     std::vector<RegionDef> regions;
     std::vector<MarkDef> marks;
+    GuideDef guide;
     std::vector<ObjectiveDef> objectives;
     std::vector<MissionDef> missions;
-    RecipeDef recipe;
+    std::vector<RecipeDef> recipes;
+    // The fewest of an ingredient that a recipe asks for (1: none does).
+    int ingredientNeed(const std::string& kind) const;
     AudioDef audio;
 
     const ItemDef* item(const std::string& id) const;
     const ItemDef* itemForProp(const std::string& propId) const;
     const PropDef* prop(const std::string& id) const;
     const InteractDef* interactable(const std::string& id) const;
+    const DoorLockDef* doorLock(const std::string& group) const;
     const RegionDef* region(const std::string& id) const;
     const SurfaceDef* surface(int mat) const;
     const MissionDef* mission(const std::string& id) const;
+    // Is this voice line Sophia's? Hers are named sophia..., or are the lines
+    // of her reactions.
+    bool sophiaSpeaks(const std::string& voiceId) const;
+    // The voice line a message stands for ("@id", or by its exact text), "" = it is only written.
+    std::string lineOf(const std::string& message) const;
+    // A message in words: those of its line for "@id".
+    std::string words(const std::string& message) const;
 };
 
 bool parseGameData(const std::string& text, GameData& out, std::string& err);

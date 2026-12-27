@@ -1,0 +1,55 @@
+#version 460
+// The animation studio's reference compare: composites the reference picture
+// over the finished studio frame (LDR 8-bit, display space) as an overlay, a
+// wipe or an absolute difference. Dispatched by StudioRefPass after the post
+// pass, studio only. One pixel in, one pixel out; pixels outside the picture
+// keep the render.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba8) uniform image2D uOut;
+layout(set = 0, binding = 1) uniform sampler2D uRef;
+// G-buffer mask: alpha (w) is the hit type; > 0.5 means surface (character).
+layout(set = 0, binding = 2) uniform sampler2D uMask;
+
+layout(push_constant) uniform PC {
+    vec4 extentMode; // x = extent w, y = extent h, z = mode (1 overlay, 2 diff, 3 wipe, 4 match), w = gain
+    vec4 map;        // xy = picture = screen * xy + zw ; zw = offset
+    vec4 params;     // x = wipe (fraction of width), y = alpha, z = picture w, w = picture h
+    vec4 region;     // only this part of the picture (xy = x0,y0, zw = x1,y1, picture px; 0 = all)
+} pc;
+
+void main()
+{
+    const ivec2 ip = ivec2(gl_GlobalInvocationID.xy);
+    if (float(ip.x) >= pc.extentMode.x || float(ip.y) >= pc.extentMode.y)
+        return;
+    const vec2 pix = vec2(ip) + 0.5;
+    const vec2 pic = pix * pc.map.xy + pc.map.zw;
+    const vec2 uv = pic / vec2(pc.params.z, pc.params.w);
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))))
+        return;
+    if (pc.region.z > 0.0 && pc.region.w > 0.0 &&
+        (pic.x < pc.region.x || pic.y < pc.region.y || pic.x >= pc.region.z || pic.y >= pc.region.w))
+        return; // a target picture pasted into a wider frame: only its own crop
+    const vec4 base = imageLoad(uOut, ip);
+    const vec3 photo = texture(uRef, uv).rgb;
+    const int mode = int(pc.extentMode.z + 0.5);
+    vec3 c = base.rgb;
+    if (mode == 1) {
+        c = mix(c, photo, clamp(pc.params.y, 0.0, 1.0));
+    } else if (mode == 2) {
+        c = clamp(abs(c - photo) * pc.extentMode.w, 0.0, 1.0);
+    } else if (mode == 3) {
+        // the render left of the split, the photograph right of it
+        if (pix.x > pc.params.x * pc.extentMode.x)
+            c = photo;
+    } else if (mode == 4) {
+        // Exact reference match over the rendered subject only: the photo is
+        // already display-referred sRGB and this pass runs after tonemap, so
+        // copying it here avoids relighting/tone-mapping it twice. The G-buffer
+        // alpha is the hit type (0 background, 1-3 micro/mesh/fur surfaces).
+        if (texelFetch(uMask, ip, 0).w > 0.5)
+            c = photo;
+    }
+    imageStore(uOut, ip, vec4(c, base.a));
+}

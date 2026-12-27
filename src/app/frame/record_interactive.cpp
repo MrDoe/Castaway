@@ -11,6 +11,8 @@
 #include "app/ui/gizmo_math.hpp"
 #include "app/ui/ui_primitives.hpp"
 
+#include <chrono>
+#include <thread>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -34,6 +36,52 @@ int App::frameRenderFlags() const
     return m_renderFlags | (inSea ? 65536 : 0);
 }
 
+bool App::presentInteractiveFrame(FrameSync& fr, VkSemaphore acquired, uint32_t imgIdx)
+{
+    if (m_screenshotPending)
+        recordScreenshotCopy(fr.cmd, m_swapchain.image(imgIdx));
+
+    vf::transitionImage(fr.cmd, m_swapchain.image(imgIdx), VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE);
+    vkEndCommandBuffer(fr.cmd);
+
+    VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    VkSubmitInfo si { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    si.waitSemaphoreCount = 1;
+    si.pWaitSemaphores = &acquired;
+    si.pWaitDstStageMask = &waitStage;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &fr.cmd;
+    si.signalSemaphoreCount = 1;
+    si.pSignalSemaphores = &m_presentSems[imgIdx];
+    waitPreviousSubmit();
+    if (vkQueueSubmit(m_ctx.graphicsQueue(), 1, &si, fr.inFlight) != VK_SUCCESS) {
+        spdlog::critical("vkQueueSubmit failed");
+        return false;
+    }
+    m_lastSubmitSlot = int32_t(m_frameIdx % kMaxFramesInFlight);
+
+    if (getenv("VF_TRACE")) fprintf(stderr, "[f%llu] submitted\n", (unsigned long long)m_frameIdx);
+    if (m_screenshotPending)
+        saveScreenshot();
+    VkPresentInfoKHR pi { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+    pi.waitSemaphoreCount = 1;
+    pi.pWaitSemaphores = &m_presentSems[imgIdx];
+    pi.swapchainCount = 1;
+    pi.pSwapchains = m_swapchain.handlePtr();
+    pi.pImageIndices = &imgIdx;
+    VkResult pres = vkQueuePresentKHR(m_ctx.graphicsQueue(), &pi);
+    reportFrameResult(pres, "present", m_frameIdx);
+    forceFrameResults(m_frameIdx);
+    if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR)
+        handleResize();
+    return true;
+}
+
 // Interactive mode: acquire a swapchain image, record the visible scene, run
 // TAA, draw the HUD, submit and present. Dedicated acquire semaphore per
 // swapchain image: avoids the NVIDIA/X11 present deadlock seen with per-frame-
@@ -43,7 +91,7 @@ int App::frameRenderFlags() const
 int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
 {
     const Args& args = m_args;
-    const float tanHalfFov = tanHalfFov60();
+    const float tanHalfFov = viewTanHalfFov();
     // Only reached on an interactive frame, but the TAA guard below still reads
     // the flag, so bind it rather than silently dropping the condition.
     const bool headlessRun = fx.headlessRun;
@@ -88,11 +136,28 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
     };
     profMark(0);
 
-    // TAA sub-pixel jitter: the Halton (2, 3) sequence of eight points, within half a pixel,
-    // as a small turn of the whole camera. A turn rather than a shift of one vector keeps
-    // the basis orthonormal, so the rays, the vertex projections and the reprojection agree.
+    if (m_game.active && m_game.screen == GameScreen::Film) {
+        recordFilmFrame(fr.cmd, imgIdx);
+        for (uint32_t mark = 1; mark < kProfMarks; ++mark)
+            profMark(mark); // (or its times would be read without having been written)
+        if (!presentInteractiveFrame(fr, acquireSem, imgIdx))
+            return 1;
+        ++m_frameIdx;
+        // nothing here changes more than 24 times a second
+        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        return kFrameDone;
+    }
+
     glm::vec3 camR = m_camera.right(), camU = m_camera.up(), camF = m_camera.forward();
-    m_taaJitterOn = m_taaEnabled && !fx.headlessRun && !m_studio.active;
+    // TAA sub-pixel jitter: the Halton (2, 3) sequence of eight points, within
+    // half a pixel, as a small TURN of the whole camera. A turn rather than a
+    // shift of one vector keeps the basis orthonormal, so the rays, the vertex
+    // projections and the reprojection all agree. Headless captures and the
+    // studio stay unjittered: reference shots must remain deterministic and
+    // byte-reproducible.
+    m_taaActive = m_taaEnabled && (!headlessRun || m_taaInTests) && !m_studio.active &&
+                  m_taaResolved.img && m_taaHistory[0].img && m_taaHistory[1].img;
+    m_taaJitterOn = m_taaActive;
     if (m_taaJitterOn) {
         const auto halton = [](uint32_t i, uint32_t base) {
             float f = 1.0f, r = 0.0f;
@@ -111,7 +176,7 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
         const glm::vec3 r = glm::normalize(camR - f * glm::dot(camR, f));
         m_taaFwd = f;
         m_taaRight = r;
-        m_taaUp = glm::normalize(glm::cross(r, f)); // the engine's convention: up = right x forward
+        m_taaUp = glm::normalize(glm::cross(r, f)); // engine convention: up = right x forward
         camF = m_taaFwd;
         camR = m_taaRight;
         camU = m_taaUp;
@@ -126,11 +191,17 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
                        float(m_offscreen.extent.width), float(m_offscreen.extent.height));
     push.b = glm::vec4(m_pushB.x, m_pushB.y, m_pushB.z, float(m_frameIdx % 1024));
     push.sunDir = m_sunDir;
-    push.misc = glm::vec4(float(frameRenderFlags()), m_animTime, float(m_tonemapLook), m_exposure);
+    // Bit 15 = "TAA card-position write": the fur/grass/leaf composite emits
+    // its TAA-only position target only under this bit, so headless and TAA-off
+    // frames keep their exact old cost and output.
+    push.misc = glm::vec4(float(frameRenderFlags() |
+                                 (m_taaActive ? (1 << 15) : 0)),
+                          m_animTime, float(m_tonemapLook), m_exposure);
     // buried camera (inside solid): render shells two-sided this frame.
     // The interactive camera is ejected from deep inside the heightfield here;
     // headless --cam placement stays untouched (tests rely on exact cams).
     updateBuriedProbe(!headlessRun);
+    placeFigureShade(fr.cmd, push);
 
     // splat raster or ray-march -> HDR + G-buffer --------------------
     // The STUDIO is its own path: no world backend, no water, no
@@ -146,6 +217,7 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
     if (m_renderMode != RenderMode::Svo) {
 
         relightShadows(fr.cmd, push);
+        recordMirrorView(fr.cmd, push);
         vf::transitionImage(fr.cmd, m_hdr.img, VK_IMAGE_ASPECT_COLOR_BIT,
                             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                             VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
@@ -174,7 +246,8 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
                                      ? m_oitEdgeOpacity
                                      : 0.0f);
         m_splatPass.record(fr.cmd, push,
-                           { m_offscreen.extent.width, m_offscreen.extent.height });
+                           { m_offscreen.extent.width, m_offscreen.extent.height },
+                           uint32_t(m_frameIdx % kMaxFramesInFlight));
     } else {
     vf::transitionImage(fr.cmd, m_hdr.img, VK_IMAGE_ASPECT_COLOR_BIT,
                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
@@ -191,7 +264,7 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
                         VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                         VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-    m_svoPass.record(fr.cmd, push);
+    m_svoPass.record(fr.cmd, push, uint32_t(m_frameIdx % kMaxFramesInFlight));
     }
     // --mode 3dgs: accumulate all surfels (no depth rejection) into the OIT
     // targets, then composite into m_hdr with transmittance. The standard
@@ -303,6 +376,8 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
     // against the lake plane in front of it and one sunk on the bed loses to
     // it, with no depth attachment and no change to either pass. Runs for both
     // render modes, after the barrier above has made the images readable.
+    if (m_taaActive)
+        m_microSvoPass.clearMotion(fr.cmd);
     if (!m_microSvoPass.empty()) {
         m_microSvoPass.record(fr.cmd, push, uint32_t(m_frameIdx % kMaxFramesInFlight));
         // Src must include FRAGMENT: the mesh worlds' raster fragments write
@@ -323,15 +398,19 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
     // objects. It reads the G-buffer the micro overlay just wrote (the
     // depth reference) and composites into the same HDR image, so it
     // runs after the overlay and before the post pass. A no-op when
-    // no object carries fur.
-    if (!m_furPass.empty()) {
+    // no object carries fur - EXCEPT on a TAA frame, where the pass must
+    // still run to clear the card-position target (stale positions would
+    // reproject into the resolve).
+    if (!m_furPass.empty() || m_taaActive) {
         m_furPass.record(fr.cmd, push);
         // The cards are a RASTER draw and the composite is a dispatch, so both
         // stages can have pending stores here.
         VkMemoryBarrier2 mb3 { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
         mb3.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
-                           VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        mb3.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                           VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                           VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        mb3.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+                            VK_ACCESS_2_TRANSFER_WRITE_BIT;
         mb3.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         mb3.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
         VkDependencyInfo di3 { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
@@ -339,6 +418,9 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
         di3.pMemoryBarriers = &mb3;
         vkCmdPipelineBarrier2(fr.cmd, &di3);
     }
+    // her hair's edge, over the fur and foliage cards drawn behind it
+    if (!m_microSvoPass.empty())
+        m_microSvoPass.recordHairEdge(fr.cmd, push);
     // post pass reads HDR/G-buffer, writes LDR offscreen ---------------
     vf::transitionImage(fr.cmd, m_offscreen.img, VK_IMAGE_ASPECT_COLOR_BIT,
                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
@@ -353,91 +435,89 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
         profMark(2);
         if (m_autoExposure)
             m_expoPass.record(fr.cmd, uint32_t(push.a.z), uint32_t(push.a.w), push);
-        m_postPass.record(fr.cmd, push, m_skyHdrGain);
+        m_postPass.record(fr.cmd, push, uint32_t(m_frameIdx % kMaxFramesInFlight),
+                          m_skyHdrGain);
     } else {
         if (m_autoExposure)
             m_expoPass.record(fr.cmd, uint32_t(push.a.z), uint32_t(push.a.w), push);
-        m_postPass.record(fr.cmd, push, m_skyHdrGain);
+        m_postPass.record(fr.cmd, push, uint32_t(m_frameIdx % kMaxFramesInFlight),
+                          m_skyHdrGain);
         profMark(2);
-        // photorealism toggles (G/H/J/K/L) run here so they affect what you
-        // see; TAA resolves the effected image afterwards
+        // photorealism toggles (G/H/K/L) run here so they affect what you see
         recordPhotorealism(fr.cmd, push);
     }
     profMark(3);
     }
 
-    // TAA resolve (interactive only, not for headless tests) ----------
-    VkImage taaSrc = m_offscreen.img;
-    VkImageLayout taaSrcLayout = VK_IMAGE_LAYOUT_GENERAL;
-    VkPipelineStageFlags2 taaSrcStage =
-        VkPipelineStageFlags2(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-    VkAccessFlags2 taaSrcAccess =
-        VkAccessFlags2(VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-    if (m_taaEnabled && !headlessRun && !m_studio.active) {
-        // current -> SHADER_READ for TAA
-        vf::transitionImage(fr.cmd, m_offscreen.img, VK_IMAGE_ASPECT_COLOR_BIT,
-                            taaSrcLayout, VK_IMAGE_LAYOUT_GENERAL,
-                            taaSrcStage, taaSrcAccess,
-                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-        // Ping-pong: read history from idx, write resolved into the OTHER
-        // buffer, then make that the read buffer next frame (exact 1-frame
-        // history, no stale/garbage read).
+    // ---- TAA resolve (interactive only) --------------------------------
+    // The post pass and the LDR photorealism effects have written the final
+    // frame into m_offscreen; the resolve reprojects it against last frame's
+    // RESOLVED image (history ping-pong) with the previous frame's jittered
+    // camera basis, and blends the sub-pixel jittered samples of 8 frames
+    // into one antialiased image. Everything after this blits the resolved
+    // image instead of the raw post-pass output.
+    VkImage blitSrc = m_offscreen.img;
+    if (m_taaActive) {
+        // post/fx compute wrote offscreen; TAA compute reads it.
+        VkMemoryBarrier2 mbT { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+        mbT.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        mbT.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        mbT.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        mbT.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+        VkDependencyInfo diT { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        diT.memoryBarrierCount = 1;
+        diT.pMemoryBarriers = &mbT;
+        vkCmdPipelineBarrier2(fr.cmd, &diT);
         const uint32_t hidx = uint32_t(m_taaHistoryIdx);
-        const uint32_t widx = hidx ^ 1u;
-        VkImageView histView = m_taaHistory[hidx].view;
-        // history already in GENERAL from previous frame's copy, make it readable
-        // (first frame history is undefined but TAA handles firstFrame)
-        m_taaPass.updateDescriptors(m_offscreen.view, histView, m_taaResolved.view, m_gpos.view);
-        // history -> SHADER_READ (if not first frame, already GENERAL)
-        // resolved -> GENERAL for write
-        vf::transitionImage(fr.cmd, m_taaResolved.img, VK_IMAGE_ASPECT_COLOR_BIT,
-                            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-                            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
-                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-        m_taaPass.record(fr.cmd, m_offscreen.extent.width, m_offscreen.extent.height,
-                         m_taaFirstFrame ? 0.0f : m_taaBlend, m_taaFirstFrame, m_prevCam);
-        // TAA output -> TRANSFER_SRC for blit, and copy to history for next frame
-        vf::transitionImage(fr.cmd, m_taaResolved.img, VK_IMAGE_ASPECT_COLOR_BIT,
-                            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        // copy resolved -> history (for next frame)
-        VkImageCopy copy{};
-        copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        copy.extent = {m_offscreen.extent.width, m_offscreen.extent.height, 1};
-        // history need to be DST
-        vf::transitionImage(fr.cmd, m_taaHistory[widx].img, VK_IMAGE_ASPECT_COLOR_BIT,
-                            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
-                            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-        vkCmdCopyImage(fr.cmd, m_taaResolved.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                       m_taaHistory[widx].img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-        vf::transitionImage(fr.cmd, m_taaHistory[widx].img, VK_IMAGE_ASPECT_COLOR_BIT,
-                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-                            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-        // also keep resolved as TRANSFER_SRC for blit (already)
-        taaSrc = m_taaResolved.img;
-        taaSrcLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        taaSrcStage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-        taaSrcAccess = VK_ACCESS_2_TRANSFER_READ_BIT;
-        m_taaHistoryIdx = int(widx);
+        const uint32_t widx = 1u - hidx;
+        // The slots written now were read by the last frame, the ones read now
+        // written by it (a barrier also covers what was submitted earlier).
+        for (VkImage img : { m_taaPosHistory[0].img, m_taaPosHistory[1].img, m_taaHistory[0].img,
+                             m_taaHistory[1].img })
+            vf::transitionImage(fr.cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                                VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+        m_taaPass.updateDescriptors({ m_offscreen.view, m_taaHistory[hidx].view, m_taaResolved.view,
+                                      m_gpos.view, m_furPass.taaPositionView(),
+                                      m_taaPosHistory[hidx].view, m_taaPosHistory[widx].view,
+                                      m_taaHistory[widx].view, m_microSvoPass.motionView() });
+        vf::PrevCam before = m_prevCam;
+        before.right = m_taaPrevRight;
+        before.up = m_taaPrevUp;
+        before.fwd = m_taaPrevFwd;
+        m_taaPass.record(fr.cmd, m_offscreen.extent.width, m_offscreen.extent.height, m_taaBlend,
+                         m_taaFirstFrame,
+                         { m_camera.pos, m_taaRight, m_taaUp, m_taaFwd, m_camera.right(),
+                           m_camera.up(), m_camera.forward(), push.a.x, push.a.y },
+                         before);
         m_taaFirstFrame = false;
-    } else {
-        // no TAA: offscreen -> TRANSFER_SRC directly
-        vf::transitionImage(fr.cmd, m_offscreen.img, VK_IMAGE_ASPECT_COLOR_BIT,
-                            taaSrcLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                            taaSrcStage, taaSrcAccess,
-                            VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        taaSrcLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        taaSrcStage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-        taaSrcAccess = VK_ACCESS_2_TRANSFER_READ_BIT;
+        // resolved -> TRANSFER_SRC for the swapchain blit (it wrote the history itself)
+        vf::transitionImage(fr.cmd, m_taaResolved.img, VK_IMAGE_ASPECT_COLOR_BIT,
+                            VK_IMAGE_LAYOUT_GENERAL,
+                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                            VK_PIPELINE_STAGE_2_TRANSFER_BIT |
+                                VK_PIPELINE_STAGE_2_BLIT_BIT,
+                            VK_ACCESS_2_TRANSFER_READ_BIT);
+        m_taaHistoryIdx = int(widx);
+        blitSrc = m_taaResolved.img;
     }
-    // Remember this frame's camera for NEXT frame's reprojection, in BOTH
-    // branches. TAA needs it to blend history; the opt-in motion blur (K)
-    // reprojects against the same m_prevCam, so it must advance every
-    // interactive frame regardless of m_taaEnabled.
+
+    // offscreen (post-pass LDR) -> TRANSFER_SRC for the swapchain blit below.
+    // (In the TAA branch the blit reads the resolved image; offscreen still
+    // ends in TRANSFER_SRC because the scene-preview ImGui path expects it.)
+    vf::transitionImage(fr.cmd, m_offscreen.img, VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    const VkImageLayout taaSrcLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    // Remember this frame's camera for NEXT frame's reprojection: the
+    // opt-in motion blur (K) reprojects against m_prevCam, so it must
+    // advance every interactive frame.
     advancePrevCam();
     profMark(4);
     // swapchain -> transfer-dst, blit ----------
@@ -457,9 +537,23 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
     blit.srcOffsets[1] = b1;
     blit.dstOffsets[0] = b0;
     blit.dstOffsets[1] = s1;
-    vkCmdBlitImage(fr.cmd, taaSrc, taaSrcLayout,
+    vkCmdBlitImage(fr.cmd, blitSrc, taaSrcLayout,
                    m_swapchain.image(imgIdx), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                    &blit, VK_FILTER_LINEAR);
+
+    // The resolved image is a STORAGE image for the dispatch: after serving as
+    // the blit source it must be back in GENERAL, or next frame's resolve
+    // reads and writes it in the wrong layout.
+    if (m_taaActive)
+        vf::transitionImage(fr.cmd, m_taaResolved.img, VK_IMAGE_ASPECT_COLOR_BIT,
+                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                            VK_IMAGE_LAYOUT_GENERAL,
+                            VK_PIPELINE_STAGE_2_TRANSFER_BIT |
+                                VK_PIPELINE_STAGE_2_BLIT_BIT,
+                            VK_ACCESS_2_TRANSFER_READ_BIT,
+                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                            VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
@@ -550,46 +644,9 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
                             VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE);
     }
 
-    if (m_screenshotPending)
-        recordScreenshotCopy(fr.cmd, m_swapchain.image(imgIdx));
-
-    vf::transitionImage(fr.cmd, m_swapchain.image(imgIdx), VK_IMAGE_ASPECT_COLOR_BIT,
-                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                        VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE);
     profMark(5);
-    vkEndCommandBuffer(fr.cmd);
-
-    VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    VkSubmitInfo si { VK_STRUCTURE_TYPE_SUBMIT_INFO };
-    si.waitSemaphoreCount = 1;
-    si.pWaitSemaphores = &acquireSem;
-    si.pWaitDstStageMask = &waitStage;
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &fr.cmd;
-    si.signalSemaphoreCount = 1;
-    si.pSignalSemaphores = &m_presentSems[imgIdx];
-    if (vkQueueSubmit(m_ctx.graphicsQueue(), 1, &si, fr.inFlight) != VK_SUCCESS) {
-        spdlog::critical("vkQueueSubmit failed");
+    if (!presentInteractiveFrame(fr, acquireSem, imgIdx))
         return 1;
-    }
-
-    if (getenv("VF_TRACE")) fprintf(stderr, "[f%llu] submitted\n", (unsigned long long)m_frameIdx);
-    if (m_screenshotPending)
-        saveScreenshot();
-    VkPresentInfoKHR pi { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
-    pi.waitSemaphoreCount = 1;
-    pi.pWaitSemaphores = &m_presentSems[imgIdx];
-    pi.swapchainCount = 1;
-    pi.pSwapchains = m_swapchain.handlePtr();
-    pi.pImageIndices = &imgIdx;
-    VkResult pres = vkQueuePresentKHR(m_ctx.graphicsQueue(), &pi);
-    reportFrameResult(pres, "present", m_frameIdx);
-    forceFrameResults(m_frameIdx);
-    if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR)
-        handleResize();
 
     ++m_frameIdx;
     if (fx.hudShotFrame && m_frameIdx >= fx.hudShotFrame) {

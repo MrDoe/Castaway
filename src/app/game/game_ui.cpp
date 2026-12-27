@@ -57,8 +57,11 @@ ImVec2 measure(ImFont* font, float size, const std::string& s, float wrap)
 ImVec2 text(ImDrawList* dl, ImFont* font, float size, ImVec2 at, ImU32 col, const std::string& s,
             float wrap, bool shadow)
 {
+    // whole pixels: ImGui cuts the fraction off, and a shadow of 0.9 px fell on the letters
+    at = ImVec2(std::round(at.x), std::round(at.y));
+    const float drop = std::max(1.f, std::round(size * 0.06f));
     if (shadow)
-        dl->AddText(font, size, ImVec2(at.x + size * 0.06f, at.y + size * 0.06f),
+        dl->AddText(font, size, ImVec2(at.x + drop, at.y + drop),
                     IM_COL32(0, 0, 0, std::min<int>(200, int((col >> 24) & 255))), s.c_str(),
                     nullptr, wrap);
     dl->AddText(font, size, at, col, s.c_str(), nullptr, wrap);
@@ -71,6 +74,11 @@ ImVec2 textCentred(ImDrawList* dl, ImFont* font, float size, ImVec2 centre, ImU3
     const ImVec2 m = measure(font, size, s);
     text(dl, font, size, ImVec2(centre.x - m.x * 0.5f, centre.y - m.y * 0.5f), col, s, 0.f, shadow);
     return m;
+}
+
+void textBeside(ImDrawList* dl, ImFont* font, float size, ImVec2 at, ImU32 col, const std::string& s)
+{
+    text(dl, font, size, ImVec2(at.x, at.y - size * 0.52f), col, s); // (the middle of a capital)
 }
 
 // --------------------------------------------------------------- frames -----
@@ -169,9 +177,9 @@ void meter(ImDrawList* dl, ImVec2 a, ImVec2 b, float level, ImU32 fill, Icon ic,
         dl->AddRectFilled(ImVec2(x0 + u + r * 0.4f, ty0 + 2 * u), ImVec2(x0 + u + w - r * 0.4f, mid),
                           IM_COL32(255, 255, 255, 50), r * 0.6f); // a glint along the top
     }
-    for (int i = 1; i < 4; ++i) { // quarter marks
+    for (int i = 1; i < 4; ++i) { // quarter marks: notches at the foot, clear of the label
         const float x = x0 + (b.x - x0) * float(i) * 0.25f;
-        dl->AddLine(ImVec2(x, ty0 + 2 * u), ImVec2(x, ty1 - 2 * u), IM_COL32(0, 0, 0, 120), u);
+        dl->AddLine(ImVec2(x, ty1 - (ty1 - ty0) * 0.25f), ImVec2(x, ty1 - u), IM_COL32(0, 0, 0, 150), u);
     }
     dl->AddRect(ImVec2(x0, ty0), ImVec2(b.x, ty1), kGoldDeep, r, 0, 2.f * u);
     const ImVec2 c(a.x + h * 0.5f, mid);
@@ -181,6 +189,15 @@ void meter(ImDrawList* dl, ImVec2 a, ImVec2 b, float level, ImU32 fill, Icon ic,
     icon(dl, ic, c, h * 0.74f);
     if (danger) // not by colour alone: a mark as well
         textCentred(dl, bold(), h * 0.8f, ImVec2(b.x - h * 0.55f, mid), IM_COL32(255, 235, 220, 255), "!");
+}
+
+void meterLabel(ImDrawList* dl, ImVec2 a, float height, const std::string& s, float u)
+{
+    const float size = height * 0.5f, x = a.x + height * 1.2f, mid = a.y + height * 0.5f;
+    const float half = height * 0.26f - 2.f * u; // inside the bar's rim
+    dl->AddRectFilled(ImVec2(x - 6.f * u, mid - half), ImVec2(x + measure(body(), size, s).x + 7.f * u, mid + half),
+                      IM_COL32(16, 11, 8, 165), half);
+    textBeside(dl, body(), size, ImVec2(x, mid), kInk, s);
 }
 
 // --------------------------------------------------------------- icons ------
@@ -195,7 +212,9 @@ Icon iconNamed(const std::string& n)
         { "cabbage", Icon::Cabbage }, { "herb", Icon::Herb }, { "book", Icon::Book },
         { "key", Icon::Key }, { "compass", Icon::Compass }, { "bag", Icon::Bag },
         { "fire", Icon::Fire }, { "note", Icon::Note }, { "cassette", Icon::Cassette },
-        { "can", Icon::Can }, { "cog", Icon::Cog }, { "gem", Icon::Gem } };
+        { "can", Icon::Can }, { "cog", Icon::Cog }, { "gem", Icon::Gem },
+        { "mussel", Icon::Mussel }, { "shell", Icon::Shell }, { "pan", Icon::Pan },
+        { "pot", Icon::Pot }, { "stick", Icon::Stick } };
     for (const auto& e : kNames)
         if (n == e.name)
             return e.icon;
@@ -271,6 +290,13 @@ void icon(ImDrawList* dl, Icon ic, ImVec2 c, float size)
             dl->AddCircleFilled(P(b[0] - b[2] * 0.35f, b[1] - b[2] * 0.35f), s * b[2] * 0.22f, IM_COL32(255, 255, 255, 190));
         }
         break;
+    case Icon::Sleep: // a big Z and a small one
+        for (const auto& z : { std::array<float, 3> { -0.28f, 0.22f, 0.56f }, std::array<float, 3> { 0.56f, -0.58f, 0.32f } }) {
+            const float x = z[0], y = z[1], r = z[2];
+            const ImVec2 line[4] = { P(x - r, y - r), P(x + r, y - r), P(x - r, y + r), P(x + r, y + r) };
+            dl->AddPolyline(line, 4, IM_COL32(208, 198, 250, 255), 0, t * (r > 0.4f ? 1.5f : 1.1f));
+        }
+        break;
     case Icon::Food:
         dl->AddCircleFilled(P(0.f, 0.22f), s * 0.64f, IM_COL32(206, 82, 52, 255));
         dl->AddCircleFilled(P(-0.22f, 0.02f), s * 0.18f, IM_COL32(255, 160, 120, 140));
@@ -302,6 +328,45 @@ void icon(ImDrawList* dl, Icon ic, ImVec2 c, float size)
         dl->AddCircleFilled(P(0.18f, -0.22f), s * 0.16f, IM_COL32(70, 46, 26, 255));
         dl->AddCircleFilled(P(0.f, 0.02f), s * 0.16f, IM_COL32(70, 46, 26, 255));
         dl->AddCircleFilled(P(-0.3f, 0.35f), s * 0.12f, IM_COL32(186, 150, 104, 150));
+        break;
+    case Icon::Mussel: // two of them, blue-black, one open on its orange meat
+        poly({ P(-0.92f, 0.50f), P(-0.74f, -0.10f), P(-0.30f, -0.56f), P(0.14f, -0.70f), P(0.20f, -0.40f), P(-0.10f, 0.14f), P(-0.52f, 0.52f) },
+             IM_COL32(52, 62, 92, 255), IM_COL32(18, 22, 38, 255));
+        dl->AddBezierQuadratic(P(-0.78f, 0.34f), P(-0.52f, -0.24f), P(0.0f, -0.54f), IM_COL32(126, 142, 184, 220), t * 0.7f);
+        poly({ P(-0.36f, 0.86f), P(-0.10f, 0.26f), P(0.36f, -0.16f), P(0.86f, -0.24f), P(0.88f, 0.10f), P(0.56f, 0.56f), P(0.06f, 0.88f) },
+             IM_COL32(206, 210, 222, 255), IM_COL32(18, 22, 38, 255));
+        poly({ P(-0.10f, 0.72f), P(0.12f, 0.36f), P(0.48f, 0.06f), P(0.68f, 0.10f), P(0.42f, 0.46f), P(0.10f, 0.70f) },
+             IM_COL32(236, 150, 74, 255), IM_COL32(168, 92, 34, 255));
+        break;
+    case Icon::Shell: // a scallop
+        poly({ P(-0.20f, 0.78f), P(-0.84f, 0.08f), P(-0.74f, -0.36f), P(-0.40f, -0.68f), P(0.f, -0.80f), P(0.40f, -0.68f), P(0.74f, -0.36f),
+               P(0.84f, 0.08f), P(0.20f, 0.78f) },
+             IM_COL32(244, 208, 178, 255), IM_COL32(150, 88, 62, 255));
+        for (const float x : { -0.58f, -0.30f, 0.f, 0.30f, 0.58f })
+            dl->AddLine(P(x * 0.22f, 0.66f), P(x * 1.12f, -0.68f + std::abs(x) * 0.62f), IM_COL32(204, 128, 96, 230), t * 0.8f);
+        poly({ P(-0.36f, 0.62f), P(0.36f, 0.62f), P(0.24f, 0.90f), P(-0.24f, 0.90f) }, IM_COL32(226, 178, 146, 255),
+             IM_COL32(150, 88, 62, 255));
+        break;
+    case Icon::Pan:
+        dl->AddLine(P(0.28f, 0.28f), P(0.92f, 0.92f), outline, t * 3.2f);
+        dl->AddLine(P(0.28f, 0.28f), P(0.88f, 0.88f), steelDark, t * 2.0f);
+        dl->AddCircleFilled(P(-0.22f, -0.22f), s * 0.70f, IM_COL32(58, 60, 68, 255));
+        dl->AddCircle(P(-0.22f, -0.22f), s * 0.70f, outline, 0, t * 0.8f);
+        dl->AddCircleFilled(P(-0.22f, -0.22f), s * 0.50f, IM_COL32(38, 40, 46, 255));
+        dl->AddBezierQuadratic(P(-0.60f, -0.24f), P(-0.56f, -0.58f), P(-0.22f, -0.62f), IM_COL32(150, 156, 170, 200), t * 0.7f);
+        break;
+    case Icon::Pot:
+        dl->AddBezierQuadratic(P(-0.66f, -0.24f), P(0.f, -1.55f), P(0.66f, -0.24f), outline, t * 1.6f);
+        dl->AddBezierQuadratic(P(-0.66f, -0.24f), P(0.f, -1.55f), P(0.66f, -0.24f), IM_COL32(120, 126, 140, 255), t * 0.8f);
+        poly({ P(-0.62f, -0.20f), P(0.62f, -0.20f), P(0.80f, 0.24f), P(0.58f, 0.70f), P(0.22f, 0.90f), P(-0.22f, 0.90f), P(-0.58f, 0.70f), P(-0.80f, 0.24f) },
+             IM_COL32(58, 60, 68, 255), outline);
+        dl->AddLine(P(-0.74f, -0.24f), P(0.74f, -0.24f), IM_COL32(92, 96, 108, 255), t * 1.6f);
+        dl->AddBezierQuadratic(P(-0.56f, 0.12f), P(-0.60f, 0.44f), P(-0.36f, 0.64f), IM_COL32(150, 156, 170, 200), t * 0.7f);
+        break;
+    case Icon::Stick:
+        dl->AddLine(P(-0.82f, 0.84f), P(0.80f, -0.80f), outline, t * 2.8f);
+        dl->AddLine(P(-0.80f, 0.82f), P(0.78f, -0.78f), IM_COL32(138, 96, 58, 255), t * 1.8f);
+        dl->AddLine(P(0.10f, -0.10f), P(0.16f, -0.62f), IM_COL32(138, 96, 58, 255), t * 1.2f);
         break;
     case Icon::Corn:
         poly({ P(0.f, -0.95f), P(0.34f, -0.4f), P(0.3f, 0.45f), P(0.f, 0.78f), P(-0.3f, 0.45f), P(-0.34f, -0.4f) },
@@ -472,7 +537,7 @@ bool beginMenu(const char* id, ImVec2 screen, float width, const std::string& ti
                                    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::PushFont(body());
-    ImGui::SetWindowFontScale(textSize(u) / kBodyPx);
+    ImGui::SetWindowFontScale(textSize(u) / body()->FontSize);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->ChannelsSplit(2);
     dl->ChannelsSetCurrent(1);
@@ -493,8 +558,8 @@ void endMenu(float u)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 a = ImGui::GetWindowPos();
-    const ImVec2 end = ImGui::GetCursorScreenPos();
-    const ImVec2 b(a.x + g_menu.width, end.y + g_menu.pad * 1.0f);
+    // as high as its window: what stands out below is cut off, the frame's lower edge with it
+    const ImVec2 b(a.x + g_menu.width, a.y + ImGui::GetWindowHeight());
     dl->ChannelsSetCurrent(0);
     panel(dl, a, b, u, g_menu.paper ? Surface::Parchment : Surface::Wood);
     dl->ChannelsMerge();

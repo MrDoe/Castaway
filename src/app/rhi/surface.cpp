@@ -46,7 +46,7 @@ VkExtent2D App::offscreenExtent() const
     const float forced = forcedResolutionScale();
     const vf::game::RenderSize size = vf::game::renderSize(
         m_swapchain.extent().width, m_swapchain.extent().height,
-        forced > 0.0f ? forced : m_resolutionScale);
+        m_shotFullRes ? 1.0f : forced > 0.0f ? forced : m_resolutionScale * m_autoResScale);
     return { size.width, size.height };
 }
 
@@ -54,6 +54,25 @@ void App::applyResolutionScale()
 {
     if (!m_swapchain.handle())
         return;
+    // Game-mode auto resolution: every ~120 frames, step the multiplier
+    // toward the frame budget (down when consistently >19 ms, back up when
+    // <9 ms). Steps are small and rare — each step recreates the offscreen
+    // targets below, a brief hitch — so the controller must stay slow. The
+    // editor and scripted playthroughs never auto-scale; a forced VF_RENDER_SCALE wins over both.
+    // (nor does it learn anything from a film, which draws none of the world)
+    if (m_game.active && !m_game.scripted && m_game.screen != GameScreen::Film && !m_shotFullRes && forcedResolutionScale() <= 0.0f &&
+        ++m_autoResFrames >= 120) {
+        m_autoResFrames = 0;
+        if (m_avgMs > 19.0f && m_autoResScale > 0.55f) {
+            m_autoResScale = std::max(0.55f, m_autoResScale * 0.92f);
+            spdlog::info("game: auto resolution down to {:.3f} (frame avg {:.2f} ms)",
+                         m_autoResScale, m_avgMs);
+        } else if (m_avgMs < 9.0f && m_autoResScale < 1.0f) {
+            m_autoResScale = std::min(1.0f, m_autoResScale * 1.03f);
+            spdlog::info("game: auto resolution up to {:.3f} (frame avg {:.2f} ms)",
+                         m_autoResScale, m_avgMs);
+        }
+    }
     const VkExtent2D want = offscreenExtent();
     const VkExtent2D have { m_offscreen.extent.width, m_offscreen.extent.height };
     if (want.width == have.width && want.height == have.height) {
@@ -110,9 +129,6 @@ void App::ensureAcquireSemaphores()
 bool App::createOffscreen(uint32_t w, uint32_t h)
 {
     vf::destroyImage3D(m_ctx, m_offscreen);
-    vf::destroyImage3D(m_ctx, m_taaHistory[0]);
-    vf::destroyImage3D(m_ctx, m_taaHistory[1]);
-    vf::destroyImage3D(m_ctx, m_taaResolved);
     if (m_scenePreview && m_sceneTexId) {
         ImGui_ImplVulkan_RemoveTexture((VkDescriptorSet)m_sceneTexId);
         m_sceneTexId = 0;
@@ -121,18 +137,6 @@ bool App::createOffscreen(uint32_t w, uint32_t h)
         m_ctx, w, h, VK_FORMAT_R8G8B8A8_UNORM,
         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-    m_taaHistory[0] = vf::makeImage2D(
-        m_ctx, w, h, VK_FORMAT_R8G8B8A8_UNORM,
-        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-            VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    m_taaHistory[1] = vf::makeImage2D(
-        m_ctx, w, h, VK_FORMAT_R8G8B8A8_UNORM,
-        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-            VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    m_taaResolved = vf::makeImage2D(
-        m_ctx, w, h, VK_FORMAT_R8G8B8A8_UNORM,
-        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-            VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     vf::destroyImage3D(m_ctx, m_hdr);
     vf::destroyImage3D(m_ctx, m_gpos);
     m_hdr = vf::makeImage2D(
@@ -142,7 +146,7 @@ bool App::createOffscreen(uint32_t w, uint32_t h)
     m_gpos = vf::makeImage2D(
         m_ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
     vf::destroyImage3D(m_ctx, m_gnorm);
     m_gnorm = vf::makeImage2D(
         m_ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -162,12 +166,11 @@ bool App::createOffscreen(uint32_t w, uint32_t h)
         m_ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-    // These are used as GENERAL before anything has moved them there (the
-    // history is read on the first anti-aliased frame), so they start there.
-    if (m_galb.img && m_gmat.img && m_taaHistory[0].img && m_taaHistory[1].img)
+    // These are used as GENERAL before anything has moved them there, so
+    // they start there.
+    if (m_galb.img && m_gmat.img)
         m_ctx.immediateSubmit([&](VkCommandBuffer cmd) {
-            for (VkImage img : { m_galb.img, m_gmat.img, m_taaHistory[0].img,
-                                 m_taaHistory[1].img })
+            for (VkImage img : { m_galb.img, m_gmat.img })
                 vf::transitionImage(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT,
                                     VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                                     VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
@@ -185,6 +188,23 @@ bool App::createOffscreen(uint32_t w, uint32_t h)
     vf::destroyImage3D(m_ctx, m_oitReveal);
     vf::destroyImage3D(m_ctx, m_oitBackdrop);
     vf::destroyImage3D(m_ctx, m_oitBase);
+    // TAA history. Two ping-pong images plus a resolve target: a frame reads
+    // one history slot and writes the resolved result into the other. The
+    // format is the offscreen's LDR because the resolve runs AFTER the post
+    // pass, so the history holds tonemapped colors. Every resize lands here,
+    // and a size change invalidates every history pixel — the blend restarts.
+    for (int i = 0; i < 2; ++i) {
+        vf::destroyImage3D(m_ctx, m_taaHistory[i]);
+        vf::destroyImage3D(m_ctx, m_taaPosHistory[i]);
+    }
+    vf::destroyImage3D(m_ctx, m_taaResolved);
+    m_taaFirstFrame = true;
+    m_taaHistoryIdx = 0;
+    if (m_taaEnabled) {
+        ensureTaaTargets();
+        if (!m_taaResolved.img)
+            return false;
+    }
     vf::destroyImage3D(m_ctx, m_ssaoAo);
     m_ssaoAo = vf::makeImage2D(
         m_ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -205,8 +225,7 @@ bool App::createOffscreen(uint32_t w, uint32_t h)
             VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     if (!m_splatPass.recreateDepth(w, h))
         return false;
-    if (!m_offscreen.img || !m_taaHistory[0].img || !m_taaHistory[1].img ||
-        !m_taaResolved.img || !m_hdr.img || !m_gpos.img || !m_gnorm.img ||
+    if (!m_offscreen.img || !m_hdr.img || !m_gpos.img || !m_gnorm.img ||
         !m_galb.img || !m_gmat.img || !m_ssaoAo.img || !m_ssrOut.img ||
         !m_fxScratch.img)
         return false;
@@ -230,6 +249,11 @@ bool App::createOffscreen(uint32_t w, uint32_t h)
     // OIT targets + their descriptors are bound by ensureOitTargets() only
     // when 3DGS is actually used (or on resize of an active 3DGS session).
     m_postPass.updateDescriptors(m_hdr.view, m_gpos.view, m_offscreen.view);
+    m_postPass.setHeightmapView(m_heightImg.view);
+    if (m_studioRefPass.valid()) {
+        m_studioRefPass.setOutputImage(m_offscreen.view);
+        m_studioRefPass.setMaskImage(m_gpos.view, VK_IMAGE_LAYOUT_GENERAL);
+    }
     // The meter holds a view of m_hdr, so it must be rebound whenever that
     // image is recreated — otherwise it keeps metering a freed image.
     if (m_expoPass.exposureBuffer())
@@ -238,8 +262,6 @@ bool App::createOffscreen(uint32_t w, uint32_t h)
     // at the new extent before the next frame renders.
     if (softRimMode(m_renderMode) && !ensureOitTargets())
         return false;
-    m_taaFirstFrame = true;
-    m_taaHistoryIdx = 0;
     return true;
 }
 
@@ -277,6 +299,112 @@ bool App::ensureOitTargets()
     spdlog::info("3dgs: created OIT targets {}x{} ({} MiB)", w, h,
                  double(w) * h * 8.0 * 4.0 / (1024.0 * 1024.0));
     return true;
+}
+
+// The TAA history ping-pong + resolve target, at the current view extent.
+// Called from createOffscreen (which drops the old ones first) and from
+// setTaaEnabled. Like the OIT targets these are only allocated while the
+// feature is on: two full-res histories of colour and position + a resolve is ~18 MiB at 960x540.
+void App::ensureTaaTargets()
+{
+    const uint32_t w = m_offscreen.extent.width;
+    const uint32_t h = m_offscreen.extent.height;
+    if (!w || !h)
+        return;
+    const auto fresh = [&](const vf::Image3D& img) {
+        return img.img && img.extent.width == w && img.extent.height == h;
+    };
+    bool created = false;
+    for (int i = 0; i < 2; ++i) {
+        if (fresh(m_taaHistory[i]))
+            continue;
+        vf::destroyImage3D(m_ctx, m_taaHistory[i]);
+        // (half floats: added up in eight bits, the last steps of an old
+        // picture would never fade)
+        m_taaHistory[i] = vf::makeImage2D(
+            m_ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT);
+        created = true;
+    }
+    // Camera-relative world position per pixel, written directly by the
+    // resolve (no copy) - so STORAGE alone.
+    for (int i = 0; i < 2; ++i) {
+        if (fresh(m_taaPosHistory[i]))
+            continue;
+        vf::destroyImage3D(m_ctx, m_taaPosHistory[i]);
+        m_taaPosHistory[i] = vf::makeImage2D(
+            m_ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT);
+        created = true;
+    }
+    if (!fresh(m_taaResolved)) {
+        vf::destroyImage3D(m_ctx, m_taaResolved);
+        m_taaResolved = vf::makeImage2D(
+            m_ctx, w, h, VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        created = true;
+    }
+    if (!m_taaHistory[0].img || !m_taaHistory[1].img || !m_taaResolved.img ||
+        !m_taaPosHistory[0].img || !m_taaPosHistory[1].img) {
+        spdlog::critical("taa: history allocation failed");
+        m_taaEnabled = false;
+        return;
+    }
+    if (created) {
+        m_ctx.immediateSubmit([&](VkCommandBuffer cmd) {
+            for (VkImage img : { m_taaHistory[0].img, m_taaHistory[1].img,
+                                 m_taaResolved.img, m_taaPosHistory[0].img,
+                                 m_taaPosHistory[1].img })
+                vf::transitionImage(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT,
+                                    VK_IMAGE_LAYOUT_UNDEFINED,
+                                    VK_IMAGE_LAYOUT_GENERAL,
+                                    VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                    VK_ACCESS_2_MEMORY_WRITE_BIT);
+        });
+        m_taaFirstFrame = true;
+        m_taaHistoryIdx = 0;
+    }
+}
+
+// The Render-panel checkbox / VF_TAA. The queue drains because the toggle
+// creates or frees full-res images that the frame in flight may still sample
+// (the same rule the fur-coat rebuild and the texture-swap sliders follow).
+void App::setTaaEnabled(bool on)
+{
+    if (m_taaEnabled == on)
+        return;
+    vkDeviceWaitIdle(m_ctx.device());
+    m_taaEnabled = on;
+    m_taaJitterOn = false;
+    m_furPass.setTaaPositionEnabled(on);
+    m_microSvoPass.setMotionEnabled(on, m_hdr, m_gpos, m_gnorm);
+    if (on) {
+        ensureTaaTargets();
+    } else {
+        for (int i = 0; i < 2; ++i) {
+            vf::destroyImage3D(m_ctx, m_taaHistory[i]);
+            vf::destroyImage3D(m_ctx, m_taaPosHistory[i]);
+        }
+        vf::destroyImage3D(m_ctx, m_taaResolved);
+    }
+    spdlog::info("taa: {}", on ? "enabled" : "disabled");
+}
+
+void App::requestTaaEnabled(bool on)
+{
+    if (on == m_taaEnabled)
+        return;
+    m_taaPending = true;
+    m_taaPendingValue = on;
+}
+
+// Run at the top of handleHotkeys — i.e. after the previous frame has been
+// submitted and before this one's command buffer is open.
+void App::applyTaaPending()
+{
+    if (!m_taaPending)
+        return;
+    m_taaPending = false;
+    setTaaEnabled(m_taaPendingValue);
 }
 
 void App::handleResize()
@@ -372,6 +500,8 @@ void App::uploadLightSources()
     m_splatPass.setLights(ubo);
     m_microSvoPass.setLights(ubo);
     m_furPass.setLights(ubo);
+    if (studioLampsOn()) // the studio's lamps stand in for the scene's
+        uploadStudioLamps();
     if (n > 0)
         spdlog::info("lighting: {} visible emissive clusters, {}/{} budget used, K={}",
                      n, n, budget, ubo.perPixelK);
@@ -509,9 +639,11 @@ bool App::initVulkan()
     }
 
     showLoading("Preparing the graphics", 0.42f);
-    if (!step(m_taaPass.init(m_ctx), "TAA pass"))
+    if (!step(m_taaPass.init(m_ctx), "temporal anti-aliasing pass"))
         return false;
     if (!step(m_postPass.init(m_ctx), "post pass"))
+        return false;
+    if (!step(m_studioRefPass.init(m_ctx), "studio reference pass"))
         return false;
     if (!step(m_splatPass.init(m_ctx), "splat pass"))
         return false;
@@ -544,6 +676,8 @@ bool App::initVulkan()
     m_furPass.updateDescriptors(m_hdr, m_gpos);
     m_furPass.setHeightmapView(m_heightImg.view);
     m_furPass.setObjVolumeView(m_objVolImg.view);
+    m_splatPass.setSunMap(m_microSvoPass.sunMapInfo());
+    m_furPass.setSunMap(m_microSvoPass.sunMapInfo());
     // Load the separate micro SVO worlds now that the pass and its shared
     // resources exist. Independent of the world bake above: these objects are
     // never part of the world record set.
@@ -554,7 +688,6 @@ bool App::initVulkan()
     // photorealism passes
     if (!step(m_ssrPass.init(m_ctx), "SSR pass")) return false;
     if (!step(m_ssaoPass.init(m_ctx), "SSAO pass")) return false;
-    if (!step(m_volFogPass.init(m_ctx), "fog pass")) return false;
     if (!step(m_motionBlurPass.init(m_ctx), "motion blur pass")) return false;
     if (!step(m_dofPass.init(m_ctx), "depth of field pass")) return false;
     if (!step(m_expoPass.init(m_ctx), "exposure pass")) return false;
@@ -784,15 +917,21 @@ void App::destroy()
     m_relightPass.destroy();
     m_svoPass.destroy();
     m_splatPass.destroy();
-    m_taaPass.destroy();
+    studioRefDestroy();
     m_postPass.destroy();
+    for (int i = 0; i < 2; ++i) {
+        vf::destroyImage3D(m_ctx, m_taaHistory[i]);
+        vf::destroyImage3D(m_ctx, m_taaPosHistory[i]);
+    }
+    vf::destroyImage3D(m_ctx, m_taaResolved);
+    m_taaPass.destroy();
+    m_studioRefPass.destroy();
     m_expoPass.destroy();
     m_oitPass.destroy();
     m_microSvoPass.destroy();
     m_furPass.destroy();
     m_ssrPass.destroy();
     m_ssaoPass.destroy();
-    m_volFogPass.destroy();
     m_motionBlurPass.destroy();
     m_dofPass.destroy();
     m_envPass.destroy();
@@ -814,9 +953,6 @@ void App::destroy()
     vf::destroyImage3D(m_ctx, m_fxScratch);
     vf::destroyImage3D(m_ctx, m_ssaoAo);
     vf::destroyImage3D(m_ctx, m_ssrOut);
-    vf::destroyImage3D(m_ctx, m_taaHistory[0]);
-    vf::destroyImage3D(m_ctx, m_taaHistory[1]);
-    vf::destroyImage3D(m_ctx, m_taaResolved);
     destroyTextureThumbnails();
     destroyCardThumbnails();
     m_texAtlas.destroy(); // atlas owns a sampler + a 2D-array image + a UBO

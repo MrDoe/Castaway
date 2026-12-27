@@ -35,6 +35,8 @@ layout(location = 5) flat in vec3 vTint;
 // front of a blade came out half blade and the shadow of a wall behind showed through the
 // grass. The pre-pass writes the depth of the nearest SOLID card only; the colour pass then
 // keeps just the fragments at or in front of it. Nearest wins, as it does for a plant.
+// Where it wins it also EMPTIES the sums: a trunk behind had already been added there,
+// and showed through the blades in front of it.
 layout(constant_id = 0) const bool kDepthPass = false;
 
 layout(location = 0) out vec4 oA;
@@ -43,8 +45,13 @@ layout(location = 2) out vec4 oC;
 layout(location = 3) out vec4 oD;
 layout(location = 4) out vec4 oE;
 
+const float kWaterLevel = -0.9;
+
 void main()
 {
+    if ((int(pc.misc.x + 0.5) & 65536) != 0 && vWorld.y > kWaterLevel + 0.01)
+        discard; // above the sea, seen from in it (splat.frag draws the surface)
+
     // Clamp UVs: the atlas sampler is REPEAT, so edge texels would wrap.
     vec2 uv = clamp(vUV, vec2(0.0), vec2(1.0));
     // A card on a plant sheet carries its cell in the fraction of the layer,
@@ -54,22 +61,33 @@ void main()
     const float cell = round(fract(vCard.x) * 8.0) - 1.0;
     if (vCard.w > 0.5)
         uv.x = 1.0 - uv.x; // half the cards are mirrored
-    if (cell >= 0.0) {
+    if (cell >= 4.0) { // the three grass tufts side by side
+        uv.y = 1.0 - uv.y;
+        uv.x = (uv.x + cell - 4.0) / 3.0;
+    } else if (cell >= 0.0) {
         uv.y = 1.0 - uv.y;
         uv = (uv + vec2(mod(cell, 2.0), floor(cell * 0.5))) * 0.5;
     }
-    vec4 tex = textureLod(uTexAtlas, vec3(uv, layer), 0.0);
-    // The photographed blades are a few texels wide and read as haze from any
-    // distance: widen them by about a texel on each side. A transparent texel
-    // next to a blade takes the blade's colour (its own is the background's).
-    {
+    // Let the card's screen footprint choose the atlas mip. The photographed
+    // blades are still sharpened slightly compared with the automatic LOD, but
+    // not forced to level 0: a forced base mip is what turns distant grass
+    // into per-frame sparkles that TAA then tries to average.
+    const vec3 uvLayer = vec3(uv, layer);
+    const float lod = clamp(textureQueryLod(uTexAtlas, uv).x - 0.25, 0.0, 6.0);
+    vec4 tex = textureLod(uTexAtlas, uvLayer, lod);
+    // From some way off the blades, a few texels wide, read as haze: widen them by
+    // about a texel on each side. A transparent texel next to a blade takes the
+    // blade's colour (its own is the background's). Close up they stay as thin as
+    // they are drawn.
+    const float far = smoothstep(0.3, 1.8, lod);
+    if (far > 0.0) {
         const float texel = 1.0 / 512.0;
         const vec2 taps[4] = vec2[4](vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0));
         vec4 best = tex;
         for (int i = 0; i < 4; ++i) {
-            const vec4 s = textureLod(uTexAtlas, vec3(clamp(uv + taps[i] * texel, vec2(0.0), vec2(1.0)), layer), 0.0);
-            if (s.a * 0.9 > best.a)
-                best = vec4(s.rgb, s.a * 0.9);
+            const vec4 s = textureLod(uTexAtlas, vec3(clamp(uv + taps[i] * texel, vec2(0.0), vec2(1.0)), layer), lod);
+            if (s.a * 0.9 * far > best.a)
+                best = vec4(s.rgb, s.a * 0.9 * far);
         }
         tex = best;
     }
@@ -89,7 +107,8 @@ void main()
     // The wild sheet's flowers and fine blades are mostly half-transparent texels (3 % of it is
     // opaque), so a threshold at 0.5 left daisies and clumps as ghosts that show through each
     // other: anything over about a quarter is a plant, and plant is solid.
-    const float crisp = smoothstep(0.04, 0.26, tex.a);
+    // (Close up, where every texel shows, that would add its soft rim to the blade.)
+    const float crisp = smoothstep(mix(0.22, 0.04, far), mix(0.55, 0.26, far), tex.a);
     const float solid = clamp(crisp * max(vCard.y, 0.97), 0.0, 0.995);
     // The root fades in over the first tenth of the card, so no blade shows
     // the card's straight lower edge: it sinks into the turf instead.
@@ -111,12 +130,15 @@ void main()
     if (kDepthPass) {
         if (solid * rootFade < 0.6)
             discard; // an edge or a gap: leave it to the colour pass
+        oA = oB = oC = oD = oE = vec4(0.0);
         return;
     }
 
-    vec3 n = normalize(vN);
-    if (dot(n, rd) > 0.0)
-        n = -n; // blades are two-sided
+    // The ground's normal, for every blade and from either side. Turned towards the
+    // viewer (as a card's own face would be) it pointed down wherever one looked up at
+    // a blade: no sun above eye level, a pale band across the meadow that read as
+    // see-through grass.
+    const vec3 n = normalize(vN);
     const float ndl = max(dot(n, normalize(pc.sunDir.xyz)), 0.0);
     // A grounded blade has a dark root and a lit tip: the composite's sky
     // term handles the rest. Bake a simple gradient into the AO term.
@@ -131,10 +153,15 @@ void main()
     // than lime, while the sky, the sand and the walls stay as they are.
     alb = mix(vec3(luma), alb, 0.62) * vec3(0.27, 0.28, 0.38); // greyer, darker, olive
     // The original tuft is full of straw-coloured blades: in the noon sun the
-    // meadow read as a hay field. Pull it towards green (layer 57, grass_cards.hpp).
-    if (layer == 57.0)
+    // meadow read as a hay field. Pull it towards green (layer 57 and the grasses drawn
+    // like it, 71..73: grass_cards.hpp).
+    if (layer == 57.0 || layer >= 71.0)
         alb *= vec3(0.80, 0.97, 0.72);
     alb *= vTint; // dry pasture, clover lawn or lush grass (grass_cards.cpp kBiomes)
+    // Whatever the photo and the tint made of it: blades have two thirds as much red as green at the
+    // least and are never emerald.
+    alb = mix(vec3(dot(alb, vec3(0.2126, 0.7152, 0.0722))), alb, 0.80);
+    alb.r = max(alb.r, 0.70 * alb.g);
 
     oA = vec4(alpha, alpha * ndl, alpha * ao, alpha * vCard.z);
     oB = vec4(alpha * vWorld, 0.0);

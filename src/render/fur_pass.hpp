@@ -32,6 +32,8 @@
 // composite are skipped, so the frame is byte-identical to the frame without
 // it (the same escape hatch the rest of the renderer keeps).
 #include "voxel/lamp_shadow.hpp"
+#include <cstddef>
+#include <cstring>
 #include <array>
 #include "rhi/context.hpp"
 #include "rhi/resources.hpp"
@@ -64,6 +66,8 @@ public:
     // The live preview state, mirrored from the micro overlay so the fur
     // follows the object it belongs to.
     void setWorldPreview(size_t worldIndex, glm::vec3 offset, bool active);
+    // Draw an object's cards or not (her dry hair, only once it is dry).
+    void setWorldHidden(size_t worldIndex, bool hidden);
     void setWorldRotation(size_t worldIndex, glm::mat3 R, glm::vec3 pivot, bool active);
     // The autonomous behaviour's transform (the whole-object walk), mirrored
     // from the micro overlay so the coat and the body are always in the same
@@ -95,6 +99,9 @@ public:
     void setTexAtlas(VkImageView view, VkSampler sampler, VkBuffer tableUbo);
     void setIrrVolView(VkImageView view);
     void setLights(const vf::voxel::LightUBO& lights);
+    void setSunMap(const VkDescriptorImageInfo& map); // MicroSvoPass::sunMapInfo, once
+    // Its copy of the lights (LightUBO): the frame writes its `figure` part anew.
+    VkBuffer lightsBuffer() const { return m_lightsBuf.buf; }
     // Backlit translucency strength for the composite (0 = the original
     // Lambert-and-sky look, bit-exact). Real fleece transmits light when the
     // sun is behind it; the body path has foliage SSS but the coat did not.
@@ -103,6 +110,15 @@ public:
     // authored card alpha). A grass-draw uniform: no card rebuild, and the
     // fur coat is untouched.
     void setFoliageOpacity(float v) { m_foliageOpacity = v; }
+    // Optional TAA-only world-position target for the card composite. The
+    // existing m_gpos stays authoritative for SSAO/SSR; this target tells the
+    // resolve where the visible grass/leaf/fur surface is instead.
+    void setTaaPositionEnabled(bool enabled);
+    bool taaPositionEnabled() const { return m_taaPosEnabled; }
+    VkImageView taaPositionView() const
+    {
+        return m_taaPos.img ? m_taaPos.view : VK_NULL_HANDLE;
+    }
     // Draw the animals' coats. Hiding them keeps the cards, so showing them
     // again costs nothing; the ground grass is not affected.
     void setCoats(bool on) { m_coats = on; }
@@ -119,8 +135,11 @@ public:
     // G-buffer for this frame: the G-buffer is the depth reference this pass
     // reads. A no-op when no object carries fur.
     void record(VkCommandBuffer cmd, const RaymarchPush& push);
+    // The part of the picture record() may draw in; an empty one is all of it.
+    void setWindow(VkRect2D window) { m_window = window; }
 
 private:
+    VkRect2D m_window {}; // setWindow
     struct Ssbo {
         VkBuffer buf = VK_NULL_HANDLE;
         VmaAllocation alloc = VK_NULL_HANDLE;
@@ -146,6 +165,15 @@ private:
     Image3D m_acc[kAccCount] {};
     VkExtent2D m_accExtent { 0, 0 };
     bool ensureAccumulators(uint32_t w, uint32_t h);
+    bool ensureTaaPosition(uint32_t w, uint32_t h);
+
+    // A 1x1 placeholder keeps the composite's descriptor set complete when
+    // the optional target is disabled; the shader compares image extents and
+    // ignores it.
+    Image3D m_dummyTaaPos {};
+    Image3D m_taaPos {};
+    VkExtent2D m_taaPosExtent { 0, 0 };
+    bool m_taaPosEnabled = false;
 
     const Context* m_ctx = nullptr;
     VkPipelineLayout m_layout = VK_NULL_HANDLE;

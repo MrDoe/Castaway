@@ -43,6 +43,8 @@ public:
 
     // A sound in the head; unknown names are ignored.
     void play(const std::string& name, float gain = 1.f);
+    // The same, or another where the game has no such sound.
+    void playOr(const std::string& name, const std::string& other, float gain = 1.f);
 
 private:
     struct Impl;

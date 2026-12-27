@@ -1,0 +1,262 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// THE HAIR'S EDGE. A hair shell is a solid surface: its outline against the sky
+// is one hard line, stepped where it runs nearly upright. A real head of hair
+// thins out at its edge into single strands, some standing off it.
+//
+// This pass finds the edge of a hair shell's pixels (glb_mesh.frag marks them
+// alpha 2) and, within a few millimetres of it on either side, blurs the
+// picture ACROSS the edge (along its normal, not along the rows), so the hair
+// fades into what lies behind instead of stopping at a line. Where upright,
+// loose strands are drawn on top.
+//
+// It reads a copy of the picture made just before it (binding 41, the mesh
+// pass's snapshot image, free again by then) and writes the picture itself.
+// Along nine lines the edge is fitted as a straight line: its distance and its
+// normal have no steps. Dispatched by MicroSvoPass over the meshes' rectangle
+// widened by the reach; b.xy = the rectangle's corner. Each pixel looks for the
+// edge across its row and down its column and takes the nearer; along a level
+// edge (as over the crown) the strands are shorter.
+
+#include "micro_rig.glsl"
+
+layout(set = 0, binding = 12, rgba16f) uniform highp image2D uOutHdr;
+layout(set = 0, binding = 13, rgba16f) uniform readonly highp image2D uOutGPos;
+layout(set = 0, binding = 41, rgba16f) uniform readonly highp image2D uSnap;
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+const float kWispLength = 0.06; // m of her height one strand spans
+const float kReach = 0.022;     // m: the longest strands stand this far off the edge
+const float kBlur = 0.005;      // m: the blur across the edge, either side
+const float kLineBlur = 0.0032; // m: the same where hair meets her own skin (the hairline)
+
+ivec2 gExt;
+
+vec4 snap(ivec2 q)
+{
+    return imageLoad(uSnap, clamp(q, ivec2(0), gExt - 1));
+}
+
+bool hairAt(ivec2 q)
+{
+    return all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, gExt)) &&
+           imageLoad(uSnap, q).a > 1.5;
+}
+
+float hash(float x)
+{
+    return fract(sin(x * 12.9898 + 4.1414) * 43758.5453);
+}
+
+// a pixel's size in metres at the distance of p
+float pixelMetres(vec3 p)
+{
+    return 2.0 * pc.a.x * max(dot(p - pc.camPos.xyz, pc.camFwd.xyz), 0.05) / float(gExt.y);
+}
+
+// The edge as seen from pix, looking `rows` ? across its row : down its column:
+// the nearest pixel of the other kind (side, k0), then the edge over nine lines
+// fitted as a straight line (per line the first pixel of the other kind; 0:
+// that line's edge has already passed this one). dist: how far pix lies from
+// the line, across it (not along the row); the edge lies half a pixel before
+// the first pixel of the other kind. False if there is none, or the line runs
+// more along the way looked than across it (the other way's to take).
+// stride: how many pixels the nine lines lie apart (a hairline's own teeth are wider
+// than nine pixels close up).
+bool fitEdge(ivec2 pix, bool isHair, bool rows, int R, int stride, out int side, out int k0,
+             out float slope, out float dist)
+{
+    const ivec2 across = rows ? ivec2(1, 0) : ivec2(0, 1);
+    const ivec2 along = rows ? ivec2(0, 1) : ivec2(1, 0);
+    side = 0;
+    k0 = 0;
+    slope = 0.0;
+    dist = 1e9;
+    for (int k = 1; k <= R && side == 0; ++k) {
+        const ivec2 l = pix - k * across, r = pix + k * across;
+        if (all(greaterThanEqual(l, ivec2(0))) && hairAt(l) != isHair) {
+            side = -1;
+            k0 = k;
+        } else if (all(lessThan(r, gExt)) && hairAt(r) != isHair) {
+            side = 1;
+            k0 = k;
+        }
+    }
+    if (side == 0)
+        return false;
+    float n = 0.0, se = 0.0, st = 0.0, stt = 0.0, ste = 0.0;
+    for (int t = -4; t <= 4; ++t)
+        for (int k = 0; k <= R + 6; ++k) {
+            const ivec2 q = pix + side * k * across + t * stride * along;
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, gExt)))
+                break;
+            if (hairAt(q) != isHair) {
+                n += 1.0;
+                se += float(k);
+                st += float(t);
+                stt += float(t * t);
+                ste += float(t * k);
+                break;
+            }
+        }
+    if (n < 4.0)
+        return false;
+    const float den = n * stt - st * st;
+    slope = den > 0.5 ? (n * ste - st * se) / den : 0.0; // pixels across per line of the fit
+    if (abs(slope) > 1.5 * float(stride))
+        return false;
+    const float at = (se - slope * st) / n;
+    slope /= float(stride); // pixels across per pixel along
+    dist = (at - 0.5) * inversesqrt(1.0 + slope * slope);
+    return true;
+}
+
+void main()
+{
+    gExt = imageSize(uOutHdr);
+    const ivec2 pix = ivec2(gl_GlobalInvocationID.xy) + ivec2(pc.b.xy);
+    if (any(greaterThanEqual(pix, gExt)))
+        return;
+    const vec4 orig = snap(pix);
+    const bool isHair = orig.a > 1.5;
+    // how far to look: the strands' reach outside, the blur inside
+    const int R = isHair ? 22 : clamp(int(24.0 * float(gExt.y) / 1600.0), 22, 32);
+    // the edge looked for across rows (upright edges) and down columns (level
+    // ones, as over the crown); the nearer of the two is this pixel's
+    int sideR, k0R, sideC, k0C;
+    float slopeR, slopeC, distR, distC;
+    const bool okR = fitEdge(pix, isHair, true, R, 1, sideR, k0R, slopeR, distR);
+    const bool okC = fitEdge(pix, isHair, false, R, 1, sideC, k0C, slopeC, distC);
+    if (!okR && !okC)
+        return;
+    const bool rows = okR && (!okC || distR <= distC);
+    const ivec2 across = rows ? ivec2(1, 0) : ivec2(0, 1);
+    const ivec2 along = rows ? ivec2(0, 1) : ivec2(1, 0);
+    const int side = rows ? sideR : sideC, k0 = rows ? k0R : k0C;
+    float slope = rows ? slopeR : slopeC, dist = rows ? distR : distC;
+
+    // the hair at the edge and what lies beyond it
+    const ivec2 hq = isHair ? pix : pix + side * k0 * across;
+    const ivec2 oq = isHair ? pix + side * k0 * across : pix;
+    const vec3 hp = imageLoad(uOutGPos, hq).xyz;
+    const vec3 gp = imageLoad(uOutGPos, oq).xyz;
+    // open: what lies beyond is well behind the hair (not her own face or
+    // shoulder, where the step is only smoothed, not blurred). A lock that hangs forward
+    // stands up to 20 cm before her neck: no strands are drawn across that skin
+    const float behind = gp == vec3(0.0) ? 1e3 : distance(gp, pc.camPos.xyz) - distance(hp, pc.camPos.xyz);
+    const bool open = behind > 0.2;
+    const float pm = pixelMetres(hp);
+    // THE HAIRLINE: hair that lies on (or before) her own skin or clothes. It fades into
+    // them over a few millimetres. Not where her cheek or an arm stands before the hair:
+    // that edge is theirs, and stays sharp.
+    const bool line = !open && behind > -0.004;
+    if (line) {
+        const int stride = clamp(int(0.0007 / pm), 1, 5);
+        int side2, k2;
+        float slope2, dist2;
+        if (stride > 1 && fitEdge(pix, isHair, rows, R, stride, side2, k2, slope2, dist2) && side2 == side) {
+            slope = slope2;
+            dist = dist2;
+        }
+    }
+    // the normal, in pixels, pointing out of the hair
+    vec2 toOther = normalize(vec2(side * across) - float(side) * slope * vec2(along));
+    // (where the edge bends both ways see it about equally near: one passes into the
+    // other, or the picture jumps from pixel to pixel along the bend)
+    if (okR && okC) {
+        const float distO = rows ? distC : distR;
+        const float k = 0.5 * (1.0 - smoothstep(0.0, 0.5, (distO - dist) / max(distO, 0.5)));
+        const vec2 other = rows ? normalize(vec2(-float(sideC) * slopeC, float(sideC)))
+                                : normalize(vec2(float(sideR), -float(sideR) * slopeR));
+        const vec2 both = mix(toOther, other, k);
+        if (dot(both, both) > 0.1) {
+            toOther = normalize(both);
+            dist = mix(dist, distO, k);
+        }
+    }
+    // WET hair (alpha 3) clings together: its edge is that of its own locks, hardly
+    // blurred, and the few strands that stand off it are in the model
+    const float wet = clamp(snap(hq).a - 2.0, 0.0, 1.0);
+    // x > 0 outside the hair, < 0 inside
+    const float x = isHair ? -dist : dist;
+    const vec2 out1 = isHair ? toOther : -toOther;
+    // (a level edge, as over the crown, blurs less: the strands there lie along it)
+    const float level = smoothstep(0.5, 0.9, abs(out1.y));
+    float w = open ? clamp(kBlur / pm * mix(1.0, 0.45, level) * mix(1.0, 0.22, wet), 1.0, 14.0)
+                   : line ? clamp(kLineBlur / pm, 1.0, 18.0) : 0.7;
+    // (fine hairs in it: strand by strand it reaches a little further or less far)
+    float shift = 0.0;
+    if (line && w > 3.0) {
+        const float q = dot(hp, normalize(pc.camRight.xyz * -out1.y + pc.camUp.xyz * -out1.x)) / 0.0006;
+        shift = (mix(hash(floor(q)), hash(floor(q) + 1.0), smoothstep(0.0, 1.0, fract(q))) - 0.5) * 0.15 * w;
+    }
+
+    vec3 col = orig.rgb;
+    // THE BLUR: across the edge, a Gaussian of half width w; full at the edge,
+    // none from one width off it (well inside the distance looked)
+    const float m = 1.0 - smoothstep(line ? 0.45 * w : 0.3 * w, 1.0 * w, abs(x));
+    if (m > 0.0) {
+        vec3 acc = vec3(0.0);
+        float ws = 0.0;
+        for (int i = -6; i <= 6; ++i) {
+            const float u = float(i) / 6.0;
+            const float g = exp(-2.5 * u * u);
+            acc += snap(ivec2(floor(vec2(pix) + 0.5 + out1 * (u * w - shift)))).rgb * g;
+            ws += g;
+        }
+        col = mix(col, acc / ws, m);
+    }
+
+    // LOOSE STRANDS, outside an open edge: each leaves the edge, bows
+    // out and comes back to it over a few centimetres of her height, as a strand
+    // that has slipped out of the mass does. Fixed to her by the height of the
+    // hair beside them; five staggered rows of them, up to ten a row, most of
+    // them short and close to the edge, the few far ones fainter.
+    // (along a level edge, as over the crown, the strands run along it in her
+    // side-to-side direction and keep closer to it)
+    if (!isHair && open) {
+        const float lie = rows ? smoothstep(0.35, 0.85, inversesqrt(1.0 + slope * slope))
+                               : smoothstep(0.75, 0.95, inversesqrt(1.0 + slope * slope));
+        const float reachHere = rows ? kReach : 0.4 * kReach;
+        const float along1 = rows ? hp.y : dot(hp, pc.camRight.xyz);
+        const float dm = max(x, 0.0) * pm;
+        const vec3 hairCol = snap(hq).rgb;
+        if (lie > 0.0 && dm < reachHere) {
+            float wsp = 0.0;
+            for (int row = 0; row < 5; ++row) {
+                const float y = along1 / kWispLength + 0.23 * float(row) + (rows ? 0.0 : 17.0);
+                const float seg = floor(y), t = fract(y);
+                for (int k = 0; k < 10; ++k) {
+                    const float key = seg * 7.0 + float(k) * 13.0 + float(row) * 101.0;
+                    const float here1 = hash(key);
+                    if (here1 < mix(0.12, 2.0, wet))
+                        continue;
+                    // most stay close to the edge, few reach far: dense at the edge, thin further out
+                    const float bow = reachHere * (0.06 + 0.94 * pow(hash(key + 3.1), 3.0));
+                    const float ph = 6.283 * t + here1 * 6.283;
+                    const float off = bow * sin(3.14159 * t) * (0.7 + 0.3 * sin(ph));
+                    // its slant: a line of pixels cuts a slanted line longer
+                    const float slant = bow / kWispLength *
+                                        (3.14159 * cos(3.14159 * t) * (0.7 + 0.3 * sin(ph)) +
+                                         sin(3.14159 * t) * 0.3 * 6.283 * cos(ph));
+                    // a soft line about a pixel wide, as strong as the strand is thick
+                    const float px = abs(dm - off) / (pm * sqrt(1.0 + slant * slant));
+                    const float thick = (rows ? 0.45 : 0.6) + 0.45 * hash(key + 5.7);
+                    wsp = max(wsp, max(0.0, 1.0 - px / 1.1) * thick * (0.6 + 0.4 * here1) *
+                                       (1.0 - 0.55 * smoothstep(0.0, reachHere, off)) *
+                                       smoothstep(0.0, 0.12, t) * smoothstep(1.0, 0.88, t));
+                }
+            }
+            // a single strand is lit through: lighter and warmer than the mass
+            // before something darker (the sea), but a dark line before something
+            // bright (sky, sunlit grass), as against the light
+            const vec3 lum = vec3(0.30, 0.59, 0.11);
+            const float bright = dot(orig.rgb, lum) / max(dot(hairCol, lum), 1e-4);
+            const vec3 strand = hairCol * mix(vec3(2.1, 1.9, 1.6), vec3(0.8, 0.75, 0.7),
+                                              smoothstep(2.0, 5.0, bright));
+            col = mix(col, strand, wsp * lie * smoothstep(0.2, 0.35, behind));
+        }
+    }
+    imageStore(uOutHdr, pix, vec4(col, orig.a));
+}

@@ -31,11 +31,11 @@ constexpr Switch kSwitches[] = {
     { "grass", &Settings::grass, 1 << 13 },
     { "grassShadows", &Settings::grassShadows, 1 << 14 },
     { "animalFur", &Settings::animalFur, 0 },
-    { "taa", &Settings::taa, 0 },
-    { "fog", &Settings::fog, 0 },
     { "motionBlur", &Settings::motionBlur, 0 },
     { "depthOfField", &Settings::depthOfField, 0 },
+    { "temporalAA", &Settings::temporalAA, 0 },
     { "spatialAudio", &Settings::spatialAudio, 0 },
+    { "subtitles", &Settings::subtitles, 0 },
 };
 
 struct Volume {
@@ -53,7 +53,19 @@ constexpr Volume kVolumes[] = {
 constexpr Renderer kRenderers[] = { Renderer::Surfels, Renderer::Voxels,
                                     Renderer::Gaussians, Renderer::Hybrid };
 
+constexpr Guidance kGuidances[] = { Guidance::Always, Guidance::Stuck, Guidance::Never };
+
 } // namespace
+
+const char* guidanceName(Guidance g)
+{
+    switch (g) {
+    case Guidance::Always: return "always";
+    case Guidance::Stuck: return "stuck";
+    case Guidance::Never: return "never";
+    }
+    return "stuck";
+}
 
 const char* rendererName(Renderer r)
 {
@@ -99,6 +111,16 @@ bool Settings::setRenderer(const std::string& name)
     return false;
 }
 
+bool Settings::setGuidance(const std::string& name)
+{
+    for (Guidance g : kGuidances)
+        if (name == guidanceName(g)) {
+            guidance = g;
+            return true;
+        }
+    return false;
+}
+
 bool Settings::setMusicTrack(const std::string& name)
 {
     for (const char* known : { "auto", "title", "explore", "win" })
@@ -120,10 +142,11 @@ void Settings::apply(Preset p)
     grass = medium;
     grassShadows = high;
     animalFur = medium;
-    taa = high;
-    fog = false;
     motionBlur = false;
     depthOfField = false;
+    // TAA is the cheapest antialiaser there is and LOW resolutions need it
+    // most, so no preset switches it off; the player owns the box.
+    temporalAA = true;
 }
 
 int Settings::renderFlags(int base) const
@@ -143,7 +166,14 @@ std::string Settings::toJson() const
         root.set(s.name, Json::makeBool(this->*s.field));
     root.set("saveSlot", Json::makeNumber(saveSlot));
     root.set("renderer", Json::makeString(rendererName(renderer)));
+    root.set("guidance", Json::makeString(guidanceName(guidance)));
     root.set("musicTrack", Json::makeString(musicTrack));
+    root.set("llmProvider", Json::makeString(llmProvider));
+    root.set("llmModel", Json::makeString(llmModel));
+    root.set("llmUrl", Json::makeString(llmUrl));
+    root.set("llmKey", Json::makeString(llmKey));
+    root.set("ttsProvider", Json::makeString(ttsProvider));
+    root.set("ttsVoice", Json::makeString(ttsVoice));
     root.set("resolutionScale", Json::makeNumber(resolutionScale));
     root.set("timeOfDay", Json::makeNumber(timeOfDay));
     root.set("splatSize", Json::makeNumber(splatSize));
@@ -169,8 +199,39 @@ bool Settings::fromJson(const std::string& text)
         saveSlot = std::clamp(int(std::lround(float(v->num(saveSlot)))), 1, kSaveSlots);
     if (const Json* v = root.find("renderer"))
         setRenderer(v->str());
+    if (const Json* v = root.find("guidance"))
+        setGuidance(v->str());
+    else if (const Json* old = root.find("goalMarker"); old && !old->boolean(true))
+        guidance = Guidance::Never; // he had switched the goal off when that was all there was
     if (const Json* v = root.find("musicTrack"))
         setMusicTrack(v->str());
+    if (const Json* v = root.find("llmProvider")) {
+        const std::string p = v->str();
+        if (p == "openai" || p == "opencode")
+            llmProvider = p;
+    }
+    if (const Json* v = root.find("llmModel")) {
+        const std::string m = v->str();
+        if (!m.empty())
+            llmModel = m;
+    }
+    if (const Json* v = root.find("llmUrl")) {
+        const std::string u = v->str();
+        if (!u.empty())
+            llmUrl = u;
+    }
+    if (const Json* v = root.find("llmKey"))
+        llmKey = v->str(); // ("" takes it out again)
+    if (const Json* v = root.find("ttsProvider")) {
+        const std::string p = v->str();
+        if (p == "chatterbox" || p == "turbo" || p == "phonon" || p == "kokoro")
+            ttsProvider = p;
+    }
+    if (const Json* v = root.find("ttsVoice")) {
+        const std::string t = v->str();
+        if (!t.empty())
+            ttsVoice = t;
+    }
     if (const Json* v = root.find("resolutionScale"))
         resolutionScale = std::clamp(float(v->num(resolutionScale)), kMinResolutionScale,
                                      kMaxResolutionScale);
@@ -205,6 +266,8 @@ bool saveSettings(const std::string& file, const Settings& s)
         spdlog::error("game: cannot write '{}'", tmp);
         return false;
     }
+    // (it may hold an API key)
+    fs::permissions(tmp, fs::perms::owner_read | fs::perms::owner_write, ec);
     const std::string text = s.toJson();
     bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
     ok = (std::fclose(f) == 0) && ok;

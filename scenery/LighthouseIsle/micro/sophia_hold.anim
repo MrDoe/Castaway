@@ -1,0 +1,187 @@
+{
+ "format": "vf-anim/1",
+ "name": "hold",
+ "description": "her right hand closed round the handle of the brush (laid over other clips by the grip in game.json)",
+ "layer": "micro/sophia.glb",
+ "length": 1.0,
+ "fps": 30,
+ "loop": true,
+ "clock": "time",
+ "speed": 1.0,
+ "stride": 0.9,
+ "blendIn": 0.2,
+ "body": [
+  {
+   "t": 0,
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "heading": 0,
+   "ease": "smooth"
+  },
+  {
+   "t": 1.0,
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "heading": 0,
+   "ease": "smooth"
+  }
+ ],
+ "tracks": [
+  {
+   "bone": 20,
+   "name": "index1_l",
+   "keys": [
+    {
+     "t": 0.0,
+     "rot": [
+      23.33,
+      42.83,
+      35.38
+     ],
+     "ease": "smooth"
+    }
+   ]
+  },
+  {
+   "bone": 21,
+   "name": "middle1_l",
+   "keys": [
+    {
+     "t": 0.0,
+     "rot": [
+      19.71,
+      45.18,
+      58.58
+     ],
+     "ease": "smooth"
+    }
+   ]
+  },
+  {
+   "bone": 22,
+   "name": "ring1_l",
+   "keys": [
+    {
+     "t": 0.0,
+     "rot": [
+      16.09,
+      22.79,
+      44.65
+     ],
+     "ease": "smooth"
+    }
+   ]
+  },
+  {
+   "bone": 23,
+   "name": "pinky1_l",
+   "keys": [
+    {
+     "t": 0.0,
+     "rot": [
+      -2.23,
+      1.31,
+      8.01
+     ],
+     "ease": "smooth"
+    }
+   ]
+  },
+  {
+   "bone": 24,
+   "name": "thumb1_l",
+   "keys": [
+    {
+     "t": 0.0,
+     "rot": [
+      9.41,
+      2.96,
+      -28.96
+     ],
+     "ease": "smooth"
+    }
+   ]
+  },
+  {
+   "bone": 25,
+   "name": "index2_l",
+   "keys": [
+    {
+     "t": 0.0,
+     "rot": [
+      11.58,
+      69.26,
+      58.47
+     ],
+     "ease": "smooth"
+    }
+   ]
+  },
+  {
+   "bone": 26,
+   "name": "middle2_l",
+   "keys": [
+    {
+     "t": 0.0,
+     "rot": [
+      16.75,
+      54.39,
+      49.86
+     ],
+     "ease": "smooth"
+    }
+   ]
+  },
+  {
+   "bone": 27,
+   "name": "ring2_l",
+   "keys": [
+    {
+     "t": 0.0,
+     "rot": [
+      17.94,
+      45.14,
+      36.64
+     ],
+     "ease": "smooth"
+    }
+   ]
+  },
+  {
+   "bone": 28,
+   "name": "pinky2_l",
+   "keys": [
+    {
+     "t": 0.0,
+     "rot": [
+      16.31,
+      26.3,
+      35.4
+     ],
+     "ease": "smooth"
+    }
+   ]
+  },
+  {
+   "bone": 29,
+   "name": "thumb2_l",
+   "keys": [
+    {
+     "t": 0.0,
+     "rot": [
+      29.45,
+      -21.79,
+      -15.02
+     ],
+     "ease": "smooth"
+    }
+   ]
+  }
+ ]
+}

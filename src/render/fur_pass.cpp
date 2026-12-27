@@ -1,6 +1,7 @@
 // fur_pass.cpp - upload and draw the fur cards over the micro objects.
 #include "render/fur_pass.hpp"
 #include <core/paths.hpp>
+#include "voxel/micro_rig.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -58,9 +59,9 @@ struct alignas(16) FurWorldRow {
     float arot2[4];
     float apivot[4];
     float bones[4];
-    FurBoneRow bone[12];
+    FurBoneRow bone[vf::voxel::kMicroMaxInfluences];
 };
-static_assert(sizeof(FurWorldRow) == 1408, "std140 slot size");
+static_assert(sizeof(FurWorldRow) == 3328, "std140 slot size");
 
 }  // namespace
 
@@ -168,8 +169,8 @@ bool FurPass::setObjects(const std::vector<voxel::FurObject>& objects)
         // The skeleton: segments and count are static (the rig is fixed per
         // field); the animated rotations/xforms are uploaded per frame by
         // setBoneRotations.
-        row.bones[0] = float(o.boneCount);
-        for (int bi = 0; bi < o.boneCount && bi < 12; ++bi) {
+        row.bones[0] = float(std::min(o.boneCount, vf::voxel::kMicroMaxInfluences));
+        for (int bi = 0; bi < o.boneCount && bi < vf::voxel::kMicroMaxInfluences; ++bi) {
             row.bone[bi].a[0] = o.boneSegA[size_t(bi)].x;
             row.bone[bi].a[1] = o.boneSegA[size_t(bi)].y;
             row.bone[bi].a[2] = o.boneSegA[size_t(bi)].z;
@@ -320,6 +321,18 @@ void FurPass::setWorldPreview(size_t worldIndex, glm::vec3 offset, bool active)
     row.preview[1] = offset.y;
     row.preview[2] = offset.z;
     row.preview[3] = active ? 1.0f : 0.0f;
+    vmaFlushAllocation(m_ctx->allocator(), m_table.alloc, 0, VK_WHOLE_SIZE);
+}
+
+void FurPass::setWorldHidden(size_t worldIndex, bool hidden)
+{
+    if (!m_table.mapped || worldIndex >= size_t(m_objectCount))
+        return;
+    auto* rows = reinterpret_cast<FurWorldRow*>(m_table.mapped);
+    const float want = hidden ? 1.0f : 0.0f;
+    if (rows[worldIndex].items[1] == want)
+        return;
+    rows[worldIndex].items[1] = want; // read by fur.vert
     vmaFlushAllocation(m_ctx->allocator(), m_table.alloc, 0, VK_WHOLE_SIZE);
 }
 
@@ -497,7 +510,21 @@ bool FurPass::init(const Context& ctx)
     if (!createBlackEnv(ctx))
         return false;
 
-    VkDescriptorSetLayoutBinding b[20] = {}; // 19 original + binding 31 (grass cards)
+    // Binding 45 must always have a valid storage image. The real target is
+    // allocated with the render extent only while TAA is active.
+    m_dummyTaaPos = makeImage2D(ctx, 1, 1, VK_FORMAT_R16G16B16A16_SFLOAT,
+                                VK_IMAGE_USAGE_STORAGE_BIT);
+    if (!m_dummyTaaPos.img)
+        return false;
+    ctx.immediateSubmit([&](VkCommandBuffer cmd) {
+        vf::transitionImage(cmd, m_dummyTaaPos.img, VK_IMAGE_ASPECT_COLOR_BIT,
+                            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                            VK_ACCESS_2_MEMORY_WRITE_BIT);
+    });
+
+    VkDescriptorSetLayoutBinding b[22] = {}; // 19 original + 31 + 45 (TAA pos) + 46
     int n = 0;
     // Every binding is declared for all three stages: the same set feeds the
     // vertex+fragment draw and the composite dispatch, so a per-stage split
@@ -538,6 +565,11 @@ bool FurPass::init(const Context& ctx)
     // HDR (alpha, alpha*light, alpha*ao, alpha*mat | alpha*p | alpha*n | alpha*alb).
     for (uint32_t i = 40; i <= 44; ++i)
         b[n++] = { i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, gfx, nullptr };
+    // 45: optional TAA-only card position target. A 1x1 dummy is bound while
+    // the feature is disabled, so the composite layout has one descriptor set.
+    b[n++] = { 45, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, gfx, nullptr };
+    // 46: the sun map (sun_map.glsl)
+    b[n++] = { 46, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, gfx, nullptr };
 
     VkDescriptorSetLayoutCreateInfo li { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     li.bindingCount = n;
@@ -731,9 +763,9 @@ bool FurPass::init(const Context& ctx)
             cba[i].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
             cba[i].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
             cba[i].alphaBlendOp = VK_BLEND_OP_ADD;
-            cba[i].colorWriteMask = depthPre ? 0
-                                             : (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                                VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT);
+            // (the pre-pass writes too, unblended: zeros, see grass.frag)
+            cba[i].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                    VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         }
         VkPipelineColorBlendStateCreateInfo cb { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
         cb.attachmentCount = kAccCount;
@@ -863,13 +895,13 @@ bool FurPass::init(const Context& ctx)
     vkDestroyShaderModule(dev, gvs, nullptr);
     vkDestroyShaderModule(dev, gfs, nullptr);
 
-    // The pool covers every binding above: STORAGE_IMAGE 8/9/13/14 +40-43 (8),
+    // The pool covers every binding above: STORAGE_IMAGE 8/9/13/14 + 40-45,
     // STORAGE_BUFFER 0/1/2/31 (4), UNIFORM_BUFFER 23/25/30 (3),
-    // COMBINED_IMAGE_SAMPLER 11/12/22/26 (4).
-    VkDescriptorPoolSize sizes[4] = { { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 9 },
+    // COMBINED_IMAGE_SAMPLER 11/12/22/26/46 (5).
+    VkDescriptorPoolSize sizes[4] = { { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 11 },
                                        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 },
                                        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3 },
-                                       { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 } };
+                                       { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5 } };
     VkDescriptorPoolCreateInfo pi { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     pi.maxSets = 1;
     pi.poolSizeCount = 4;
@@ -908,6 +940,17 @@ bool FurPass::init(const Context& ctx)
         w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 12, 0, 1,
                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &lut, nullptr, nullptr };
         vkUpdateDescriptorSets(dev, 2, w, 0, nullptr);
+    }
+
+    // Binding 45 starts on the dummy. FurPass::updateDescriptors swaps it for
+    // the full-size target as soon as TAA is enabled.
+    {
+        const VkDescriptorImageInfo taaPos { VK_NULL_HANDLE, m_dummyTaaPos.view,
+                                             VK_IMAGE_LAYOUT_GENERAL };
+        VkWriteDescriptorSet w { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                                 m_set, 45, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                 &taaPos, nullptr, nullptr };
+        vkUpdateDescriptorSets(dev, 1, &w, 0, nullptr);
     }
     return true;
 }
@@ -959,20 +1002,73 @@ bool FurPass::ensureAccumulators(uint32_t w, uint32_t h)
     });
     return true;
 }
+
+bool FurPass::ensureTaaPosition(uint32_t w, uint32_t h)
+{
+    if (!m_ctx)
+        return false;
+    if (!m_taaPosEnabled) {
+        if (m_taaPos.img) {
+            destroyImage3D(*m_ctx, m_taaPos);
+            m_taaPosExtent = { 0, 0 };
+        }
+        return true;
+    }
+    if (w == 0 || h == 0)
+        return false;
+    if (m_taaPos.img && m_taaPosExtent.width == w && m_taaPosExtent.height == h)
+        return true;
+
+    destroyImage3D(*m_ctx, m_taaPos);
+    m_taaPos = makeImage2D(*m_ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
+                           VK_IMAGE_USAGE_STORAGE_BIT);
+    if (!m_taaPos.img) {
+        spdlog::critical("fur: TAA position image {}x{} failed", w, h);
+        return false;
+    }
+    m_taaPosExtent = { w, h };
+    m_ctx->immediateSubmit([&](VkCommandBuffer cmd) {
+        vf::transitionImage(cmd, m_taaPos.img, VK_IMAGE_ASPECT_COLOR_BIT,
+                            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                            VK_ACCESS_2_MEMORY_WRITE_BIT);
+    });
+    return true;
+}
+
+void FurPass::setTaaPositionEnabled(bool enabled)
+{
+    if (!m_ctx || m_taaPosEnabled == enabled)
+        return;
+    vkQueueWaitIdle(m_ctx->graphicsQueue());
+    m_taaPosEnabled = enabled;
+    if (m_accExtent.width && m_accExtent.height) {
+        if (!ensureTaaPosition(m_accExtent.width, m_accExtent.height))
+            m_taaPosEnabled = false;
+    } else {
+        ensureTaaPosition(0, 0);
+    }
+}
+
 void FurPass::updateDescriptors(const Image3D& hdrImage, const Image3D& gposImage)
 {
     if (!m_set || !m_ctx)
         return;
     if (!ensureAccumulators(hdrImage.extent.width, hdrImage.extent.height))
         return;
+    if (!ensureTaaPosition(hdrImage.extent.width, hdrImage.extent.height))
+        return;
     VkDescriptorImageInfo ii { VK_NULL_HANDLE, hdrImage.view, VK_IMAGE_LAYOUT_GENERAL };
     VkDescriptorImageInfo gi { VK_NULL_HANDLE, gposImage.view, VK_IMAGE_LAYOUT_GENERAL };
     VkDescriptorImageInfo hi { VK_NULL_HANDLE, m_heightView, VK_IMAGE_LAYOUT_GENERAL };
     VkDescriptorImageInfo oi { VK_NULL_HANDLE, m_objVolView, VK_IMAGE_LAYOUT_GENERAL };
+    const VkImageView posView = m_taaPos.img ? m_taaPos.view : m_dummyTaaPos.view;
+    VkDescriptorImageInfo pi { VK_NULL_HANDLE, posView, VK_IMAGE_LAYOUT_GENERAL };
     VkDescriptorImageInfo acc[kAccCount];
     for (int i = 0; i < kAccCount; ++i)
         acc[i] = { VK_NULL_HANDLE, m_acc[i].view, VK_IMAGE_LAYOUT_GENERAL };
-    VkWriteDescriptorSet w[9] = {};
+    VkWriteDescriptorSet w[10] = {};
     w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 8, 0, 1,
              VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &hi, nullptr, nullptr };
     w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 9, 0, 1,
@@ -985,7 +1081,10 @@ void FurPass::updateDescriptors(const Image3D& hdrImage, const Image3D& gposImag
         w[4 + i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set,
                      uint32_t(40 + i), 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                      &acc[i], nullptr, nullptr };
-    vkUpdateDescriptorSets(m_ctx->device(), 9, w, 0, nullptr);
+    w[4 + kAccCount] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set,
+                         45, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                         &pi, nullptr, nullptr };
+    vkUpdateDescriptorSets(m_ctx->device(), 10, w, 0, nullptr);
 }
 
 void FurPass::setTexAtlas(VkImageView view, VkSampler sampler, VkBuffer tableUbo)
@@ -1001,6 +1100,13 @@ void FurPass::setTexAtlas(VkImageView view, VkSampler sampler, VkBuffer tableUbo
     w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 23, 0, 1,
              VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &buf, nullptr };
     vkUpdateDescriptorSets(m_ctx->device(), 2, w, 0, nullptr);
+}
+
+void FurPass::setSunMap(const VkDescriptorImageInfo& map)
+{
+    const VkWriteDescriptorSet w { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 46, 0, 1,
+                                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &map, nullptr, nullptr };
+    vkUpdateDescriptorSets(m_ctx->device(), 1, &w, 0, nullptr);
 }
 
 void FurPass::setIrrVolView(VkImageView view)
@@ -1037,10 +1143,13 @@ void FurPass::setLights(const vf::voxel::LightUBO& lights)
     if (!m_lightsBuf.buf)
         m_lightsBuf = makeBuffer(*m_ctx,
                                  sizeof(vf::voxel::LightUBO) + vf::voxel::LampShadowAtlas::gpuBytes(),
-                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                  VMA_MEMORY_USAGE_AUTO_PREFER_HOST, true);
     if (!m_lightsBuf.buf || !m_lightsBuf.mapped)
         return;
+    // The mapped lights buffer is read by an in-flight frame; drain the queue
+    // before rewriting it (lights change on reload/edit, never per frame).
+    vkQueueWaitIdle(m_ctx->graphicsQueue());
     memcpy(m_lightsBuf.mapped, &lights, sizeof(lights));
     vf::voxel::lampShadows().upload(static_cast<uint8_t*>(m_lightsBuf.mapped) + sizeof(lights),
                                     lights.posRadius, lights.count, m_shadowSeen);
@@ -1059,6 +1168,38 @@ void FurPass::setLights(const vf::voxel::LightUBO& lights)
 
 void FurPass::record(VkCommandBuffer cmd, const RaymarchPush& push)
 {
+    const uint32_t W = uint32_t(push.a.z);
+    const uint32_t H = uint32_t(push.a.w);
+    // The optional card-position target is CLEARED every frame, even when this
+    // frame has no cards: the composite only dispatches the cards' bounding
+    // rect, so everything outside it must read "no card" (w=0) to the TAA
+    // resolve — never last frame's positions or a fresh image's garbage.
+    const bool taaWrite = (int(push.misc.x + 0.5) & (1 << 15)) != 0 &&
+                          W != 0 && H != 0 && m_taaPos.img &&
+                          m_taaPosExtent.width == W && m_taaPosExtent.height == H;
+    if (taaWrite) {
+        vf::transitionImage(cmd, m_taaPos.img, VK_IMAGE_ASPECT_COLOR_BIT,
+                            VK_IMAGE_LAYOUT_GENERAL,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                            VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                            VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                            VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        const VkClearColorValue zero { { 0.f, 0.f, 0.f, 0.f } };
+        VkImageSubresourceRange rr { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        vkCmdClearColorImage(cmd, m_taaPos.img,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &rr);
+        vf::transitionImage(cmd, m_taaPos.img, VK_IMAGE_ASPECT_COLOR_BIT,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VK_IMAGE_LAYOUT_GENERAL,
+                            VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                            VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                            VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    }
+
     // No fur -> nothing to draw and nothing to composite. This is the whole
     // cost of the feature when it is off, and it guarantees the frame is
     // byte-identical to the frame without it.
@@ -1070,8 +1211,6 @@ void FurPass::record(VkCommandBuffer cmd, const RaymarchPush& push)
         return;
     if (!m_acc[0].img)
         return;
-    const uint32_t W = uint32_t(push.a.z);
-    const uint32_t H = uint32_t(push.a.w);
     if (W == 0 || H == 0 || m_accExtent.width != W || m_accExtent.height != H)
         return; // the accumulation targets are stale until updateDescriptors runs
 
@@ -1154,6 +1293,14 @@ void FurPass::record(VkCommandBuffer cmd, const RaymarchPush& push)
             rectMinX = rectMinY = 0;
             rectMaxX = int(W);
             rectMaxY = int(H);
+        }
+        if (m_window.extent.width > 0) {
+            rectMinX = std::max(rectMinX, m_window.offset.x);
+            rectMinY = std::max(rectMinY, m_window.offset.y);
+            rectMaxX = std::min(rectMaxX, m_window.offset.x + int(m_window.extent.width));
+            rectMaxY = std::min(rectMaxY, m_window.offset.y + int(m_window.extent.height));
+            if (rectMaxX <= rectMinX || rectMaxY <= rectMinY)
+                return;
         }
         rectMinX = std::max(0, std::min(rectMinX, int(W) - 1));
         rectMinY = std::max(0, std::min(rectMinY, int(H) - 1));
@@ -1239,7 +1386,8 @@ void FurPass::record(VkCommandBuffer cmd, const RaymarchPush& push)
         vkCmdBeginRendering(cmd, &ri);
         const VkViewport vp { 0.0f, 0.0f, float(W), float(H), 0.0f, 1.0f };
         vkCmdSetViewport(cmd, 0, 1, &vp);
-        vkCmdSetScissor(cmd, 0, 1, &ri.renderArea);
+        const VkRect2D leafArea = m_window.extent.width > 0 ? m_window : ri.renderArea;
+        vkCmdSetScissor(cmd, 0, 1, &leafArea);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1,
                                 &m_set, 0, nullptr);
         RaymarchPush lp = push;
@@ -1308,26 +1456,29 @@ void FurPass::record(VkCommandBuffer cmd, const RaymarchPush& push)
         // 4 vertices (a strip) per card, one instance per card, EVERY object
         // in one draw: the vertex shader recovers the owner from the card
         // ranges in the table.
+        // Ground foliage cards: same accumulators, same composite, grass
+        // shaders. One draw over the whole world's card set. The grass stages
+        // read pc.misc.z as the opacity slider (the shared push has tonemapLook
+        // there, which neither reads) and the wind in b.
+        RaymarchPush gp = push;
+        gp.misc.z = m_foliageOpacity;
+        gp.b = m_wind;
+        // First the nearest solid card of each pixel: it takes the depth and
+        // empties the sums of what stands behind it (a tree). It runs before
+        // the fur, which it would otherwise wipe out.
+        if (hasGrassCards) {
+            vkCmdPushConstants(cmd, m_layout, kSharedPushStages, 0, sizeof(gp), &gp);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_grassDepthPipe);
+            vkCmdDraw(cmd, 4, uint32_t(m_grassCount), 0, 0);
+            vkCmdPushConstants(cmd, m_layout, kSharedPushStages, 0, sizeof(RaymarchPush), &push);
+        }
         if (hasFur) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_drawPipe);
             vkCmdDraw(cmd, 4, uint32_t(m_cardCount), 0, 0);
         }
-        // Ground foliage cards: same accumulators, same composite, grass
-        // shaders. One draw over the whole world's card set.
+        // then the colour pass keeps what is at or in front of that depth
         if (hasGrassCards) {
-            // The grass stages read pc.misc.z as the opacity slider; the
-            // shared push has tonemapLook there (post reads it, neither grass
-            // stage does). Re-push ONLY for this draw — the fur draw and the
-            // composite keep the original push / their own cp.misc.z = m_sss.
-            RaymarchPush gp = push;
-            gp.misc.z = m_foliageOpacity;
-            gp.b = m_wind; // neither grass stage reads b
-            vkCmdPushConstants(cmd, m_layout, kSharedPushStages,
-                               0, sizeof(gp), &gp);
-            // the nearest solid card of each pixel first, then the colour pass keeps what is
-            // at or in front of it (see the constant in grass.frag)
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_grassDepthPipe);
-            vkCmdDraw(cmd, 4, uint32_t(m_grassCount), 0, 0);
+            vkCmdPushConstants(cmd, m_layout, kSharedPushStages, 0, sizeof(gp), &gp);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_grassDrawPipe);
             vkCmdDraw(cmd, 4, uint32_t(m_grassCount), 0, 0);
         }
@@ -1391,6 +1542,10 @@ void FurPass::destroy()
         vkDestroyPipeline(dev, m_compPipe, nullptr);
     for (int i = 0; i < kAccCount; ++i)
         destroyImage3D(*m_ctx, m_acc[i]);
+    destroyImage3D(*m_ctx, m_taaPos);
+    destroyImage3D(*m_ctx, m_dummyTaaPos);
+    m_taaPosExtent = { 0, 0 };
+    m_taaPosEnabled = false;
     if (m_layout)
         vkDestroyPipelineLayout(dev, m_layout, nullptr);
     if (m_setLayout)

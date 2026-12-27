@@ -27,6 +27,9 @@
 // Vertex stage: keep the fragment-only storage images out (see micro_rig.glsl).
 #define VF_MICRO_VERTEX 1
 #include "micro_rig.glsl"
+#include "micro_motion.glsl"
+#include "mirror_cut.glsl"
+layout(constant_id = 0) const int kShadowPass = 0; // 2: into the sun map (glb_mesh.vert)
 
 // The mesh's vertices, all objects concatenated. w is the PACKED vertex lane
 // (bits, not a number - read it with floatBitsToUint):
@@ -57,6 +60,7 @@ layout(location = 2) flat out uint vWord;
 layout(location = 3) out float vAo;
 // the baked sun of a door (CPU, from the exact world); -1 = none baked
 layout(location = 4) out float vSun;
+layout(location = 5) out vec3 vBefore; // from here to where it was one frame ago (m)
 
 // The depth attachment is this pass's own (the main backend's depth is not
 // touched): it exists only so the mesh occludes ITSELF, and the world/micro
@@ -110,6 +114,16 @@ void main()
 
     vRest = v.xyz;
     vWorld = world;
+    vBefore = vec3(0.0);
+    if (kShadowPass == 0 && motionWanted()) {
+        vec3 q = v.xyz;
+        if (nb > 0) {
+            q = vec3(0.0);
+            for (int i = 0; i < nb; ++i)
+                q += reboneBefore(w, v.xyz, bi[i]) * bw[i];
+        }
+        vBefore = shadeFromBakedBefore(w, q) - world;
+    }
 
     const vec3 d = world - pc.camPos.xyz;
     const float zc = dot(d, pc.camFwd.xyz);
@@ -124,4 +138,10 @@ void main()
     // of a few millimetres and which smeared the barn's metres-long boards
     // into stripes up close - with holes where a corner was behind the eye.
     gl_Position = vec4(xc / (tanHalf * aspect), -yc / tanHalf, zc - kMeshNear, zc);
+    if (kShadowPass == 2) {
+        gl_Position = sunMapPlace(world);
+        return;
+    }
+    if (mirrorView()) // (see glb_mesh.vert)
+        gl_Position.z = 0.25 * beforeMirror(world);
 }

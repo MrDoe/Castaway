@@ -162,4 +162,24 @@ bool buildFurCards(const MicroField& field, const FurParams& params, FurObject& 
                    glm::vec3 worldOffset = glm::vec3(0.0f),
                    std::function<int(glm::vec3)> boneFn = nullptr);
 
+// The coat of a glTF actor: cards on the triangles of its material `material`,
+// in that surface's own colour (a mesh card ignores the material textures).
+// `frame` is the local frame's world position, `offset` where the actor stands.
+struct GlbActor;
+bool buildMeshFurCards(const GlbActor& actor, glm::vec3 offset, glm::vec3 frame,
+                       const std::string& material, const FurParams& params, FurObject& out,
+                       std::string* err);
+
+// HAIR: the strands a glTF actor carries as thin ribbons (vertices with
+// _HAIR above HAIR_STRAND) become chains of cards, one per ribbon segment, in
+// the colour of the actor's texture under them. curl.w marks them: 1 = a
+// strand's segment, 2 = its last one (the tip fades). The ribbons themselves
+// are left out of the opaque draw (hairStrandTriangle).
+constexpr float HAIR_STRAND = 0.10f;
+bool buildHairCards(const GlbActor& actor, glm::vec3 offset, glm::vec3 frame, glm::vec3 sunDir,
+                    FurObject& out, std::string* err);
+// Is the triangle at `first` (an index into actor.model.indices) part of a
+// strand drawn as cards?
+bool hairStrandTriangle(const GlbActor& actor, size_t first);
+
 }  // namespace vf::voxel

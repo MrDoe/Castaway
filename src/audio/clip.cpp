@@ -36,6 +36,43 @@ bool decodeClip(const std::string& path, int channels, Clip& out, std::string& e
     return true;
 }
 
+void levelSpeech(Clip& clip)
+{
+    constexpr float kLoud = 0.158f;              // -16 dB: the middle of the recorded lines
+    constexpr float kMost = 12.f;                // a breath stays a breath
+    constexpr float kKnee = 0.6f, kTop = 0.89f;  // above it peaks are rounded, below this they stay
+    const size_t part = size_t(kSampleRate) / 20 * size_t(clip.channels);
+    std::vector<float> power;
+    for (size_t at = 0; at < clip.pcm.size(); at += part) {
+        const size_t end = std::min(at + part, clip.pcm.size());
+        float sum = 0.f;
+        for (size_t i = at; i < end; ++i) {
+            const float v = float(clip.pcm[i]) / 32768.f;
+            sum += v * v;
+        }
+        power.push_back(sum / float(end - at));
+    }
+    // (twice: first without silence, then without what is 10 dB below the rest)
+    float floor = 1e-5f, mean = 0.f;
+    for (int pass = 0; pass < 2; ++pass) {
+        float sum = 0.f;
+        int n = 0;
+        for (const float p : power)
+            if (p > floor)
+                sum += p, ++n;
+        if (n == 0)
+            return;
+        mean = sum / float(n);
+        floor = std::max(floor, 0.1f * mean);
+    }
+    const float gain = std::min(kMost, kLoud / std::sqrt(mean));
+    for (int16_t& s : clip.pcm) {
+        const float v = float(s) / 32768.f * gain, size = std::abs(v);
+        const float held = size <= kKnee ? size : kKnee + (kTop - kKnee) * std::tanh((size - kKnee) / (kTop - kKnee));
+        s = int16_t(std::lround(std::copysign(held, v) * 32767.f));
+    }
+}
+
 Clip clipFromSamples(const std::vector<float>& samples)
 {
     Clip c;

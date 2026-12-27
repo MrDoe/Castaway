@@ -21,6 +21,7 @@ layout(push_constant) uniform PC {
     vec4 sunDir;
     vec4 misc; // x=renderFlags, y=animTime, z=tonemapLook, w=exposure
 } pc;
+#include "mirror_cut.glsl"
 
 layout(set = 0, binding = 31, std430) readonly buffer GrassCards {
     vec4 gCards[];
@@ -85,8 +86,20 @@ void main()
     const float seed = fract(sin(float(ci) * 12.9898 + 78.233) * 43758.5453);
     // still air (no "wind" in the scenery) leaves the blade exactly as authored
     const bool windy = pc.b.x > 0.0;
-    const vec3 bend = windy ? windBend(root, len, seed) : vec3(0.0);
-    const vec3 axis = windy ? normalize(dir * len + bend) : dir;
+    // Distance LOD for the sway itself: below ~8 px blade height the motion
+    // is invisible and only shimmers (temporal aliasing), so fade it out.
+    // The geometry may remain sub-pixel for TAA to average, but it collapses
+    // only once it is smaller than about one third of a pixel.
+    const float dist0 = max(length(pc.camPos.xyz - root), 1e-3);
+    const float mpp0 = 2.0 * pc.a.x * dist0 / max(pc.a.w, 1.0);
+    const float bladePx = len / mpp0;
+    const bool buried = bladePx < 0.6;
+    const float windFade = smoothstep(2.0, 8.0, bladePx);
+    const float coverFade = smoothstep(0.6, 2.2, bladePx);
+    vec3 bend = vec3(0.0);
+    if (windy && windFade > 0.0)
+        bend = windBend(root, len, seed) * windFade;
+    const vec3 axis = (windy && !buried) ? normalize(dir * len + bend) : dir;
 
     // Billboard the card about its strand: the width axis is perpendicular
     // to the strand AND to the camera, so the blade is never edge-on.
@@ -105,13 +118,18 @@ void main()
     const float energy = wid / wEff;
 
     const float s = (gl_VertexIndex & 2) == 0 ? 0.0 : 1.0;
-    const float us = (gl_VertexIndex & 1) == 0 ? -1.0 : 1.0;
-    const vec3 pos = root + dir * (s * len) + bend * s + side * (us * wEff * 0.5);
+    // (a grass tuft - cells 4..6, grass.frag - is slim at the foot: half the card
+    // is enough there, and the empty rest costs time)
+    const float slim = fract(layer) > 0.56 && s == 0.0 ? 0.5 : 1.0;
+    const float us = ((gl_VertexIndex & 1) == 0 ? -1.0 : 1.0) * slim;
+    vec3 pos = root + dir * (s * len) + bend * s + side * (us * wEff * 0.5);
+    if (buried)
+        pos = root; // sub-pixel blade: degenerate quad at the root
 
     vWorld = pos;
     vN = n;
     vUV = vec2(us * 0.5 + 0.5, s);
-    vCard = vec4(layer, alpha, tintM.w, seed);
+    vCard = vec4(layer, alpha * coverFade, tintM.w, seed);
     vTint = tintM.xyz;
     vEnergy = energy;
 
@@ -122,4 +140,6 @@ void main()
     const vec2 ndc = vec2(vx / (vz * pc.a.x * pc.a.y), -vy / (vz * pc.a.x));
     // leaf.vert's depth, so that a tree card in front hides the blade
     gl_Position = vec4(ndc * vz, vz * vz / (abs(vz) + 1.0), vz);
+    if (beforeMirror(root) <= 0.0) // behind a mirror's glass, in the view it shows
+        gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
 }

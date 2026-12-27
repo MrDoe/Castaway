@@ -42,6 +42,7 @@ bool App::uploadTerrainTexture()
     // terrain texture. It only STORES the view here; the descriptor is written
     // by updateDescriptors once its own set exists.
     m_microSvoPass.setHeightmapView(m_heightImg.view);
+    m_postPass.setHeightmapView(m_heightImg.view);
     return true;
 }
 

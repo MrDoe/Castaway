@@ -1,140 +1,185 @@
 #version 460
-// TAA resolve: temporal blend current with history, AABB-clamped to avoid ghosting.
-// History is reprojected using the world-position G-buffer (uGPos) and the
-// previous frame's camera, so camera motion no longer blends mismatched pixels.
-// History is in GENERAL layout, current is same offscreen image after raymarch (GENERAL).
-// Shadow-border hardening: absolute AABB floor (LDR history quantizes dark
-// shadows coarsely) + motion-adaptive clamp relaxation so a moving shadow
-// border keeps temporal smoothing instead of rejecting history every frame.
+// Temporal anti-aliasing resolve.
+//
+// Every frame is drawn with the camera turned by a part of a pixel; this pass
+// adds up the last frames, each pixel fetched from where its surface was then.
+//
+//  - Where the surface was: along this pixel's own ray at the distance the
+//    G-buffer gives (its positions are half floats, a centimetre and more off
+//    twenty metres from the origin: many pixels on a face close by, none along
+//    the ray), moved by what its mesh says (uMotion), and seen by both cameras
+//    WITHOUT their jitter, so that a still picture is fetched from exactly the
+//    same pixel.
+//  - The nearest surface round a pixel decides for it: the edge of a figure
+//    goes with the figure.
+//  - What is fetched is held within the colours round the pixel now. That and
+//    the test against last frame's surfaces keep old pictures from staying.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(set = 0, binding = 0, rgba8)  uniform readonly image2D uCurrent;
-layout(set = 0, binding = 1, rgba8)  uniform readonly image2D uHistory;
-layout(set = 0, binding = 2, rgba8)  uniform writeonly image2D uOut;
-layout(set = 0, binding = 3, rgba16f) uniform readonly image2D uGPos; // world pos .xyz, hitType .w
+layout(set = 0, binding = 0, rgba8) uniform readonly image2D uCurrent;
+// (half floats: with eight bits a rest of up to six steps would never fade;
+// w = how many frames are in it, so that the first ones count alike)
+layout(set = 0, binding = 1, rgba16f) uniform readonly highp image2D uHistory;
+layout(set = 0, binding = 2, rgba8) uniform writeonly image2D uOut;
+layout(set = 0, binding = 3, rgba16f) uniform readonly highp image2D uGPos;
+// grass, leaves and fur: the cards in front of it (1x1: none this frame)
+layout(set = 0, binding = 4, rgba16f) uniform readonly highp image2D uTaaPos;
+// last frame's surfaces, from its camera (m); w = 1 a surface, 2 a card, 0 sky
+layout(set = 0, binding = 5, rgba16f) uniform readonly highp image2D uPrevPos;
+layout(set = 0, binding = 6, rgba16f) uniform writeonly highp image2D uOutPos;
+layout(set = 0, binding = 7, rgba16f) uniform writeonly highp image2D uOutHistory;
+// the meshes' own movement: where it was last frame, from where it is (m); w = 1 where one is
+layout(set = 0, binding = 8, rgba16f) uniform readonly highp image2D uMotion;
 
 layout(push_constant) uniform PC {
-    vec4 extentInv;    // x=1/W, y=1/H, z=blendFactor, w=firstFrame(1/0)
-    vec4 prevCamPos;
-    vec4 prevCamRight;
-    vec4 prevCamUp;
-    vec4 prevCamFwd;
-    vec4 prevParams;   // x=tanHalfFov, y=aspect
+    vec4 a;       // 1/W, 1/H, the history's share, 1 = there is none yet
+    vec4 camPos;  // w = tan of half the field of view
+    vec4 drawnR;  // the camera this frame was drawn with (jittered); w = aspect
+    vec4 drawnU;
+    vec4 drawnF;
+    vec4 camR;    // the same without the jitter
+    vec4 camU;
+    vec4 camF;
+    vec4 prevPos; // last frame's, without the jitter; w = tan of half its field of view
+    vec4 prevR;   // w = aspect
+    vec4 prevU;
+    vec4 prevF;
 } pc;
 
-vec3 clipAABB(vec3 aabbMin, vec3 aabbMax, vec3 p, vec3 q) {
-    vec3 r = q - p;
-    vec3 rcp = vec3(r.x != 0.0 ? 1.0/r.x : 1e9, r.y != 0.0 ? 1.0/r.y : 1e9, r.z != 0.0 ? 1.0/r.z : 1e9);
-    vec3 dmin = (aabbMin - p) * rcp;
-    vec3 dmax = (aabbMax - p) * rcp;
-    vec3 d0 = min(dmin, dmax);
-    vec3 d1 = max(dmin, dmax);
-    float t0 = max(max(d0.x, d0.y), d0.z);
-    float t1 = min(min(d1.x, d1.y), d1.z);
-    t0 = clamp(t0, 0.0, 1.0);
-    return mix(p, q, t0);
-}
+struct Surface {
+    vec3 rel;   // from the camera (m); of the sky: the direction
+    float dist; // 1e9: sky
+    bool card;
+};
 
-// Bilinear sample of the history storage image (storage images can't use a sampler here).
-vec3 sampleHist(vec2 uv) {
-    ivec2 sz = imageSize(uHistory);
-    vec2 f = uv * vec2(sz) - 0.5;
-    vec2 base = floor(f);
-    vec2 t = f - base;
-    ivec2 p00 = ivec2(base);
-    ivec2 p11 = p00 + ivec2(1, 1);
-    ivec2 c00 = clamp(p00,            ivec2(0), sz - ivec2(1));
-    ivec2 c10 = clamp(ivec2(p00.x+1, p00.y), ivec2(0), sz - ivec2(1));
-    ivec2 c01 = clamp(ivec2(p00.x, p00.y+1), ivec2(0), sz - ivec2(1));
-    ivec2 c11 = clamp(p11,            ivec2(0), sz - ivec2(1));
-    vec3 s00 = imageLoad(uHistory, c00).rgb;
-    vec3 s10 = imageLoad(uHistory, c10).rgb;
-    vec3 s01 = imageLoad(uHistory, c01).rgb;
-    vec3 s11 = imageLoad(uHistory, c11).rgb;
-    return mix(mix(s00, s10, t.x), mix(s01, s11, t.x), t.y);
-}
-
-void main() {
-    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
-    ivec2 sz = imageSize(uCurrent);
-    if (pix.x >= sz.x || pix.y >= sz.y) return;
-
-    vec4 cur = imageLoad(uCurrent, pix);
-    if (pc.extentInv.w > 0.5) {
-        imageStore(uOut, pix, cur);
-        return;
-    }
-
-    // 3x3 neighbourhood AABB of current (for clamping history)
-    vec3 nmin = vec3( 1e9), nmax = vec3(-1e9);
-    vec3 m0 = vec3(0.0);
-    for (int dy=-1; dy<=1; ++dy) for (int dx=-1; dx<=1; ++dx) {
-        ivec2 p = clamp(pix + ivec2(dx,dy), ivec2(0), sz - ivec2(1));
-        vec3 c = imageLoad(uCurrent, p).rgb;
-        nmin = min(nmin, c);
-        nmax = max(nmax, c);
-        if (dx==0 && dy==0) m0 = c;
-    }
-    vec3 range = nmax - nmin;
-    // Absolute floor (~3 LDR codes): flat dark shadow interiors would otherwise
-    // quantize history rejection to zero smoothing, letting per-frame coverage
-    // pops through as flicker. The relative term keeps wide borders clampable.
-    vec3 pad = range * 0.12 + vec3(0.012);
-    nmin -= pad; nmax += pad;
-
-    // Reproject the previous frame's history onto this pixel using the world
-    // position written by the raymarch pass and the previous camera basis.
-    vec3 histCol = cur.rgb;
-    vec2 cuv = (vec2(pix) + 0.5) * pc.extentInv.xy;
-    vec2 puv = cuv;
-    float velLen = 0.0;
-    bool reprojOk = false;
-    vec4 gp = imageLoad(uGPos, pix);
-    if (gp.w > 0.5) { // not sky: has a stable world position
-        vec3 v = gp.xyz - pc.prevCamPos.xyz;
-        float z = dot(v, pc.prevCamFwd.xyz);
-        if (z > 0.0) {
-            float ndx = dot(v, pc.prevCamRight.xyz) / (z * pc.prevParams.x * pc.prevParams.y);
-            float ndy = -dot(v, pc.prevCamUp.xyz)    / (z * pc.prevParams.x);
-            puv = vec2(ndx * 0.5 + 0.5, ndy * 0.5 + 0.5);
-            if (all(greaterThanEqual(puv, vec2(0.0))) && all(lessThan(puv, vec2(1.0)))) {
-                histCol = sampleHist(puv);
-                reprojOk = true;
-                velLen = length((puv - cuv) * vec2(sz));
-            }
+Surface surfaceAt(ivec2 p, ivec2 sz)
+{
+    const vec2 ndc = (vec2(p) + 0.5) * pc.a.xy * 2.0 - 1.0;
+    const vec3 ray = pc.drawnF.xyz + pc.drawnR.xyz * (ndc.x * pc.camPos.w * pc.drawnR.w) -
+                     pc.drawnU.xyz * (ndc.y * pc.camPos.w);
+    vec4 g = imageLoad(uGPos, p);
+    Surface s;
+    s.card = false;
+    if (imageSize(uTaaPos) == sz) {
+        const vec4 c = imageLoad(uTaaPos, p);
+        if (c.w > 0.5) {
+            g = c;
+            s.card = true;
         }
     }
+    s.dist = g.w > 0.5 ? length(g.xyz - pc.camPos.xyz) : 1e9;
+    if (!(s.dist < 5e8)) // (and what is no number)
+        s.dist = 1e9;
+    s.rel = s.dist < 5e8 ? ray * (s.dist / length(ray)) : ray;
+    return s;
+}
 
-    // variance-style clamp (Karlsruhe) + AABB clip to kill ghosting
-    vec3 clamped = clamp(histCol, nmin, nmax);
-    clamped = clipAABB(nmin, nmax, m0, clamped);
+// where a camera sees it, 0..1; false: behind it
+bool seenAt(vec3 rel, vec3 r, vec3 u, vec3 f, float tanHalf, float aspect, out vec2 uv)
+{
+    const float z = dot(rel, f);
+    uv = vec2(0.5) + 0.5 * vec2(dot(rel, r) / aspect, -dot(rel, u)) / (max(z, 1e-4) * tanHalf);
+    return z > 0.02;
+}
 
-    float alpha = pc.extentInv.z; // base blend factor for history (0.92)
-    vec3 histUsed = clamped;
-    if (reprojOk) {
-        // Screen-edge fade: bilinear history taps clamp at the frame border,
-        // so reprojected history near the edge smears - trust current instead.
-        vec2 edgePx = min(puv * vec2(sz), vec2(sz) - puv * vec2(sz));
-        float edgeFade = smoothstep(0.0, 1.5, min(edgePx.x, edgePx.y));
-        // Motion-adaptive clamp relaxation: when the camera moves a shadow
-        // border across the screen, the 3x3 neighbourhood can be uniform while
-        // the correctly-reprojected history holds the other side of the
-        // border. A hard clamp then rejects history every frame, i.e. zero
-        // temporal smoothing exactly where baked-surfel coverage pops need it
-        // most (= shadow-border flicker). The scene is static, so reprojected
-        // history is exact except at disocclusions - relax the clamp in
-        // uniform neighbourhoods under motion instead of rejecting it.
-        float lrange = max(range.r, max(range.g, range.b));
-        float uniformW = 1.0 - smoothstep(0.03, 0.20, lrange);
-        float motionW = clamp((velLen - 0.5) / 8.0, 0.0, 1.0);
-        float relaxW = motionW * uniformW * 0.6 * edgeFade;
-        histUsed = mix(clamped, clamp(histCol, vec3(0.0), vec3(1.0)), relaxW);
-        // Bound ghosting trails during fast motion + near screen edges.
-        alpha = mix(alpha, 0.55, clamp(velLen / 24.0, 0.0, 1.0));
-        alpha *= mix(0.15, 1.0, edgeFade);
+// Catmull-Rom: a picture fetched again and again from between the pixels stays sharp.
+vec3 historyAt(vec2 uv, ivec2 sz)
+{
+    const vec2 at = uv * vec2(sz) - 0.5;
+    const ivec2 base = ivec2(floor(at));
+    const vec2 t = at - vec2(base);
+    const vec2 w0 = t * (-0.5 + t * (1.0 - 0.5 * t));
+    const vec2 w1 = 1.0 + t * t * (-2.5 + 1.5 * t);
+    const vec2 w2 = t * (0.5 + t * (2.0 - 1.5 * t));
+    const vec2 w3 = t * t * (-0.5 + 0.5 * t);
+    const vec4 wx = vec4(w0.x, w1.x, w2.x, w3.x), wy = vec4(w0.y, w1.y, w2.y, w3.y);
+    vec3 sum = vec3(0.0);
+    for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i) {
+            const float w = wx[i] * wy[j];
+            if (abs(w) > 1e-4)
+                sum += w * imageLoad(uHistory, clamp(base + ivec2(i - 1, j - 1), ivec2(0), sz - 1)).rgb;
+        }
+    return max(sum, vec3(0.0));
+}
+
+void main()
+{
+    const ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 sz = imageSize(uCurrent);
+    if (any(greaterThanEqual(pix, sz)))
+        return;
+    const vec4 cur = imageLoad(uCurrent, pix);
+    const Surface own = surfaceAt(pix, sz);
+    imageStore(uOutPos, pix, own.dist < 5e8 ? vec4(own.rel, own.card ? 2.0 : 1.0) : vec4(0.0));
+
+    vec3 lo = cur.rgb, hi = cur.rgb;
+    Surface s = own;
+    ivec2 at = pix;
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dy == 0)
+                continue;
+            const ivec2 p = clamp(pix + ivec2(dx, dy), ivec2(0), sz - 1);
+            const vec3 c = imageLoad(uCurrent, p).rgb;
+            lo = min(lo, c);
+            hi = max(hi, c);
+            if (dx != 0 && dy != 0) { // (the corners do for the nearest)
+                const Surface n = surfaceAt(p, sz);
+                if (n.dist < s.dist) {
+                    s = n;
+                    at = p;
+                }
+            }
+        }
+
+    vec3 col = cur.rgb;
+    float frames = 0.0;
+    if (pc.a.w < 0.5) {
+        const bool sky = s.dist > 5e8;
+        vec3 then = s.rel;
+        if (!sky) {
+            then += pc.camPos.xyz - pc.prevPos.xyz;
+            const vec4 m = imageLoad(uMotion, at);
+            if (m.w > 0.5 && !s.card)
+                then += m.xyz;
+        }
+        vec2 uvNow, uvThen;
+        const bool seen = seenAt(s.rel, pc.camR.xyz, pc.camU.xyz, pc.camF.xyz, pc.camPos.w, pc.drawnR.w,
+                                 uvNow) &&
+                          seenAt(then, pc.prevR.xyz, pc.prevU.xyz, pc.prevF.xyz, pc.prevPos.w,
+                                 pc.prevR.w, uvThen);
+        const vec2 move = uvThen - uvNow;
+        const vec2 uv = (vec2(pix) + 0.5) * pc.a.xy + move;
+        if (seen && all(greaterThanEqual(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) {
+            // Did last frame see this surface there? (Cards sway and stand
+            // behind one another: for them the colours have to do.)
+            float keep = 1.0;
+            if (!sky && !s.card) {
+                float off = 1e9;
+                bool cards = false;
+                const ivec2 tap = ivec2(floor(uv * vec2(sz))) + at - pix; // (round its own pixel)
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const vec4 q = imageLoad(uPrevPos, clamp(tap + ivec2(dx, dy), ivec2(0), sz - 1));
+                        cards = cards || q.w > 1.5;
+                        if (q.w > 0.5)
+                            off = min(off, distance(q.xyz, then));
+                    }
+                const float slack = 0.04 + 0.015 * s.dist;
+                keep = cards ? 1.0 : 1.0 - smoothstep(slack, 2.0 * slack, off);
+            }
+            const vec3 old = clamp(historyAt(uv, sz), lo - 0.004, hi + 0.004);
+            const float pixels = length(move * vec2(sz));
+            frames = imageLoad(uHistory, clamp(ivec2(uv * vec2(sz)), ivec2(0), sz - 1)).w * keep;
+            // (fast: a face turns and blinks as it goes, so fewer of them)
+            const float most = mix(pc.a.z, min(pc.a.z, 0.6), clamp(pixels / 8.0, 0.0, 1.0));
+            const float share = min(frames / (frames + 1.0), most);
+            col = mix(cur.rgb, old, share);
+            frames = share / (1.0 - share);
+        }
     }
-
-    vec3 outCol = mix(cur.rgb, histUsed, alpha);
-    imageStore(uOut, pix, vec4(outCol, cur.a));
+    imageStore(uOutHistory, pix, vec4(col, frames + 1.0));
+    imageStore(uOut, pix, vec4(clamp(col, vec3(0.0), vec3(1.0)), cur.a));
 }

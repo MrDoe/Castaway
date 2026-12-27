@@ -16,6 +16,7 @@
 // explicitly via `ninja -C build world`) or by EditableWorld (ai_edits.vxw).
 // Nothing is regenerated automatically; a missing bake makes app/tests exit
 // with "run 'ninja -C build world'".
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -145,6 +146,26 @@ struct WorldLayer {
     // and the rig's Y-up bone segments agree. A key `parseWorldLayer` reads
     // MUST also be emitted by `writeManifest`, or one app run erases it.
     std::string meshUp;
+    // A glTF layer's coat: the NAME of the model's material that grows fur
+    // cards, in that surface's own colour. Empty = no fur.
+    std::string fur;
+    // WEATHERING for a glTF layer (shipwreck grime): 0 = as authored, 1 =
+    // soaked and sand-caked. Darkens the albedo and drops the roughness
+    // everywhere (wet), plus a matte dirt band low on upward faces (sand
+    // contact). Applied at upload, so the file on disk stays clean.
+    float weathered = 0.f;
+    // A glTF layer one can get into (a wreck's hull): only its surfaces stop a
+    // body, not the box around it.
+    bool hollow = false;
+    // LOOKS of a glTF model: each names the parts (mesh nodes, joined by "+")
+    // that show in it; a part no look names always shows. The game says which
+    // look is drawn, the first one to begin with (Sophia's hair wet, then dry;
+    // the player's hands open or closed). Empty = the model is drawn whole.
+    std::vector<std::string> looks;
+    // Which of a glTF model's TEXTURES is drawn (KHR_materials_variants: other
+    // clothes, another condition). Empty = its standard one. The game's own
+    // "variants" list goes before this.
+    std::string variant;
 };
 
 bool loadManifest(const std::string& path, std::vector<WorldLayer>& out);
@@ -240,7 +261,21 @@ struct alignas(16) LightUBO {
     int32_t perPixelK = kLightKDefault; // nearest-K selector, 1..kLightKMax
     int32_t bodyCm = 0; // a light's shadow ray stops this far short of it
     int32_t dayDimPct = 0; // share of every light that open daylight removes
+    // The soft shadow of a moving figure (app/frame/figure_shade.cpp writes it
+    // every frame, straight into the buffers): a ball round it all, then its
+    // shapes - from a to b, a.w the radius against the sun, b.w against the sky.
+    static constexpr int kFigureShapes = 5;
+    struct Figure {
+        glm::vec4 bound { 0.f }; // w = 0: nobody
+        glm::vec4 a[kFigureShapes] {};
+        glm::vec4 b[kFigureShapes] {};
+        // the sun map (render/micro_sun_map.cpp): centre and half width of its
+        // two pictures; w = 0: none, the shapes above stand in for it
+        glm::vec4 sunMap[2] {};
+    } figure;
 };
+// common_base.glsl reads the lamp shadows right behind it
+static_assert(sizeof(LightUBO) == 2 * 16 * kMaxLights + 16 + 16 + 2 * 16 * LightUBO::kFigureShapes + 32);
 bool loadLightManifest(const std::string& path, std::vector<LightSource>& out);
 
 // Lamp tuning for a whole scenery:
@@ -267,6 +302,17 @@ struct WindTuning {
     float headingDeg = 0.0f;
 };
 WindTuning loadWindTuning(const std::string& path);
+
+// Grass kept low: "pasture": { "flock": "sheep", "radius": 6.5, "cut": 0.4, "trodden": [[x, z, radius, cut]] }.
+// Round the place of every animal of that flock the meadow is lower by the share `cut`,
+// and by its own where people have trodden it down (round a fire).
+struct PastureTuning {
+    std::string flock; // empty: nobody grazes
+    float radius = 6.0f;
+    float cut = 0.4f;
+    std::vector<std::array<float, 4>> trodden;
+};
+PastureTuning loadPastureTuning(const std::string& path);
 
 // Leaf cards of a scenery's trees: "treeCards": { "file": "tree_cards.bin",
 // "cards": ["leaves_broad", "palm_frond"] }. The file holds one 64-byte card
@@ -304,7 +350,7 @@ struct UiSettings {
     static constexpr float kUiAbsent = -1e30f;
     float renderFlags = kUiAbsent;   // int bitmask
     std::string backend;             // "splats" | "svo"
-    float taa = kUiAbsent, volFog = kUiAbsent, motionBlur = kUiAbsent;
+    float motionBlur = kUiAbsent;
     float dof = kUiAbsent, linearFx = kUiAbsent, autoExposure = kUiAbsent;
     float exposure = kUiAbsent, tonemapLook = kUiAbsent;
     float skyHdrGain = kUiAbsent; // background-hit HDR multiplier (post pass)

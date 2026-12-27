@@ -14,6 +14,7 @@
 #include "app/app.hpp"
 
 #include "app/frame/frame.hpp"
+#include "app/game/game_ui.hpp"
 #include "app/rhi/present_probe.hpp"
 #include "app/sun_angles.hpp"
 #include "app/ui/gizmo_math.hpp"
@@ -120,6 +121,12 @@ int App::run(const Args& args)
         m_panel = Panel::Animate;
     if (!args.animLayer.empty()) m_studio.layerFile = args.animLayer;
     else m_studio.layerFile = "micro/alpaca.vxw";
+    if (m_studio.active) { // lamps beside the model, unless a file is named
+        const std::string beside = m_studio.layerFile.substr(0, m_studio.layerFile.rfind('.')) + ".lights";
+        m_studio.lampsFile = args.animLights.empty() ? vf::voxel::scenery::root() + "/" + beside
+                                                     : args.animLights;
+        loadStudioLamps(m_studio.lampsFile);
+    }
     if (!args.animClip.empty()) m_studio.clipFile = args.animClip;
     if (args.animClipTime >= 0.f) {
         m_studio.time = args.animClipTime;
@@ -143,6 +150,11 @@ int App::run(const Args& args)
             e = me;
             a = ma;
             spdlog::info("scene sun: elev {:.1f} deg azim {:.1f} deg (world.json)", e, a);
+        }
+        // the studio's lights file may place the sun (--sun still wins)
+        if (m_studio.active && m_studio.lampsSun && !args.sunSet) {
+            e = m_studio.sunElev;
+            a = m_studio.sunAzim;
         }
         setSunAngles(e, a);
         // VF_TEST_SUN_PHASE="day"|"night" drives the SAME switch the Render
@@ -248,6 +260,7 @@ int App::run(const Args& args)
     // wins over persisted intent (same precedence the sun block follows).
     applyUiSettingsFromManifest(false);
     setupCameraAndShots();
+    studioRefStartup(); // --anim-ref*: picture, camera preset, compare mode
     // Seed the previous-frame camera before the first frame renders: the
     // unseeded value is a camera at the world origin, which makes the first
     // frame's reprojection (and, with TAA off, every motion-blur frame) read
@@ -271,6 +284,12 @@ int App::run(const Args& args)
         dt = std::clamp(dt, 1e-5f, 0.1f);
         m_lastFrameMs = dt * 1000.0f;
         m_avgMs += (m_lastFrameMs - m_avgMs) * 0.05;
+        // VF_TRACE_SLOW: name the stalls that trip the game's auto-resolution
+        // downstep (>19 ms) so a slow first seconds is a number, not a mystery.
+        static const bool traceSlow = std::getenv("VF_TRACE_SLOW") != nullptr;
+        if (traceSlow && m_lastFrameMs > 25.0f)
+            spdlog::info("slow frame {}: {:.1f} ms (avg {:.2f})", m_frameIdx,
+                         m_lastFrameMs, m_avgMs);
         m_minMs = std::min(m_minMs, m_lastFrameMs);
         m_maxMs = std::max(m_maxMs, m_lastFrameMs);
         // The animation clock only advances interactively - a headless shot
@@ -279,6 +298,11 @@ int App::run(const Args& args)
                          !args.shot.empty() || !args.shots.empty();
         if (!fx.headlessRun)
             m_animTime += dt;
+        // A TAA toggle (editor sidebar, game Options) deferred itself to this
+        // point: the queue drain is only safe here, between command buffers,
+        // and this line is on the common path - the game branch never reaches
+        // handleHotkeys.
+        applyTaaPending();
 
         if (m_game.active)
             gameWatchPicture(
@@ -286,12 +310,16 @@ int App::run(const Args& args)
         if (m_window.resized()) {
             m_window.clearResized();
             handleResize();
+            // (not for every step while the window is dragged)
+            if (const float px = gameui::fonts().px; std::abs(gameFontPx() - px) > px * 0.05f)
+                rebuildUiFont();
         }
         applyResolutionScale(); // a new choice in Options; usually a no-op
         if (m_grassCardsOn != ((m_renderFlags & (1 << 13)) != 0))
             rebuildGrassCards(); // the grass switch changed
         runPreInputTestHooks();
         pollWorldAndTextures(dt);
+        studioRefTick(); // pending reference picture load / PNG save (safe point)
         // The micro objects' autonomous behaviours (a walking animal). The
         // transform is pushed to the micro pass, so it costs one matrix and
         // a vector per object per frame.
@@ -309,7 +337,17 @@ int App::run(const Args& args)
         }
         // (a scripted playthrough steps them as it steps the player, so a door
         // is where the script expects it at any frame rate)
-        updateMicroBehaviours(m_game.active && m_game.scripted ? 1.0f / 60.0f : dt);
+        // VF_FIXED_STEP: the same for a recording (--shotlist renders 4 frames a
+        // view, so its pictures are 1/15 s apart however long they take)
+        static const bool fixedStep = std::getenv("VF_FIXED_STEP") != nullptr;
+        const float microDt = (m_game.active && m_game.scripted) || fixedStep ? 1.0f / 60.0f : dt;
+        if (m_studio.active) {
+            const float stepped = studioStep(microDt);
+            updateMicroBehaviours(stepped);
+            studioRecordFootfalls(stepped);
+        } else {
+            updateMicroBehaviours(microDt);
+        }
         // The studio's clock belongs to its TARGET (the layer named by
         // --anim-layer), not to index 0 - which is the vase.
         if (m_studio.active && !m_studio.pinned) {
@@ -321,7 +359,10 @@ int App::run(const Args& args)
         // object's movement and apply the delta to the camera, so the user
         // can still orbit freely while the animation stays in frame.
         // The object is the studio's TARGET, not micro world 0.
-        if (m_studio.active) {
+        // (Not while the reference view holds the camera on the reference
+        // camera: studioApplyRefCamera below sets it every frame.)
+        if (m_studio.active && m_shots.empty() &&
+            !(m_studio.ref.view && m_studioRefHasCam)) {
             auto* oc = studioOccluder();
             auto* tb = studioBehaviour();
             if (oc) {
@@ -368,20 +409,44 @@ int App::run(const Args& args)
         const bool f12 = !fx.headlessRun &&
                          glfwGetKey(m_window.handle(), GLFW_KEY_F12) == GLFW_PRESS;
         if (f12 && !m_screenshotKey)
-            m_screenshotPending = true;
+            requestScreenshot();
         m_screenshotKey = f12;
         if (const char* at = getenv("VF_TEST_SCREENSHOT");
             at && m_frameIdx == uint64_t(atoi(at)))
+            requestScreenshot();
+        // (a screenshot drawn at full resolution is copied once it has settled)
+        if (m_shotSettle > 0 && --m_shotSettle == 0)
             m_screenshotPending = true;
 
+        // VF_TEST_CAM_SPIN=<deg per frame>: turn the headless camera a fixed
+        // amount each frame. A multi-frame-in-flight A/B needs a MOVING view -
+        // a static shot has identical depth every frame and hides cross-frame
+        // resource sharing by construction (the case the old serialization
+        // protected is exactly the turn). Deterministic: no dt involved.
+        if (fx.headlessRun) {
+            static const float spinDeg = [] {
+                const char* s = getenv("VF_TEST_CAM_SPIN");
+                return s ? float(atof(s)) : 0.f;
+            }();
+            if (spinDeg != 0.f)
+                m_camera.yaw += glm::radians(spinDeg);
+        }
+        // The studio's reference view: lock the camera to the fitted
+        // reference camera (lens + roll) on the target's current transform,
+        // and push the projection/mix into the mesh pass.
+        if (m_studio.active) {
+            if (m_studio.ref.view && m_studioRefHasCam)
+                studioApplyRefCamera();
+            studioRefPush();
+        }
         FrameSync& fr = waitFrameSlot();
         // VF_HUD_SHOT needs the interactive path (it draws the UI); in an
         // automated run that path renders into the unmapped window.
         // VF_TEST_WINDOW_PATH sends every frame of an automated run that way,
         // to time (with VF_TRACE) what a player's frames cost.
         static const bool windowPath = getenv("VF_TEST_WINDOW_PATH") != nullptr;
-        const int rc = fx.headlessRun && !fx.hudShotFrame && !m_screenshotPending &&
-                               !windowPath
+        const bool forShot = m_screenshotPending || m_shotSettle == 1; // see requestScreenshot
+        const int rc = fx.headlessRun && !fx.hudShotFrame && !forShot && !windowPath
                            ? recordHeadlessFrame(fr)
                            : recordInteractiveFrame(fr, fx);
         if (rc == kFrameDone)

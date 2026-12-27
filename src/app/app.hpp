@@ -29,9 +29,12 @@
 #include "app/game/game_runtime.hpp"
 #include "core/camera.hpp"
 #include "game/dig.hpp"
+#include "game/gesture.hpp"
+#include "game/walk_path.hpp"
 #include "core/log.hpp"
 #include "platform/window.hpp"
 #include "rhi/context.hpp"
+#include "app/app_types.hpp"
 #include "rhi/resources.hpp"
 #include "rhi/swapchain.hpp"
 #include "voxel/occluder_bits.hpp"
@@ -43,6 +46,7 @@
 #include "render/environment_pass.hpp"
 #include "render/motion_blur_pass.hpp"
 #include "render/post_pass.hpp"
+#include "render/studio_ref_pass.hpp"
 #include "render/splat_pass.hpp"
 #include "render/relight_pass.hpp"
 #include "voxel/sun_sweep.hpp"
@@ -54,8 +58,8 @@
 #include "render/fur_pass.hpp"
 #include "render/taa_pass.hpp"
 #include "render/texture_atlas.hpp"
-#include "render/volumetric_fog_pass.hpp"
 #include "voxel/chunk_index.hpp"
+#include "voxel/body_shape.hpp"
 #include "voxel/box_select.hpp"
 #include "voxel/editable_world.hpp"
 #include "voxel/fur_cards.hpp"
@@ -69,6 +73,7 @@
 #include "voxel/scenery.hpp"
 #include "voxel/surfelize.hpp"
 #include "voxel/worldfile.hpp"
+#include "ai/chat_llm.hpp"
 #include "ai/ollama_client.hpp"
 #include "app/chat_ui.hpp"
 #include "app/cli/args.hpp"
@@ -81,6 +86,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <deque>
 #include <map>
 #include <memory>
 #include <string>
@@ -91,43 +97,19 @@
 namespace vf {
 namespace app {
 
-constexpr uint32_t kMaxFramesInFlight = 3;
-// per-frame descriptor sets (render/set_ring.hpp) must outlast that
-static_assert(kMaxFramesInFlight <= vf::SetRing::kSize);
-
-struct FrameSync {
-    VkSemaphore imageAvailable = VK_NULL_HANDLE;
-    VkFence inFlight = VK_NULL_HANDLE;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-};
-
-// GPU timestamp profiling: kProfMarks timestamps per frame slot; the
-// consecutive deltas give per-pass GPU ms (geo = splat raster | SVO march,
-// post, fx = photorealism chain, taa, tail = blit+UI+transitions). Slot
-// results are read right after that slot's fence wait (its submission from
-// kMaxFramesInFlight frames ago is then complete) and reset inside the next
-// recording of the same slot.
-constexpr uint32_t kProfMarks = 6;
-
-// The studio's bone gizmo, in WORLD space. The three rings are the PROJECTED
-// CIRCLES of the bone's own axes, not fixed screen ellipses: a screen ellipse
-// claims a plane the bone does not have, so which ring "was" X depended on the
-// camera rather than on the bone - the first version's rings were misleading
-// for exactly that reason.
-struct BoneGizmo {
-    glm::vec3 centre { 0.f };   // the bone's joint, world (m)
-    glm::vec3 axis[3] { glm::vec3(1.f, 0.f, 0.f), glm::vec3(0.f, 1.f, 0.f),
-                        glm::vec3(0.f, 0.f, 1.f) }; // world dirs of LOCAL X/Y/Z
-    float radius = 0.f;         // ring radius, world (m)
-    glm::vec2 centrePx { 0.f }; // the joint in viewport (logical) pixels
-    float radiusPx = 0.f;       // the ring's screen size, for slop
-};
-
 class App {
 public:
+    ~App();
     int run(const Args& args);
 
 private:
+    // (types extracted to app_types.hpp; members restored after the split)
+    RenderMode m_renderMode = RenderMode::Splats;
+    StickStyle stickStyleWanted() const;
+    StudioState m_studio;
+    std::vector<CardThumb> m_cardThumbs;
+    bool m_texPickerOpen = false;
+    std::vector<AiShot> m_aiShots; // screenshot thumbnails for the AI panel
     bool initWindow(const Args& args);
     bool initVulkan();
     void destroy();
@@ -136,6 +118,14 @@ private:
     // full-res RGBA16F images are ~16 MiB at 960x540 and ~46 MiB at 1600x900.
     // Called at startup for --mode 3dgs, on F-cycle into Dgs, and on resize.
     bool ensureOitTargets();
+    void ensureTaaTargets();
+    // Immediate form: only safe BEFORE the frame's command buffer is open
+    // (hotkeys, startup). It drains the queue to free/allocate full-res images.
+    void setTaaEnabled(bool on);
+    // Deferred form: from a sidebar callback (mid-ImGui). Applied at the top
+    // of handleHotkeys, i.e. between frames.
+    void requestTaaEnabled(bool on);
+    void applyTaaPending();
     void ensureAcquireSemaphores();
     void handleResize();
     // The 3D view's size: the swapchain's times the player's resolution scale
@@ -156,12 +146,18 @@ private:
     std::string m_loadingStep;
     float m_resolutionScale = vf::game::kDefaultResolutionScale;
     float m_appliedResolutionScale = vf::game::kDefaultResolutionScale;
+    // Game-mode auto resolution: multiplier on m_resolutionScale, eased by
+    // applyResolutionScale() toward the frame budget (editor untouched,
+    // VF_RENDER_SCALE forced value wins over both).
+    float m_autoResScale = 1.0f;
+    int m_autoResFrames = 0;
     void drawHud();
     // The single editor panel: one docked left sidebar (icon rail + content
     // pane + status footer). Each section is its own method so the sidebar
     // stays a thin dispatcher and every section reads on its own.
     void drawSidebar();
     void drawTimeline();
+    void drawFootfalls(); // the dock while the gait drives
     void drawPanelEdit();
     void drawPanelWorld();
     void drawPanelRender();
@@ -180,6 +176,8 @@ private:
     // high-resolution displays; called from initImGui and from the manifest
     // UI-settings applier BETWEEN frames (never while a command buffer records).
     void rebuildUiFont();
+    // The game's body text on this screen, in pixels: what its fonts are baked at.
+    float gameFontPx() const;
     void drawPanelAnimate();
     void drawSidebarFooter();
     void drawSceneOverlays();
@@ -191,6 +189,12 @@ private:
     // F12 (frame/screenshot.cpp): copy the composed frame, then write it.
     void recordScreenshotCopy(VkCommandBuffer cmd, VkImage image);
     void saveScreenshot();
+    // A screenshot is always taken at full resolution, whatever the frame rate
+    // (auto resolution and the chosen scale do not apply to it): the view is
+    // drawn at 1.0 for a few frames, so the image and TAA settle, then copied.
+    void requestScreenshot();
+    bool m_shotFullRes = false; // drawing at full resolution for a screenshot
+    int m_shotSettle = 0;       // frames left before it is copied
     bool m_screenshotPending = false;
     bool m_screenshotKey = false; // F12 held last turn
     Buffer m_screenshotBuf {};
@@ -205,6 +209,11 @@ private:
     // Authored world.json point lights are intentionally ignored: a light
     // must have visible emissive geometry, or come from the sun/moon.
     void uploadLightSources();
+    // The studio's lamps (world/studio_lamps.cpp), in place of the scene's.
+    bool studioLampsOn() const;
+    void uploadStudioLamps();
+    void loadStudioLamps(const std::string& path);
+    bool saveStudioLamps(const std::string& path) const;
     // Emission table shared by the bake upload and the live trigger:
     // palette emitters + emissive-flagged atlas textures (read from the
     // ATLAS, so VF_TEXTURES=0 kills derived lights with the glow).
@@ -284,18 +293,6 @@ private:
     // a door mesh gets its sun from the world, per vertex (micro_objects.cpp)
     void bakeMeshSun(std::vector<glm::vec4>& verts) const;
     void loadMicroObjects();
-    // Pick a MICRO object under a ray. The micro objects are separate SVO
-    // worlds, so the world's store march cannot see them; without this a
-    // micro object is invisible to the pointer and cannot be selected.
-    // Returns the file of the object hit, or an empty string.
-    struct MicroObjectPick {
-        bool hit = false;
-        float dist = 0.f;
-        glm::vec3 pos { 0.f };
-        glm::vec3 normal { 0.f, 1.f, 0.f };
-        glm::ivec3 cell { 0 };
-        std::string file;
-    };
     MicroObjectPick pickMicroObjects(const std::vector<vf::voxel::MicroOccluder>& occ,
                                      glm::vec3 ro, glm::vec3 rd) const;
     // THE pick, at a window position (logical pixels, top-left origin): the
@@ -304,18 +301,6 @@ private:
     // the VF_TEST_PICK_SCAN hook - so a test measures exactly what the
     // pointer does, not a re-implementation of half of it.
     vf::voxel::PickHit pickAtWindowPos(double mx, double my);
-    // A TEST-ONLY pointer override. The interactive input path (the gates
-    // that decide whether a pick happens at all, and the selection itself)
-    // used to be reachable ONLY with a real mouse, which meant it could not
-    // be tested without taking the user's pointer. This override injects a
-    // window position and a button state into processInput, so a headless
-    // run can drive the REAL path.
-    struct TestPointer {
-        bool valid = false;
-        double x = 0.0, y = 0.0;
-        bool ctrl = false;
-        bool lmb = false;
-    };
     TestPointer m_testPointer;
     // Is this manifest file a MICRO layer (a separate SVO world)?
     static bool isMicroLayer(const std::string& file) { return file.rfind("micro/", 0) == 0; }
@@ -340,10 +325,46 @@ private:
     // micro pass. Called once per frame. A walker is GROUND-CLAMPED to the
     // terrain and refuses a step into an object; see world/collision.cpp.
     void updateMicroBehaviours(float dt);
+    void sophiaLeanHead(vf::voxel::MicroBehaviour& b, float lean);
+    void sophiaNestle(vf::voxel::MicroBehaviour& b, float share, float side);
+    void sophiaHandTo(vf::voxel::MicroBehaviour& b, bool left, const glm::vec3& at, const glm::vec3& fingers,
+                      const glm::vec3& inward, float much, const glm::vec3& pole = { 0.5f, -0.6f, -0.6f });
+    void sophiaOnLap(vf::voxel::MicroBehaviour& b, float share, const glm::vec3& toHim, const glm::vec3& fwd);
+    void sophiaHandsOnLap(vf::voxel::MicroBehaviour& b, float dt);
+    // No arm goes through a body, one's own or the other's: the last word on every pose of
+    // these two (who: 0 = Sophia, 1 = the player's body), `other` the world of the other or -1.
+    void clearArms(int who, int world, std::vector<glm::mat3>& rot, std::vector<glm::vec3>& xform, int other, float dt);
+    void sophiaTurnHead(vf::voxel::MicroBehaviour& b, const glm::vec3& degrees); // down, aside, tilt
+    void sophiaBend(vf::voxel::MicroBehaviour& b, const std::map<std::string, glm::vec3>& bones);
+    void sophiaTalkBody(vf::voxel::MicroBehaviour& b, float dt);
+    glm::vec2 sophiaFaceOff() const;
+    void sophiaLieInBed(vf::voxel::MicroBehaviour& b, bool toHim = true);
+    void sophiaCurlUp(vf::voxel::MicroBehaviour& b);
+    bool sophiaLying() const;
+    void sophiaLiesIn();          // still tired in the morning: she sleeps on
+    void sophiaWoken();          // his words reach her in her sleep
+    bool sophiaSeated() const;    // on the log, the jetty or the sand: her body keeps its place
+    float sophiaChatty() const;   // how talkative her mood makes her, 0..1
+    std::string sophiaChattyWords() const;
+    void sophiaTires(float by);   // what she has done costs her this much
+    // Getting out of bed (m_game.bedRise): the pose before the step, the
+    // turn and place after it. True while it lasts.
+    bool sophiaBedRisePose(vf::voxel::MicroBehaviour& b, float dt);
+    void sophiaBedRisePlace(vf::voxel::MicroBehaviour& b);
+    glm::vec3 sophiaBoneWorld(const vf::voxel::MicroBehaviour& b, const char* bone) const;
+    void sophiaTurnHeadTo(vf::voxel::MicroBehaviour& b, const glm::vec3& at, float most);
+    // Sophia's face (jaw speech, gaze, blink) augmented onto her posed
+    // skeleton after animateBones, before the bone upload. See
+    // sophiaFace in world/micro_objects.cpp.
+    void sophiaFace(vf::voxel::MicroBehaviour& b, float dt);
     // The hinged door the ray meets first, or -1; and open/close it together
     // with the other leaves of its group.
     int aimedDoor(glm::vec3 ro, glm::vec3 rd, float reach);
     void toggleDoor(int door);
+    // The game.json door lock for a hinged door's group (null in the editor or
+    // when the group is unlocked), and whether one of its needs is unmet.
+    const vf::game::DoorLockDef* doorLock(int door) const;
+    bool doorLocked(int door) const;
     // Tell a micro object what to do: "run", "walk", "graze", "stop",
     // "auto". `file` is a manifest file ("micro/alpaca.vxw") or a layer
     // NAME ("alpaca"). This is how the AI drives an animal ("let the alpaca
@@ -377,13 +398,27 @@ private:
     // object - a trace only, the verdict is identical without it.
     bool microFootprintBlocked(int microIndex, glm::vec3 offset,
                                int* why = nullptr);
+    // The same probe for the full-width human walker (Sophia): the planner,
+    // reactive steering and movement collision share one body radius and
+    // one step-up/head-height band, so a planned doorway is also a walked
+    // doorway. Other animals keep the circumscribed-animal footprint above.
+    bool sophiaFootprintBlocked(int microIndex, glm::vec3 offset,
+                                int* why = nullptr);
+    bool sophiaFootprintBlocked(int microIndex, glm::vec3 offset, float stepUp,
+                                int* why);
+    // Shared implementation; radiusOverride <= 0 uses the object's own
+    // circumscribed radius, highAbove < 0 uses the animal band height.
+    bool footprintBlockedBand(int microIndex, glm::vec3 offset, float radiusOverride,
+                              bool navBody, float lowAbove, float highAbove,
+                              int sides, int layers, int* why = nullptr);
     // The nearest horizontal offset to `from` whose walker footprint is FREE,
     // using the same probe. A walker whose own pose is blocked cannot turn out
     // of it (every candidate step is inside the same shape), so the response
     // walks it to this pose instead of grazing forever. `from` itself is tried
     // first. Returns false when every spot within `maxRadius` is blocked.
     bool microNearestFreeOffset(int microIndex, glm::vec3 from, glm::vec3& out,
-                                float maxRadius = 3.0f);
+                                float maxRadius = 3.0f, bool navBody = false,
+                                float stepUp = 0.45f);
     // A conservative world AABB for ONE micro object at the transform
     // microFieldSolidAt applies to it (behaviour offset + rotation about the
     // pivot; a staged Move/Rotate preview is NOT included - the footprint
@@ -394,10 +429,30 @@ private:
     // texture (kept in sync after every live stamp, so an added mound is
     // ground a walker climbs). Returns -1e9 outside the landscape.
     float terrainTopAt(float x, float z);
+    // The highest surface a walker can stand on at (x, z) within a window
+    // about `nearY` (current bottom): world store cells + every micro field
+    // except `skipMicro` (-1 = none), so stairs, gallery floors and benches
+    // count — terrainTopAt alone is the heightfield and sinks a walker
+    // through every floor above it. The smooth heightfield wins when it is
+    // the topmost surface in the window; outside the window the terrain is
+    // the fallback. -1e9 when nothing answers.
+    float supportTopAt(float x, float z, float nearY, int skipMicro);
     // The micro objects as SUN-SHADOW OCCLUDERS for the world's baked surfel
     // shadow. Filled by loadMicroObjects and consumed by rebuildSurfels, which
     // is why a world reload loads the micro objects FIRST.
     std::vector<vf::voxel::MicroOccluder> m_microOccluders;
+    // The mesh models that bring several textures (GlbModel::variants): which
+    // micro world each is, its layer's name, and the one world.json asks for.
+    struct MicroVariants {
+        size_t world = 0;
+        std::string layer;
+        std::vector<std::string> names;
+        int standing = -1; // -1 = the model's standard texture
+        int shown = -1;
+    };
+    std::vector<MicroVariants> m_microVariants;
+    // game mode: the textures the game's flags ask for (GameData::variants)
+    void gameSyncVariants();
     // objects marked "baked indoors": they stop lamp light (lampBlocker)
     std::vector<size_t> m_microFurniture;
     // the world cells that furniture fills; sampling them takes ~0.1 s, so they are
@@ -405,82 +460,63 @@ private:
     std::shared_ptr<const std::unordered_set<uint64_t>> m_furnitureCells;
     // The fields the occluders point at; owning storage for the pointers.
     std::vector<vf::voxel::MicroField> m_microFields;
-    // MESH-AS-GROUND-TRUTH: when a micro layer has a meshSource, the field is
-    // derived from the mesh (deformed via LBS) instead of being pre-baked.
-    // Stored per micro world (parallel to m_microFields).
-    struct MicroMeshData {
-        std::vector<glm::vec3> restVerts;   // rest-pose vertices (metres, object frame)
-        std::vector<glm::vec3> deformedVerts; // scratch buffer
-        std::vector<int> skinBone;            // per-vertex bone index (-1 = unskinned)
-        std::vector<vf::voxel::MeshTri> tris;           // rest-pose triangles (for voxelization)
-        std::string meshPath;
-        std::string skinPath;
-        bool active = false;                  // true if meshSource is set and loaded
-    };
     std::vector<MicroMeshData> m_microMeshes;
     // One behaviour per micro world (parallel to m_microOccluders). A layer
     // with a "behaviour" in the manifest walks on its own.
     std::vector<vf::voxel::MicroBehaviour> m_microBehaviours;
+    // Sophia face animation state: her resolved micro index (the layer
+    // named "sophia" in the manifest), the sounding line + its clock, the
+    // smoothed jaw angle, and the gaze/blink timers.
+    int m_sophiaMicro = -1;
+    int m_solidSkip = -1; // micro object gameSolid leaves out (its own path search)
+    bool m_solidSkipDoors = false; // and the shut doors that may be opened
+    std::string m_sophiaFile;
+    bool m_sophiaDry = false; // her hair has dried: the layer's second model
+    std::string m_sophiaLine;
+    float m_sophiaLineT = 0.f;
+    float m_jawAngle = 0.f;
+    float m_sophiaSmile = 0.f;      // how far she smiles now (0..1)
+    float m_sophiaSmileFor = 0.f;   // seconds of a full smile left (something cheered her)
+    // Hair momentum (glb_mesh.vert FaceTable row 10): the head's tracked
+    // motion and the spring state of her locks (world-space tip lag, metres)
+    glm::vec3 m_sophiaHeadPrev { 0.f }, m_sophiaHeadVelPrev { 0.f };
+    glm::vec3 m_sophiaHairAcc { 0.f }, m_sophiaHairLag { 0.f }, m_sophiaHairVel { 0.f };
+    bool m_sophiaHeadSeen = false;
+    vf::game::BodyLanguage m_sophiaBody { 0x50F1Au }; // in a talk: her eyes, her head, how she flirts
+    vf::game::BodyTalk m_sophiaTalks;
+    glm::vec2 m_sophiaFaces { 0.f };           // rad her head goes round and up to him in a talk
+    bool m_sophiaInTalk = false;
+    vf::game::Attention m_sophiaAttention = vf::game::Attention::None;
+    vf::game::Hands m_sophiaHands { 0x7A3Du };
+    vf::game::HandNow m_armsNow;               // the gesture on her arms,
+    float m_lapHands = 0.f;                    // seated on the log: how far her hands lie on her thighs
+    float m_armsUp = 0.f, m_armsReach = 0.f;   // how far it is laid over her pose, and her hand on him
+    float m_sophiaGlance = 0.f;     // seconds of a fond little smile left
+    float m_sophiaGlanceIn = 12.f;  // until she may next smile at him unasked
+    float m_gazeYaw = 0.f, m_gazePitch = 0.f; // smoothed, fed to the face SSBO
+    uint32_t m_saccadeSeed = 12345;
+    float m_saccadeT = 0.f;
+    glm::vec2 m_saccadeOff { 0.f };
+    float m_blinkT = 2.f;
+    float m_blinkPhase = 0.f;
+    float m_windStrength = 0.f, m_windHeadingDeg = 0.f; // scenery wind (hair)
     // Owned clip storage (parallel-ish; indexed by micro world). Pointer-stable
     // via unique_ptr so MicroBehaviour::clip can point into it.
     std::vector<std::vector<std::unique_ptr<vf::voxel::MicroClip>>> m_microClips;
+    // Per micro world: the load transform inverted (REST world position ->
+    // the model source file's own Z-up frame, where reference cameras are
+    // authored). Identity for a traced voxel layer. Parallel to
+    // m_microOccluders.
+    std::vector<glm::mat4> m_microSourceFromRest;
+    // The studio's REFERENCE picture GPU state (world/studio_reference.cpp).
+    vf::Image3D m_studioRefImg {};
+    // The selected fit camera in the source frame [az, el, roll, dist, tx,
+    // ty, tz, f]; the reference camera's lens override (vertical tan half
+    // FOV); whether a fitted camera is selected.
+    std::array<float, 8> m_studioRefCam { 0, 0, 0, 1.2f, 0, 0, 0.67f, 2200.f };
+    float m_studioRefTanHalf = 0.f;
+    bool m_studioRefHasCam = false;
 
-    // Animation studio state.
-    struct StudioState {
-        bool active = false;
-        bool overWorld = false;
-        std::string layerFile;
-        // THE STUDIO'S TARGET: the index into the micro layers (the same
-        // index m_microOccluders / m_microBehaviours / m_microClips use) of
-        // the layer the editor animates. Resolved from layerFile in
-        // loadMicroObjects().
-        //
-        // It used to be "index 0" everywhere, and index 0 in the shipped
-        // manifest is the VASE - so "--anim-layer micro/alpaca.vxw" framed,
-        // drove and displayed the vases while the panel header said
-        // "Object: micro/alpaca.vxw". -1 = no target (a typo'd name).
-        int targetIndex = -1;
-        std::string clipFile;
-        bool playing = true;
-        float time = 0.f;
-        float speed = 1.f;
-        // --anim-time: the clip clock is pinned to `time` and does not
-        // advance. A shot of the studio is reproducible only when this is
-        // on; without it the editor plays live (the behaviour owns the clock).
-        bool pinned = false;
-        int selectedBone = 0;
-        int selectedClip = 0;
-        bool showGrid = true;
-        bool showSkeleton = true;
-        glm::vec3 camOffset { 0.f };
-        glm::vec3 lastCenter { 0.f };
-        bool camOffsetSet = false;
-        // ---- the BONE GIZMO ---------------------------------------------
-        // The selected bone gets three rings at its joint, and dragging one
-        // rotates that bone and STORES the result as a keyframe at the
-        // playhead. The state lives here because the frame loop owns the
-        // pointer while the panel owns the selection.
-        int gizmoDragBone = -1;            // the bone being dragged, -1 = idle
-        // The dragged bone's STABLE id. The rig can be reloaded mid-drag
-        // (Reload rig, a layer edit), and an index alone would then rotate
-        // whichever bone landed in that slot.
-        uint32_t gizmoDragBoneId = 0;
-        // Which of the bone's OWN axes (0 = X, 1 = Y, 2 = Z) the drag grabbed.
-        int gizmoDragAxis = -1;
-        // The grabbed ring's plane, frozen at the drag's start: the angle is
-        // measured in it, so the drag cannot jump when the bone turns under
-        // the pointer.
-        glm::vec3 gizmoCentre { 0.f };     // the joint, world
-        glm::vec3 gizmoPlaneN { 0.f, 1.f, 0.f };
-        glm::vec3 gizmoPlaneU { 1.f, 0.f, 0.f };
-        glm::vec3 gizmoPlaneV { 0.f, 0.f, 1.f };
-        float gizmoLastAngle = 0.f;        // radians, in that plane
-        float gizmoRadiusPx = 0.f;         // the ring's screen size (log)
-        // TRANSLATION: the joint itself is the drag handle (the centre dot),
-        // and the bone slides in the camera plane.
-        bool gizmoTranslating = false;
-        glm::vec2 gizmoLastMouse { 0.f };
-    } m_studio;
 
     // THE STUDIO'S TARGET, resolved. Every studio site (the panel, the
     // timeline, the camera, the clip clock) goes through these, so the
@@ -488,11 +524,53 @@ private:
     // shipped manifest, not the animal the user asked for.
     int studioTarget() const { return m_studio.targetIndex; }
     // The behaviour of the target (nullptr when there is no target).
+    // The studio's clock and orders: scales `dt`, tells the target what to do.
+    float studioStep(float dt);
+    // After the update: note which hooves are down.
+    void studioRecordFootfalls(float dt);
+    // The height the floor is drawn at: under the target's hooves.
+    float studioFloorY();
+    // Look at the target from `dir` (target's own frame: +z ahead, +x its left).
+    void studioLookFrom(glm::vec3 dir);
+    void studioSetTarget(const std::string& layerFile);
     vf::voxel::MicroBehaviour* studioBehaviour();
     // The clip set of the target (nullptr when there is no target).
     std::vector<std::unique_ptr<vf::voxel::MicroClip>>* studioClips();
     // The occluder of the target (nullptr when there is no target).
     vf::voxel::MicroOccluder* studioOccluder();
+
+    // ---- the studio's REFERENCE picture (world/studio_reference.cpp) ----
+    // Vertical tan(half FOV) of the view: the reference lens while the studio
+    // looks along a fitted reference camera, else the engine's 60 degrees.
+    float viewTanHalfFov() const;
+    // Read the camera fit JSON (fit.json format) into m_studio.ref.camNames.
+    void studioRefLoadCams(const std::string& path);
+    // Decode a picture onto the GPU (studioRefImg + the mesh/compare passes).
+    bool studioRefLoad(const std::string& path);
+    void studioRefDestroy();
+    // Select a fit camera, build its REST-world camera + projection rows.
+    void studioRefApplyCamera(int index);
+    // The selected reference camera on the CURRENT target transform, or the
+    // view is free (view off). Called each frame before rendering.
+    void studioApplyRefCamera();
+    // Push the projection rows / picture view to the passes (cheap; only on
+    // change, called from the frame loop between frames).
+    void studioRefPush();
+    // Between-frames work: pending picture load, cams file, save requests.
+    void studioRefTick();
+    // Headless/startup setup from the parsed CLI (--anim-ref*).
+    void studioRefStartup();
+    // Write the current studio frame (m_offscreen) as PNG to ref.outPath.
+    bool studioRefSavePng();
+    // Compose the reference over the finished studio frame (record path;
+    // a no-op unless the compare mode and a fitted camera are active).
+    void studioRefCompareDispatch(VkCommandBuffer cmd);
+    // Control points: (re)read fit.json "points" and views.json outline for
+    // the selected camera, draw + drag them in the reference view, and write
+    // the edited values back (Save button only; never automatic).
+    void studioRefLoadOutline();
+    bool studioRefSavePoints();
+    void studioRefDrawPoints();
 
     // The selected bone's gizmo in WORLD space, or false when there is
     // nothing to manipulate. Its rings are the projections of the bone's own
@@ -563,6 +641,16 @@ private:
     // The field each fur object was grown from, so the coat can be REBUILT
     // (the parameters changed) without re-reading the layers.
     std::vector<int> m_furSourceField;
+    std::map<int, GlbCoat> m_glbCoats;
+    // the exact box of each glTF micro object as it was put down (min corner,
+    // size); its occluder is only a coarse one
+    std::map<int, std::pair<glm::vec3, glm::vec3>> m_glbBoxes;
+    // the middle between the eyes of a glTF micro object at rest, in its rig's frame
+    std::map<int, glm::vec3> m_glbEyes;
+    // how thick each figure is, and what keeps its arms out of a body (voxel/body_shape.hpp)
+    std::map<int, vf::voxel::BodyShape> m_bodyShapes;
+    vf::voxel::ArmClear m_armClear[2][2]; // hers, his; right, left
+    float m_armsDeepest = 0.f;            // m, the deepest an arm was in a body since a script last asked
     // The FUR COAT's look. The sliders live in the sidebar's Rendering
     // section; the per-material switch lives in Textures, because a coat is a
     // property of the MATERIAL, not of the object.
@@ -613,6 +701,9 @@ private:
     int growFurCards(const vf::voxel::MicroField& field, glm::vec3 worldOffset,
                      const vf::voxel::MicroRig& rig,
                      std::function<int(glm::vec3)> boneFn = nullptr);
+    // The same for the glTF actor of micro field `index`, standing at `offset`.
+    int growGlbFur(int index, glm::vec3 offset);
+    vf::voxel::FurParams furParams() const;
     // Sun: m_sunDir is the single source of truth for where the sun is (it
     // rides the per-frame push constant), so every control that moves the sun
     // funnels through setSunAngles and nothing keeps parallel angle floats.
@@ -685,6 +776,9 @@ private:
     void pollWorldAndTextures(float dt);
     // Claim this frame's slot: fence wait + GPU timestamp harvest.
     FrameSync& waitFrameSlot();
+    // Wait the previous submission's fence just before vkQueueSubmit, so the
+    // CPU records frame N+1 while the GPU executes N (see its definition).
+    void waitPreviousSubmit();
     // Camera update. Returns true when a text field owns the keyboard
     // (textFieldOwnsKeyboard), which freezes the whole view - see the rule in
     // frame/frame.hpp.
@@ -709,10 +803,19 @@ private:
     // value >= 0 to end the run with that status (see frame/frame.hpp).
     int recordHeadlessFrame(FrameSync& fr);
     int recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx);
+    void recordFilmFrame(VkCommandBuffer cmd, uint32_t imgIdx); // frame/record_film.cpp
+    // Its end for every kind of frame: screenshot, submit, present. The swapchain
+    // image comes in as a colour attachment. False: the submit failed.
+    bool presentInteractiveFrame(FrameSync& fr, VkSemaphore acquired, uint32_t imgIdx);
     // The animation studio's frame: backdrop clear + micro overlay + fur +
     // post, and nothing else. Shared by both recording paths so the editor
     // and a --shot of it cannot drift apart.
     void recordStudioFrame(VkCommandBuffer cmd, const vf::RaymarchPush& push);
+    // What the nearest mirror in view shows, drawn before the frame itself
+    // (frame/record_mirror.cpp); a no-op with none in view.
+    void recordMirrorView(VkCommandBuffer cmd, const vf::RaymarchPush& push);
+    // the meshes' shadows: the sun map and the player's soft shade (figure_shade.cpp)
+    void placeFigureShade(VkCommandBuffer cmd, const vf::RaymarchPush& push);
     // The resolved shot list (--shot plus any --shotlist entries): built by
     // setupCameraAndShots() and walked by the headless capture path, so it is App
     // state rather than a local of whichever loop happened to own it.
@@ -774,13 +877,13 @@ private:
         m_splatPass.setBuried(field.sampleWorld(m_camera.pos).d < 0.0f);
     }
     // In-place photorealism chain on m_offscreen (post-tonemap LDR):
-    // SSR/SSAO/volumetric-fog/motion-blur/DoF per the G/H/J/K/L toggles.
+    // SSR/SSAO/motion-blur/DoF per the G/H/K/L toggles.
     // Shared by the headless and interactive frame paths so they can't drift.
     void recordPhotorealism(VkCommandBuffer cmd, const vf::RaymarchPush& push,
                             bool linearHdr = false);
 
     // Write the live camera basis into m_prevCam so the NEXT frame's reprojection
-    // (TAA history + motion-blur velocity) sees this frame's camera. Called at
+    // (motion-blur velocity) sees this frame's camera. Called at
     // the END of a recorded frame on BOTH paths, and once from App::run() just
     // after setupCameraAndShots() so the first frame is already seeded.
     //
@@ -858,10 +961,11 @@ private:
     void relightShadows(VkCommandBuffer cmd, const vf::RaymarchPush& push);
     vf::TaaPass m_taaPass;
     vf::PostPass m_postPass;
+    // Studio-only reference compare pass (post -> overlay/diff/wipe).
+    vf::StudioRefPass m_studioRefPass;
     // photorealism passes
     vf::SSRPass m_ssrPass;
     vf::SSAOPass m_ssaoPass;
-    vf::VolumetricFogPass m_volFogPass;
     vf::MotionBlurPass m_motionBlurPass;
     vf::DepthOfFieldPass m_dofPass;
     vf::ExposurePass m_expoPass;  // scene-referred meter feeding post.comp
@@ -870,52 +974,43 @@ private:
     vf::EnvironmentPass m_envPass;
     vf::TexAtlas m_texAtlas;   // optional PNG overrides (world.json "textures")
     std::string m_manifestPath; // world.json path (for atlas reloads)
-    // primary visibility renderer; SVO kept as the pixel reference;
-    // Dgs = opt-in 3DGS-style weighted-blended OIT transmittance composite.
-    //   Hybrid = as Dgs, with one-voxel sticks baked as solid voxel faces.
-    enum class RenderMode { Splats, Svo, Dgs, Hybrid };
-    RenderMode m_renderMode = RenderMode::Splats;
     // the modes that fade lone disks out (3DGS and hybrid)
     static bool softRimMode(RenderMode m)
     {
         return m == RenderMode::Dgs || m == RenderMode::Hybrid;
     }
-    // How one-voxel sticks are baked: voxel-face squares (surfels, hybrid),
-    // long splats along the stick (3DGS), or the old disks (VF_THIN_FACES=0;
-    // =1 forces the squares).
-    enum class StickStyle { Disks, Faces, Splats };
-    StickStyle stickStyleWanted() const;
     // Switch the backend; the surfels are re-baked when the new one needs the
     // other kind (a world reload, which keeps live edits).
     void setRenderMode(RenderMode m);
     StickStyle m_bakedStickStyle = StickStyle::Faces; // of the current surfel set
     size_t m_exactFaceSurfels = 0; // voxel-face squares in the full bake
+    // Temporal anti-aliasing. The history is deliberately ping-ponged: one
+    // image is read by this frame, the other receives the resolved result.
     vf::Image3D m_taaHistory[2];
+    // The same ping-pong for the world position the resolve used, stored
+    // camera-relative: the resolve compares it next frame to detect surfaces
+    // that moved in world space (Sophia, swaying fur) and reject their history.
+    vf::Image3D m_taaPosHistory[2];
     vf::Image3D m_taaResolved;
-    // TAA is OFF by default (N re-enables it and forces a clean first frame).
-    // The viewer now shows the raw post-pass image, which is what
-    // `--shot`/headless has always produced - so an interactive frame and a
-    // headless frame of the same camera agree pixel-for-pixel. TAA does have a
-    // real effect (reprojected reprojection + variance clamp), it just is no
-    // longer what you see unless you ask for it.
-    //
-    // m_prevCam is advanced every interactive frame in BOTH branches of the
-    // TAA gate (see record_interactive), because the opt-in motion blur (K)
-    // reprojects against the same m_prevCam and would otherwise smear on a
-    // stale camera while TAA is off.
-    bool m_taaEnabled = false;
-    float m_taaBlend = 0.92f; // base history blend (VF_TAA_BLEND overrides)
+    bool m_taaEnabled = true;
+    bool m_taaInTests = false; // VF_TAA=1: also in --smoke runs, which go without it
+    bool m_taaPending = false;
+    bool m_taaPendingValue = true;
+    bool m_taaActive = false;
     bool m_taaFirstFrame = true;
-    // The camera basis of the frame in flight, turned by the TAA sub-pixel jitter (a tiny
-    // rotation, so every pass that reads the push constants agrees on it). Without it the
-    // resolve only blurs: nothing new is sampled from frame to frame. advancePrevCam()
-    // stores this basis, not the plain camera, so the reprojection matches what was drawn.
-    bool m_taaJitterOn = false;
-    glm::vec3 m_taaRight { 1.f, 0.f, 0.f }, m_taaUp { 0.f, 1.f, 0.f }, m_taaFwd { 0.f, 0.f, 1.f };
+    float m_taaBlend = 0.92f;
     int m_taaHistoryIdx = 0;
-    // Previous-frame camera basis (vf::PrevCam, render/taa_pass.hpp). Advanced
-    // at the END of every recorded frame on both paths, and SEEDED at startup
-    // so the first frame's reprojection is already valid. See advancePrevCam().
+    // The camera basis actually used to render the frame in flight. The next
+    // frame's reprojection must match this, not the unjittered user camera.
+    bool m_taaJitterOn = false;
+    glm::vec3 m_taaRight { 1.f, 0.f, 0.f };
+    glm::vec3 m_taaUp { 0.f, 1.f, 0.f };
+    glm::vec3 m_taaFwd { 0.f, 0.f, 1.f };
+    glm::vec3 m_taaPrevRight { 1.f, 0.f, 0.f }, m_taaPrevUp { 0.f, 1.f, 0.f }, m_taaPrevFwd { 0.f, 0.f, 1.f }; // last frame's, without jitter
+    // Previous-frame camera basis (vf::PrevCam, render/motion_blur_pass.hpp):
+    // the motion-blur velocity field reprojects against it. Advanced at the
+    // END of every recorded frame on both paths, and SEEDED at startup so
+    // the first frame's reprojection is already valid. See advancePrevCam().
     vf::PrevCam m_prevCam;
     glm::vec4 m_pushB { 1.0f };
     // layered world state (GUI)
@@ -950,6 +1045,13 @@ private:
     // vkDeviceWaitIdles and destroys/recreates buffers the recording still
     // references (spec-deadlock + submit-UB; live-froze a window 2026-11-19).
     std::string m_pendingScenerySwitch;
+    // A micro rotation/move Apply armed by the sidebar, consumed BETWEEN
+    // frames in pollWorldAndTextures with loadMicroObjects(). The reload may
+    // never run from commitRotation/commitMove: those are reached from the
+    // Apply button mid-recording, and the reload destroys buffers the
+    // in-flight frame references (the 2026-12-11 vkQueueSubmit failure when
+    // applying a rotation to a GLB layer).
+    bool m_pendingMicroReload = false;
     // Separate manifest watcher for micro-voxel objects: they are not part
     // of the world record set, so a manifest-only change (e.g. an MCP
     // set_layer_transform on a micro layer) never triggers applyWorldReload
@@ -962,13 +1064,6 @@ private:
     // assets/textures/ (paths relative to the manifest dir, e.g. "textures/x.png")
     std::vector<vf::voxel::worldfile::TextureBinding> m_texBindings;
     std::vector<std::string> m_texFiles;
-    // Texture picker gallery thumbnails: one small Vulkan image + ImGui
-    // descriptor per file in m_texFiles. Rebuilt when the file list changes.
-    struct TexThumb {
-        std::string file;
-        vf::Image3D img {};
-        ImTextureID id = 0;
-    };
     std::vector<TexThumb> m_texThumbs;
     bool m_texThumbsDirty = true;
     // Foliage-card picker (world.json "foliageCards": mat -> card name, joined
@@ -976,15 +1071,8 @@ private:
     std::vector<vf::voxel::worldfile::FoliageCardBinding> m_cardBindings;
     // available cards: name -> png file (relative to assets/textures/cards/)
     std::vector<std::pair<std::string, std::string>> m_cardFiles;
-    struct CardThumb { std::string file; vf::Image3D img {}; ImTextureID id = 0; };
-    std::vector<CardThumb> m_cardThumbs;
     bool m_cardThumbsDirty = true;
     bool m_cardApplyPending = false;
-    // One modal picker serves BOTH gallery pickers (material photo textures
-    // and foliage cards). Per-material rows now show a single "Choose…"
-    // button instead of an inline wall of thumbnails.
-    enum class TexturePickerKind : uint8_t { Texture, Card };
-    bool m_texPickerOpen = false;
     TexturePickerKind m_texPickerKind = TexturePickerKind::Texture;
     int m_texPickerMaterial = 0;
     char m_texPickerFilter[128] = {};
@@ -1054,6 +1142,9 @@ private:
     double m_avgMs = 16.7f;
     float m_minMs = 1e9f, m_maxMs = 0.0f;
     uint64_t m_frameIdx = 0;
+    // Slot of the most recent vkQueueSubmit (-1: none yet). waitPreviousSubmit
+    // orders the next submission after it; the tile path waits it up front.
+    int32_t m_lastSubmitSlot = -1;
     size_t m_shotIdx = 0; // --shotlist: which view the headless loop is on
     // GPU timestamp profiling state (see kProfMarks)
     VkQueryPool m_profPool = VK_NULL_HANDLE;
@@ -1074,8 +1165,7 @@ private:
     // enclosed-space sky occlusion: attenuates sky/IBL ambient where a ray
     // along the bent normal hits geometry, so caves/interiors stop reading as
     // open-sky daylight; visible emissive materials provide local light there.
-    // VolFog / motion blur / DoF stay opt-in (separate toggles; volfog is WIP -
-    // see shaders/volumetric_fog.comp).
+    // Motion blur / DoF stay opt-in (separate toggles).
     // Photo foliage cards (bit 13) ON by default: photographic CC0 grass/leaf
     // cards replace procedural blades at silhouettes. VF_RENDER_FLAGS still
     // overrides wholesale (e.g. 511 = pre-card look) for A/B gates.
@@ -1094,7 +1184,6 @@ private:
     // is not the same multiply in compressed space), so it ships behind an
     // escape hatch until each effect has been re-measured where it now runs.
     bool m_linearFx = false;
-    bool m_volFogEnabled = false;
     // Tighten only genuine hard-edge object parents; small tangent-aligned
     // bridge splats preserve crease coverage. Both are baked, so changing
     // either setting requests a world reload.
@@ -1141,8 +1230,6 @@ private:
                                      std::string(vf::voxel::EditableWorld::kRaiseLayerName),
                                      std::string("raise") };
     vf::ai::ChatUi m_chatUi;
-    struct AiShot { std::string path; vf::Image3D img {}; ImTextureID id = 0; int w = 0, h = 0; };
-    std::vector<AiShot> m_aiShots; // screenshot thumbnails for the AI panel
     float m_uiFontScale = 2.0f;     // ImGui text/style scale from world.json "ui"
     ImGuiStyle m_uiBaseStyle {};    // captured once before any scaling
     vf::voxel::PickHit m_hoverHit;
@@ -1314,6 +1401,21 @@ private:
     glm::vec2 m_moveLastMouse { 0.f };
     bool m_moving = false;
     bool m_moveStaged = false;
+    // World-panel micro pose draft: flat (bone, rx, ry, rz) quads in degrees,
+    // mirroring the manifest "pose" array. Unlike the transform drafts it
+    // lives here (not on the stack) so an edit survives to the next frame:
+    // re-reading the manifest every frame would snap a drag back, and
+    // extracting euler angles back out of the preview matrices is lossy.
+    // Edited live into the behaviour (previewPose), persisted only by Apply.
+    std::vector<float> m_poseDraft;
+    std::string m_poseDraftLayer;
+    int m_poseDraftBone = 0;
+    // Save the manifest pose of a micro layer as a static animation clip
+    // (micro/<stem>_<name>.anim, attached to the layer's clips) and clear
+    // the pose array: the first clip is the default, so it plays in normal
+    // runs exactly where the pose held. Same entry point for the World
+    // panel button and the VF_TEST_SAVE_ANIM hook.
+    bool savePoseAsAnimation(const std::string& layerFile, const std::string& clipName);
     // Every stamp patches the runtime ChunkStore and the GPU buffers per dirty
     // chunk (live bake, no world reload); strokes persist asynchronously to
     // assets/runtime_edits.vxw on mouse release.
@@ -1332,14 +1434,6 @@ private:
     // inverse edits + the height-texture rise the replay needs. A stroke too
     // large to record is dropped wholesale instead of becoming a partial undo.
     std::unordered_map<uint64_t, vf::voxel::StoreEdit> m_undoPending;
-    // per stroke: the inverse edits, the height-texture rise they need, and
-    // the refresh margin the stroke itself used. The margin must be replayed
-    // or the undo re-derives far more geometry than the stroke touched.
-    struct UndoStep {
-        std::vector<vf::voxel::StoreEdit> edits;
-        int rise = 2;
-        int margin = vf::voxel::LiveEditor::kStampMargin;
-    };
     std::vector<UndoStep> m_undo;
     int m_strokeRiseCells = 2; // forward height-texture headroom; finishStroke
                                 // derives the inverse/undo headroom separately
@@ -1473,10 +1567,6 @@ public:
     // manifest's by loadMicroObjects.
     std::vector<vf::voxel::worldfile::WorldLayer> m_extraMicroLayers;
     std::vector<std::string> m_microBehaviourKeys; // parallel to m_microBehaviours
-    // layer name -> replacement file and behaviour (broken machines in game mode)
-    struct MicroOverride {
-        std::string file, behaviour;
-    };
     std::map<std::string, MicroOverride> m_microOverrides;
     // The light set the world derived last; game mode puts the torch over it.
     vf::voxel::LightUBO m_baseLights {};
@@ -1488,13 +1578,29 @@ public:
     // The frame slice that replaces camera, editor input and hotkeys.
     void updateGame(float dt);
     void shutdownGame();
+    void stopGameWorkers();
+    void gameBedAfter();
+    void sophiaOutOfBed();
     void drawGameHud(); // game/game_hud.cpp
+    // The film that opens a new game (game/game_film.cpp).
+    bool gameHasFilm() const;
+    void gameFilmPrepare();
+    bool gameFilmStart(); // false: there is none
+    void gameFilmUpdate(float dt);
+    void gameFilmOver();  // seen or skipped: the view comes up out of black
+    void gameFilmDrop();
+    bool gameFilmKeyHeld();
+    void drawGameFilm();
+    bool drawGameFadeIn();
     bool gameRefreshProps();
     void gameReloadMicro();
     // Show the props that lie about and hide the ones taken (or still growing),
     // without rebuilding any micro object: a taken prop is moved far below the
     // world by its animation transform and no longer solid.
     void gameSyncProps();
+    void gameSyncPower();
+    std::vector<char> m_microDark; // per micro world: a lamp without power (gameSyncPower)
+    int m_powerOff = 0;            // what the lamps show: 1 dark, 0 lit
     std::vector<char> m_microHidden; // per micro world: moved away by gameSyncProps
     void gameApplyClock();
     // Read the saved display settings over the engine's own values and apply
@@ -1514,15 +1620,160 @@ public:
     void gamePrepareWorld();
     void gameSave();
     void gameMessage(const std::string& text);
+    std::pair<std::string, std::string> gameSubtitle(); // who speaks ("" = he himself) and the words
     void gameApply(const std::vector<vf::game::Effect>& effects);
     void gameFindTargets();
+    // what can be said or done with the person of this layer now (ids, in data order)
+    std::vector<std::string> gamePersonChoices(const std::string& layer) const;
     // Base centres (raised to mid-height) of loose items nearby and in sight.
     std::vector<glm::vec3> gameVisibleItems();
     void gameUse();
     void gameDig();
     void gameReturnToStart();
     void gameNewGame();
+    bool drawGameName(bool ask); // the field for his name; true when he is done with it
     void gameAdvanceNeeds(float dt);
+    // Sophia's autonomous work (chop/water/gather/fire) while the player is
+    // away, delivered on return; and the item gift that delivery uses.
+    void sophiaWorkTick(float dt);
+    void gameGiftItem(const std::string& itemId);
+    // Clef steering (sophia_ai.cpp): cached topic choice + async refresh.
+    void sophiaSteerKick();
+    std::string sophiaSteerChoice();
+    std::string sophiaSteerState(bool forChoice); // forChoice: with the flags, for the choice of a topic
+    // Live conversation (game_chat.cpp): free-form chat, Gemma4 + GPU TTS.
+    void gameChatOpen();
+    void gameChatClose(); // the panel only: what she is about to say is still said
+    bool gameMayChat() const;           // there is a chat at all, and it is not switched off
+    void gameTalkLineOpen(bool walking); // T: one line to her, from as far as she hears
+    void gameTalkLineClose();
+    bool gameTalkLineSay(const std::string& text); // sends it and closes the line
+    // He says something, panel or not; false when she cannot be talked to (the
+    // text is not taken). Whatever she is thinking or saying ends there.
+    bool sophiaHears(const std::string& text);
+    void sophiaBreakOff();         // her voice fades, what was still to come is forgotten
+    void sophiaTalkTick(float dt); // once a frame while playing
+    void sophiaTalkReset();        // another game: nothing of the old talk is left
+    void sophiaForgetVoices();     // game_voice.cpp: the files of her recordings
+    struct SophiaAsk {             // one answer to be thought up, for the worker
+        uint64_t gen = 0;
+        std::vector<std::pair<std::string, std::string>> history; // speaker, text
+        std::string system;
+        vf::ai::LlmChoice llm;
+        std::vector<std::string> known;       // the actions she may name
+        std::string plain, plainAction = "none"; // what she says and does without a model
+        std::string must;                     // the deed that follows whatever she says ("" = as she likes)
+        std::map<std::string, std::string> noes; // action -> what she says instead: she will not do it now
+        std::string he;                       // how his words came across, where that is certain
+        std::map<std::string, vf::game::SophFeelDef> feelings; // that she may name
+        bool silenceOk = false;               // it is no failure if she says nothing
+        size_t longest = 320;                 // letters, then she ends with the sentence
+    };
+    SophiaAsk sophiaAskFor(const std::string& text, const std::string& fresh); // fresh: his words not judged yet
+    void sophiaAnswer();                   // begin the answer to what he has said
+    void sophiaFollowUp();                 // he has said nothing: she adds something, or not
+    void sophiaAskModel(SophiaAsk ask);
+    std::string sophiaTalkPrompt();        // who she is, where they are, what was cut short
+    // An authored line of hers, or a scene, in words of her own if a model
+    // finds them; else as it is written.
+    void sophiaMeans(const std::string& line);
+    void sophiaTells(const vf::game::SophTellDef& scene);
+    bool sophiaOwnWords() const;           // is there a model to find them
+    void sophiaFindWords(float dt);
+    void sophiaTellWritten();              // what she still owes him of a scene, as it is written
+    void sophiaAnswerWorker(SophiaAsk ask);
+    void sophiaVoiceWorker();
+    void sophiaVoiceStop();
+    void sophiaCannedAnswer(const std::vector<std::string>& sentences, const std::string& action,
+                            const std::string& feel, bool voice);
+    void sophiaSays(const std::string& line, const std::vector<std::string>& recordings);
+    void sophiaJudges(const std::string& feel); // once for every answer: how his words came across
+    std::vector<std::string> sophiaFeelingIds() const;
+    void sophiaShow(SophiaTalk::Sentence& s);
+    void sophiaSpeakOn(float dt);          // the next sentence, when its turn has come
+    bool gameChatEnsureTtsServer(const std::function<bool()>& stale);
+    void gameChatStopTtsServer();
+    void gameUnloadEmbeddingModels(); // game_voice.cpp: free VRAM at game start
+    void gameRestoreEmbeddingModels(); // game_voice.cpp: stop guard, reload on exit
+    void gameChatPreloadTts(); // game_voice.cpp: eager TTS load (detached thread)
+    // Sophia affinity: latch love:warm/close/inlove from milestone flags.
+    void sophiaLoveTick(float dt);
+    // What passes between them (sophia_close.cpp).
+    bool sophiaChatOnline() const;
+    void sophiaOnlineTick(float dt);
+    void sophiaCloseTick();
+    void gameStageStart(vf::game::StageKind kind, const std::string& layerFile, int behaviour);
+    bool sophiaLeansOn();
+    bool sophiaMayLie() const;
+    bool sophiaStageNow(const vf::game::SophActionDef& action, float metres);
+    void sophiaRegardNote(const std::string& kind, const std::string& words);
+    void sophiaTalked(const std::string& his, const std::string& verdict, const std::string& feel);
+    void sophiaTopicsTold(const std::string& said); // what has come up counts as talked about
+    bool sophiaTopicOpen(const vf::game::SophTopicDef& topic) const;
+    std::string sophiaChatNotes() const;
+    void gameGive(const std::string& id);
+    // Sophia's mind (sophia_mind.cpp).
+    std::vector<std::string> sophiaActionIds();
+    std::string sophiaMindPrompt(bool placeOrders, bool heSpoke);
+    void sophiaNoteEvent(const std::string& text);
+    // Only an event she could have witnessed (near, roughly her level)
+    // reaches her awareness; it also turns her head toward the moment.
+    void sophiaWitness(const std::string& text, const glm::vec3& worldPos);
+    void sophiaSharedMeal();
+    void sophiaOrder(const std::string& action);
+    bool sophiaMindSteer(size_t micro, vf::voxel::MicroBehaviour& b, float dt, bool dialogue);
+    void sophiaThink(const std::string& system, const std::string& user,
+                     const std::string& tag = "own", bool voice = true);
+    void sophiaUtter(const std::string& say, const std::string& wav, const std::string& feel = {});
+    void sophiaVoiceNew(const std::string& say, const std::string& feel = {}); // no recording: her voice is made for it
+    void sophiaFeels(const std::string& feel, const std::string& line); // with the words she begins to say now
+    // How she feels, and how strongly (0 = it has faded). None: a calm face, strength 0.
+    const vf::game::SophFeelDef& sophiaFeeling(float& strength) const;
+    bool sophiaCool() const; // he has hurt her and not made up for it
+    std::string sophiaFeelWords() const; // the feelings she may name, for the model
+    void sophiaVoiceStart();
+    void sophiaReactWritten(const vf::game::SophReactionDef& r, bool speak);
+    void sophiaTurnsToHim(const std::string& say); // she begins to speak of her own accord
+    void sophiaReact(const std::string& id);
+    // Her memory: the lines of the talk are taken down (and saved) until, once it
+    // has come to rest, the model has made facts of them.
+    void sophiaTakeDown();
+    void sophiaMemoryTick(float dt);
+    void sophiaMemorySummarise();
+    vf::ai::LlmChoice sophiaLlm() const; // Options -> Chat; for a worker, taken on the main thread
+    void sophiaRemember(const std::string& modelText);
+    std::string sophiaKnows(); // for every prompt: who she is, what she knows, how things stand
+    std::string sophiaRecentChatText() const;
+    void sophiaMindTick(float dt);
+    void sophiaMindStop();
+    void sophiaMindReset();
+    void sophiaHoldTool();
+    void sophiaCloseHand(vf::voxel::MicroBehaviour& b, float dt);
+    // The player's arms and tool, and what is being chopped (player_work.cpp).
+    void playerHands(float dt);
+    void playerRoastTick(float dt, GameKeys& keys); // a cob on a stick, held into the fire
+    bool gamePotSpot();                             // the pot over the pit: what there is to do
+    const vf::game::RecipeDef* gamePotDish() const; // ... what is cooked in it
+    void gamePotTick(float dt);                     // ... and it simmers
+    void playerChopProps(float dt);
+    bool playerBreakNut(); // start the coconut; false when there is none to break
+    void playerNutTick(float dt, GameKeys& keys);
+    bool sophiaWalkTo(size_t micro, vf::voxel::MicroBehaviour& b, float dt, glm::vec2 to,
+                      float arrive, bool fixedSpot = false,
+                      float spotY = std::numeric_limits<float>::quiet_NaN());
+    void sophiaForgetWay();
+    vf::voxel::SolidTest sophiaSolid(int micro, bool withPlayer, bool throughDoors);
+    std::vector<vf::game::DoorLeaf> sophiaDoors(std::vector<int>& index) const;
+    glm::vec3 sophiaPlaceByHim(glm::vec2 prefer);
+    bool sophiaBesideHim(glm::vec3 feet, float within);
+    void sophiaTourTick(float dt);
+    bool sophiaTourSteer(size_t micro, vf::voxel::MicroBehaviour& b, float dt);
+    void sophiaStance(vf::voxel::MicroBehaviour& b, float dt);
+    bool sophiaSynthesize(const std::string& text, const vf::game::SophFeelDef& feel, const std::string& tag,
+                          std::string& wavPath, std::string& err, const std::function<bool()>& stale);
+    // The barn bed: rest alone, or sleep beside her once close.
+    void gameUseBed();
+    void gameOfferRest(const vf::game::InteractDef& place);
     void gameFindWell(glm::vec3 ro, glm::vec3 rd);
     void gameFindSpot(glm::vec3 ro, glm::vec3 rd);
     void gameUseSpot();
@@ -1530,16 +1781,25 @@ public:
     bool gameChop(glm::vec3 ro, glm::vec3 rd); // a blow at a chopping block in view
     void gameDrink();
     void gameEat();                // F: a coconut, or a cob at the fire
+    void gameCallSophia();         // V: call Sophia over (the data's come order)
     void gameToggleTorch();
     // Take a tool in hand; with `toggle` the tool already in the hand is put away.
     bool gameEquip(const std::string& itemId, bool toggle = false);
     void gameUpdateHeld(float dt); // pose the tools in the player's hands
     void drawGameInventory();
+    void drawGameChoice(); // the ring of what can be done with a person
+    void drawGameConsole(); // the test console
+    void gameConsoleHelp(const std::string& about);
+    void gameConsoleRun(const std::string& line); // run script commands typed in it
     void drawGameMissions();   // the mission book
     void gameCheckMissions();  // "new mission" and "mission complete" messages
     // an animal (a walking or flying micro object) on the view ray within maxDist
     bool animalOnRay(glm::vec3 ro, glm::vec3 rd, float maxDist) const;
+    // how far along the ray it meets the figure of this layer file, as she
+    // stands, sits or lies now (its posed bones, each as thick as it is); < 0: not
+    float figureOnRay(const std::string& file, glm::vec3 ro, glm::vec3 rd) const;
     void gameBuildWell();
+    void gameRainLow(); // tells him that the rain barrel is nearly empty
     void gameCheckWell(glm::ivec3 dug, const std::map<int, int>& removed);
     GameKeys gamePollKeys();
     bool gameAddPad(GameKeys& keys); // false: no gamepad plugged in
@@ -1554,6 +1814,69 @@ public:
     bool gameLoadAudio();                      // game/game_audio.cpp
     void gameUpdateAudio(float dt);
     void gameSpeak(const std::string& line);   // queue a voice line; "" = none
+    // Her swim (game/sophia_swim.cpp), and her hair drying after it.
+    bool sophiaSwimming() const;
+    void sophiaSwimStart(const vf::game::SophActionDef& action, glm::vec2 here);
+    void sophiaSwimSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt);
+    // Changing for a swim: the towel from his backpack, held up by him while
+    // she changes (and back again ashore). True while she is at it.
+    bool sophiaDressSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt);
+    void sophiaSwimFinish(const std::string& swum); // ashore and dressed: the swim's tail
+    // Splitting firewood, and the one axe (sophia_chop.cpp).
+    bool gameItemGone(const vf::game::ItemDef& item) const;
+    std::string gameChopItem() const; // what he carries that chops ("": nothing)
+    bool sophiaAtBlock(int block) const;
+    void sophiaErrandStart(const vf::game::SophActionDef& a);
+    void sophiaTakeTool(const vf::game::SophActionDef& a);
+    void sophiaToolBack();
+    void sophiaAimBlow(const vf::game::SophActionDef& a, const glm::vec3& hand, glm::vec3& haft,
+                       glm::vec3& side) const;
+    void sophiaCarryArm(vf::voxel::MicroBehaviour& b, float dt);
+    void sophiaHands(vf::voxel::MicroBehaviour& b, float loudness, float dt); // her gestures in a talk
+    void sophiaArms(vf::voxel::MicroBehaviour& b, const vf::game::HandNow& now, float dt);
+    bool sophiaComesNearer(size_t i, vf::voxel::MicroBehaviour& b, float dt);
+    bool sophiaComesAlong(size_t i, vf::voxel::MicroBehaviour& b, float dt);
+    bool sophiaFaceAt(glm::vec3& face) const;
+    bool sophiaMouthAt(glm::vec3& mouth) const;
+    bool gameCanOffer() const;
+    float sophiaViewOff() const;
+    void sophiaTalkView(float dt); // his view rests on her while the panel is open
+    glm::mat4 sophiaLoadAt(const vf::voxel::MicroBehaviour& b) const;
+    bool sophiaChop(const vf::game::SophActionDef& a, vf::voxel::MicroBehaviour& b,
+                    const vf::voxel::MicroClip* swing, const glm::vec3& feet, float dt);
+    void sophiaSwimPlace(vf::voxel::MicroBehaviour& b);
+    void sophiaDryTick(float dt);
+    // Her bag (game/sophia_bag.cpp): looked for and found, worn, put down.
+    bool sophiaBagLoad();                        // false: this scenery has none
+    bool sophiaBagWorn() const;                  // she has it, and it is on her
+    glm::vec3 sophiaFeet(const vf::voxel::MicroBehaviour& b) const; // the origin of its track
+    bool sophiaBagSearch(size_t i, vf::voxel::MicroBehaviour& b, float dt);
+    bool sophiaBagHands(vf::voxel::MicroBehaviour& b, float dt); // true: her hands are at it
+    bool sophiaBagPutDown(vf::voxel::MicroBehaviour& b);
+    bool sophiaBagFetch(size_t i, vf::voxel::MicroBehaviour& b, float dt);
+    void sophiaBagTick(float dt);
+    void sophiaBagShow(float dt);
+    // The log by the fire has two places, one for each of them (sophia_body.cpp).
+    glm::vec2 fireSeat(float side) const; // -1 | 1: along the log from its middle
+    bool heSitsOnLog() const;
+    bool sheSitsOnLog() const;
+    glm::vec2 sophiaFireSeat() const; // hers: beside him, else the one nearer to her
+    void sophiaDryAtFire(float dt);
+    // her needs (sophia_body.cpp)
+    void sophiaBodyTick(float dt, float dist, bool fire, bool night, bool agency);
+    void sophiaBodyEase(const vf::game::SophActionDef& action);
+    bool sophiaSharedDrink();
+    std::string sophiaBodyWords(bool you) const;
+    bool sophiaNear(float metres) const; // of the player
+    void sophiaFadePose(vf::voxel::MicroBehaviour& b, float dt); // no jump from one clip into the next
+    vf::game::SophNeedInput sophiaNeeds() const; // how she feels, and what the hour is
+    // What she says instead of doing it, when she would rather not; "" = she will.
+    std::string sophiaRefusal(const vf::game::SophActionDef& action) const;
+    bool sophiaMouth(glm::vec3& out) const;    // where her voice comes from; false: not there
+    // The surroundings as they are heard, a few rays a frame (game/game_room.cpp):
+    // the room round his ears, and what stands between him and a sound.
+    void gameHearRoom(const vf::audio::Place* her, std::vector<vf::audio::Place>& places,
+                      const std::vector<bool>& present);
     // He says something at a moment of play (the `say` table in game.json). Takes the
     // event's lines in turn, and keeps quiet if it spoke the same event in the last
     // `cooldown` seconds or is speaking now.

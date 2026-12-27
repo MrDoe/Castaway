@@ -15,6 +15,13 @@ enum class Preset { Low, Medium, High };
 enum class Renderer { Surfels, Voxels, Gaussians, Hybrid };
 // The name in settings.json and scripts: "surfels", "voxels", "3dgs", "hybrid".
 const char* rendererName(Renderer r);
+
+// How much the game shows him of where the next step is: always, only once he
+// has looked for it for a while, or never (game_state.hpp goalHelp).
+enum class Guidance { Always, Stuck, Never };
+// The name in settings.json and scripts: "always", "stuck", "never".
+const char* guidanceName(Guidance g);
+
 // The 3D view is drawn at this share of the screen's width and height and
 // scaled up to it; the HUD keeps the full resolution.
 inline constexpr float kDefaultResolutionScale = 1.0f;
@@ -60,19 +67,36 @@ struct Settings {
     bool grass = true;       // grass and leaf cards
     bool grassShadows = true;
     bool animalFur = true;   // the fur coats of the animals
-    bool taa = false;        // temporal anti-aliasing
-    bool fog = false;        // volumetric mist
     bool motionBlur = false;
     bool depthOfField = false;
+    // Temporal anti-aliasing: sub-pixel jitter + history blend. Cleanest on
+    // grass, leaf cards and fur edges; interactive rendering only.
+    bool temporalAA = true;
+    Guidance guidance = Guidance::Stuck;
     float exposure = 1.15f;  // brightness
     // sound, each 0..1
     float musicVolume = 0.5f;
     float effectsVolume = 0.8f;
     float voiceVolume = 1.0f;
+    bool subtitles = true;    // what is said also stands at the foot of the screen
     bool spatialAudio = true; // binaural 3D audio, made for headphones
     // which music plays: "auto" follows the game (title, exploring, ending);
     // "title", "explore" or "win" keeps that piece playing
     std::string musicTrack = "auto";
+    // Sophia's live-chat LLM (Options -> Chat): "openai" = any OpenAI-
+    // compatible endpoint (llama.cpp/llama-swap at llmUrl), "opencode" = the
+    // local OpenCode service (model is "provider/id"). Env VF_LLM_URL /
+    // VF_LLM_MODEL still override the OpenAI endpoint when set.
+    std::string llmProvider = "openai";
+    std::string llmModel = "gemma-4-12b-uncensored";
+    std::string llmUrl = "http://127.0.0.1:8080/v1";
+    std::string llmKey; // the server's API key; "" = the local setup's own (VF_LLM_KEY wins)
+    // Sophia's live-chat voice (Options -> Chat): TTS provider + voice.
+    // "chatterbox"/"turbo" clone a named breeze_voices reference clip
+    // ("clio" default); "phonon" (31M) and "kokoro" (82M) use preset
+    // voices. VF_TTS_PORT still overrides the chatterbox port.
+    std::string ttsProvider = "chatterbox";
+    std::string ttsVoice = "clio";
 
     // The switch a name in settings.json / a script refers to; null if none.
     bool* option(const std::string& name);
@@ -81,6 +105,7 @@ struct Settings {
     // False for an unknown name; the renderer then stays as it is.
     bool setRenderer(const std::string& name);
     // False for an unknown name; the choice then stays as it is.
+    bool setGuidance(const std::string& name);
     bool setMusicTrack(const std::string& name);
     void apply(Preset p); // quality only: not the renderer
     // `base` with the bits these options own set from them (see the shader's

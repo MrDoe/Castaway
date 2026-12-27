@@ -1,4 +1,5 @@
 #version 460
+#extension GL_GOOGLE_include_directive : require
 // Tree leaf cards (vertex stage): one quad per spray of leaves or length of
 // palm frond, written by a scenery's tree tool ("treeCards" in world.json) and
 // stored after the grass cards in the same buffer. A card keeps its own axis
@@ -15,6 +16,7 @@ layout(push_constant) uniform PC {
     vec4 sunDir;
     vec4 misc; // x=renderFlags, y=animTime
 } pc;
+#include "mirror_cut.glsl"
 
 // per card: base.xyz + atlas layer; axis * length + width;
 // outward normal + openness (0 deep inside the crown, 1 at its skin);
@@ -94,4 +96,6 @@ void main()
     const vec2 ndc = vec2(vx / (vz * pc.a.x * pc.a.y), -vy / (vz * pc.a.x));
     // a depth in 0..1 that grows with the distance, for the leaves' own test
     gl_Position = vec4(ndc * vz, vz * vz / (abs(vz) + 1.0), vz);
+    if (beforeMirror(base.xyz) <= 0.0) // behind a mirror's glass, in the view it shows
+        gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
 }

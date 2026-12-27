@@ -104,15 +104,39 @@ bool boxBlocked(const vf::voxel::SolidTest& solid, glm::vec3 feet, float radius,
 bool Player::unstick(const vf::voxel::SolidTest& solid, const PlayerParams& p,
                      float maxRise)
 {
-    for (float h = 0.f; h <= maxRise; h += kSubStep) {
-        const glm::vec3 q = pos + glm::vec3(0.f, h, 0.f);
-        if (!boxBlocked(solid, q, p.radius, p.height)) {
-            pos = q;
-            vel = glm::vec3(0.f);
-            settleView();
+    const auto free = [&](const glm::vec3& q) {
+        if (boxBlocked(solid, q, p.radius, p.height))
+            return false;
+        pos = q;
+        vel = glm::vec3(0.f);
+        settleView();
+        return true;
+    };
+    float h = 0.f;
+    for (; h <= std::min(maxRise, p.stepHeight); h += kSubStep)
+        if (free(pos + glm::vec3(0.f, h, 0.f)))
             return true;
+    // In a chair or a table he steps out beside it rather than onto its top:
+    // the nearest free place with a floor under it and nothing solid between.
+    constexpr float kAside = 0.8f;
+    for (float r = 0.1f; r <= kAside + 1e-4f; r += 0.1f)
+        for (int k = 0; k < 16; ++k) {
+            const float a = float(k) * 0.39269908f;
+            const glm::vec3 to(r * std::cos(a), 0.f, r * std::sin(a));
+            const glm::vec3 q = pos + to;
+            if (boxBlocked(solid, q, p.radius, p.height) ||
+                !boxBlocked(solid, q - glm::vec3(0.f, p.stepHeight, 0.f), p.radius, p.height))
+                continue;
+            bool wall = false;
+            for (const float up : { 0.6f * p.height, 0.9f * p.height }) // over the furniture
+                for (float t = 0.f; t < 1.f && !wall; t += 0.1f)
+                    wall = solid(pos + t * to + glm::vec3(0.f, up, 0.f));
+            if (!wall && free(q))
+                return true;
         }
-    }
+    for (; h <= maxRise; h += kSubStep)
+        if (free(pos + glm::vec3(0.f, h, 0.f)))
+            return true;
     return false;
 }
 
@@ -250,6 +274,12 @@ void Player::step(const vf::voxel::SolidTest& solid, const PlayerInput& in,
         const bool stood = onGround && !inWater;
         for (const int axis : { 0, 2 }) {
             const float d = vel[axis] * h;
+            // the sea has a limit: no stroke leads further out than that
+            if (inWater && p.swimLimit > 0.f && std::abs(pos[axis] + d) > p.swimLimit &&
+                std::abs(pos[axis] + d) > std::abs(pos[axis])) {
+                vel[axis] = 0.f;
+                continue;
+            }
             if (d == 0.f || tryAxis(solid, pos, axis, d, p))
                 continue;
             if ((onGround || inWater) && tryStepUp(solid, pos, axis, d, p))
@@ -261,7 +291,13 @@ void Player::step(const vf::voxel::SolidTest& solid, const PlayerInput& in,
 
         // vertical
         const bool grounded = onGround;
-        const float dy = vel.y * h;
+        float dy = vel.y * h;
+        // ... and no dive goes below the deepest one
+        const float deepest = p.waterLevel - p.maxDive;
+        if (inWater && p.maxDive > 0.f && dy < 0.f && pos.y + dy < deepest) {
+            dy = std::min(0.f, deepest - pos.y);
+            vel.y = 0.f;
+        }
         if (tryAxis(solid, pos, 1, dy, p)) {
             onGround = false;
             // keep contact walking down stairs and gentle slopes

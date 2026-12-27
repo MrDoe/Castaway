@@ -45,6 +45,12 @@ struct MicroOccluder {
     glm::vec3 aabbMax { 0.f };
     // false for objects that move: their shadow must not be baked in place
     bool castsBaked = true;
+    // it darkens the ground close under and inside it (hollowShade) without a sun shadow: a hull
+    // on the sea bed, where the light is scattered
+    bool closes = false;
+    // "decor" in world.json: seen but not felt - what carries weight there is
+    // other geometry (the bench trunk over its voxel core).
+    bool decor = false;
 };
 
 // Does a micro object occlude this sun ray? 0 = occluded, 1 = clear.
@@ -159,6 +165,22 @@ struct SurfelParams {
     // whole feature is a no-op (the bake is then bit-identical to before).
     const std::vector<MicroOccluder>* microOccluders = nullptr;
     bool lodRings = false;
+    // Flatness-gated LOD merging (needs lodRings): a block merges only when
+    // its members form ONE plane — coherent normals (resultant >= 0.985) and
+    // centres within RMS/Chebyshev bounds of the mean-normal plane — else its
+    // members ride UNMERGED inside the ring run (the ring stays one draw, it
+    // just keeps base disks where merging would smear a cliff, a step or two
+    // parallel sheets). The merged radius also drops its historical 0.5 m cap
+    // (which under-covers blocks whose spread+meanR exceeds it — only safe
+    // at 4x4 today) for max(spread+meanR, 1.4*s*0.72): the covering radius
+    // plus a scale-free floor, so band coverage stays level-independent.
+    // Off = the legacy merge-everything rings, bit-exact. The app enables it
+    // (VF_LOD_FLAT=0 disables).
+    bool lodFlat = false;
+    // Third ring: 8x8x8 blocks (lod3Range). Only meaningful with lodFlat —
+    // the legacy radius cap would under-cover an 8x8 plane block — so the
+    // app gates it on lodFlat (VF_LOD3=0 disables). Default OFF.
+    bool lodRing3 = false;
     // Material-split LOD merging: a merged block emits a second surfel for
     // its dominant minority material (>=25% of members, >=2 cells) so
     // material borders (shorelines, snow/rock lines) stay readable at LOD
@@ -378,6 +400,10 @@ struct SurfelSet {
     // object-only chunks keep empty ranges (draw-time fallback to base).
     std::vector<uint32_t> lod1Range, lod2Range;
     size_t lod1Count = 0, lod2Count = 0;
+    // lod3 (8x8x8 blocks, only when params.lodRing3): same layout, appended
+    // after lod2. Empty otherwise.
+    std::vector<uint32_t> lod3Range;
+    size_t lod3Count = 0;
     // Per-chunk object presence (GRID_N^3 flags): 1 when the chunk contains at
     // least one object-field surface surfel. The renderer keeps micro-detail
     // visible farther out for these chunks (foliage/props read as blobs when

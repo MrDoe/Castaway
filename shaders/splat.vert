@@ -31,6 +31,7 @@ layout(push_constant) uniform PC {
     vec4 sunDir;
     vec4 misc; // x=renderFlags, y=animTime, z=tonemapLook, w=exposure
 } pc;
+#include "mirror_cut.glsl"
 
 // quad extent mirror of the fragment UBO (z lane); flushed per record.
 layout(std140, set = 0, binding = 3) uniform SplatUBO {
@@ -160,7 +161,8 @@ void main()
         rU = rV = 2.0 * h;
         soft = 0.0;
     }
-    if (facing < 0.0 && sp.uSplat.w < 0.5 && sp.uSplat.x < 0.5 && !thinShell)
+    if ((facing < 0.0 && sp.uSplat.w < 0.5 && sp.uSplat.x < 0.5 && !thinShell) ||
+        beforeMirror(c) <= 0.0)
         q = c;
 
     vCenter = c;

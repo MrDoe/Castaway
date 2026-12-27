@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 // The walking body of game mode: an upright box that falls, walks, climbs
 // steps, jumps and swims against a point solidity predicate (the same oracle
 // the fly camera uses, see voxel/collision.hpp). It knows nothing about the
@@ -12,6 +13,8 @@
 
 #include <glm/glm.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace vf::game {
@@ -27,6 +30,8 @@ struct PlayerParams {
     float stepHeight = 0.45f; // climbed without jumping
     float waterLevel = -0.9f;
     float diveSpeed = 2.0f;   // m/s down or up below the surface
+    float maxDive = 0.f;      // how far under the surface the feet can go (m, 0 = no limit)
+    float swimLimit = 0.f;    // a swimmer stays within this of x = 0 and z = 0 (m, 0 = no limit)
 };
 
 // A trunk the player can go up (a palm). `base` is its foot, `radius` its
@@ -85,5 +90,210 @@ struct Player {
     bool unstick(const vf::voxel::SolidTest& solid, const PlayerParams& p,
                  float maxRise = 12.f);
 };
+
+// The first-person closeness - a kiss, a hug, an arm round her shoulders - as
+// pure pose math (app/game/game_update.cpp owns the timer and measures her
+// eyes every frame). `u` is the elapsed fraction of the whole shot: in to her
+// with the hands going to her, held, and back to exactly the starting view.
+// yaw/pitch follow core/camera's convention (forward = (cos p * cos y, sin p,
+// cos p * sin y)); lengths are metres on a person of her size.
+enum class StageKind { Kiss, Hug, Arm, Bed };
+
+inline StageKind stageKindOf(const std::string& name)
+{
+    return name == "hug" ? StageKind::Hug : name == "arm" ? StageKind::Arm
+         : name == "bed" ? StageKind::Bed : StageKind::Kiss;
+}
+
+struct KissShot {
+    glm::vec3 pos { 0.f };
+    float yaw = 0.f, pitch = 0.f, roll = 0.f;
+    float close = 0.f; // 0 = the game's own lens, 1 = the close one (kKissTanHalf)
+    float hands = 0.f; // how far his hands are with her
+    float lids = 0.f;  // how far her eyes are closed
+    float lean = 0.f;  // how far she leans her head to him (radians, + toward him)
+    float smile = 0.f; // how much she smiles
+    float back = 0.f;  // the hug: from cheek to cheek (0) to leaning back to see her (1)
+    glm::vec3 standAt { 0.f }; // the bed: where his eyes are once he is up again beside it
+};
+
+// The close lens: tan of half its vertical angle. This near, the wide one of
+// the game would swell her nose and shrink her ears.
+inline constexpr float kKissTanHalf = 0.25f;
+
+// His arm round her: how far her head goes over to him (radians, KissShot::lean).
+inline constexpr float kArmLean = 0.24f;
+
+// Seated, his eyes stand this far before his neck (m), whichever way he looks.
+inline constexpr float kNeckToEyes = 0.20f;
+
+// Seated on the ground his shoulders are close under his eyes. Looking steeply
+// down beside himself he leans his head out over them, or the view would stand
+// in his shirt: how far out and up his eyes go (m), `side` being how far he has
+// turned from where he sits and `pitch` how far he looks down (radians).
+inline float leanOverShoulder(float side, float pitch)
+{
+    return 0.10f * glm::smoothstep(0.45f, 1.1f, std::abs(side)) * (1.f - glm::smoothstep(-0.95f, -0.4f, pitch));
+}
+
+// How long each lasts (s).
+inline float stageSeconds(StageKind k)
+{
+    return k == StageKind::Kiss ? 6.5f : k == StageKind::Hug ? 6.0f : k == StageKind::Bed ? 15.f : 7.0f;
+}
+
+// `eyes` is the middle between her eyes, `facing` the way her face looks, `lap` how far
+// she has lain down with her head on his lap.
+inline KissShot kissShotPose(float u, const glm::vec3& fromPos, float fromYaw, float fromPitch,
+                             const glm::vec3& eyes, const glm::vec3& facing = glm::vec3(0.f),
+                             StageKind kind = StageKind::Kiss,
+                             const glm::vec3& herUp = glm::vec3(0.f, 1.f, 0.f), bool seated = false,
+                             bool hers = false, float lap = 0.f)
+{
+    u = std::clamp(u, 0.f, 1.f);
+    const auto smoother = [](float x) {
+        x = std::clamp(x, 0.f, 1.f);
+        return x * x * x * (x * (x * 6.f - 15.f) + 10.f);
+    };
+    const auto during = [&](float in0, float in1, float out0, float out1) {
+        return smoother((u - in0) / (in1 - in0)) * (1.f - smoother((u - out0) / (out1 - out0)));
+    };
+    KissShot s;
+    // her face, flat: the way it looks and its left (the view's right, facing her)
+    glm::vec3 ahead(facing.x, 0.f, facing.z);
+    glm::vec3 toEnd = fromPos - eyes;
+    toEnd.y = 0.f;
+    toEnd = glm::length(toEnd) > 1e-4f ? glm::normalize(toEnd) : glm::vec3(0.f, 0.f, 1.f);
+    ahead = glm::length(ahead) > 1e-4f ? glm::normalize(ahead) : toEnd;
+    // in front of her face, though never round to the far side of her
+    const float side = std::atan2(toEnd.x * ahead.z - toEnd.z * ahead.x,
+                                  toEnd.x * ahead.x + toEnd.z * ahead.z);
+    const float turn = std::clamp(side, -0.9f, 0.9f);
+    toEnd = { toEnd.x * std::cos(turn) - toEnd.z * std::sin(turn), 0.f,
+              toEnd.x * std::sin(turn) + toEnd.z * std::cos(turn) };
+    if (kind == StageKind::Bed || seated)
+        toEnd = ahead; // face to face, wherever he stood; or both looking the same way
+    const glm::vec3 left = glm::normalize(glm::cross(glm::vec3(0.f, 1.f, 0.f), toEnd));
+    glm::vec3 endPos, aim;
+    float endRoll = 0.f;
+    if (kind == StageKind::Kiss) {
+        s.close = during(0.f, 0.24f, 0.80f, 1.f);
+        s.hands = during(0.06f, 0.26f, 0.80f, 0.95f);
+        s.lids = during(0.43f, 0.50f, 0.74f, 0.80f);
+        const float near = during(0.26f, 0.46f, 0.76f, 0.90f); // from the look to the kiss
+        // her whole face first, then brow to nose
+        aim = eyes + glm::vec3(0.f, glm::mix(-0.004f, 0.018f, near), 0.f);
+        endPos = aim + toEnd * glm::mix(0.42f, 0.31f, near);
+        endRoll = glm::mix(0.12f, 0.27f, near); // the head leans to one side
+        s.lean = 0.f;
+    } else if (kind == StageKind::Hug) {
+        // past her face to beside it, looking over her shoulder at her back
+        s.close = 0.f;
+        s.hands = during(0.12f, 0.34f, 0.80f, 0.95f);
+        s.lids = during(0.30f, 0.40f, 0.80f, 0.88f);
+        s.lean = 0.30f * during(0.22f, 0.40f, 0.78f, 0.92f);
+        s.smile = 0.55f * during(0.05f, 0.25f, 0.85f, 1.f);
+        // then he leans back, his hands at her waist, and looks at her
+        s.back = during(0.52f, 0.66f, 0.86f, 0.98f);
+        s.lids *= 1.f - s.back;
+        s.lean *= 1.f - s.back;
+        s.close = 0.6f * s.back;
+        endPos = glm::mix(eyes - left * 0.20f - toEnd * 0.13f + glm::vec3(0.f, 0.09f, 0.f),
+                          eyes + toEnd * 0.40f + glm::vec3(0.f, 0.03f, 0.f), s.back);
+        aim = glm::mix(eyes + left * 0.04f - toEnd * 0.62f - glm::vec3(0.f, 0.50f, 0.f),
+                       eyes - glm::vec3(0.f, 0.10f, 0.f), s.back);
+        endRoll = -0.10f * (1.f - s.back);
+    } else if (kind == StageKind::Bed) {
+        // Getting into bed as a person does: he steps to the bed's side, sits
+        // on its edge with his back to her, lies back beside her and turns
+        // his face to hers; at the end he sits up again and stands beside
+        // the bed. She lies facing the room, so the edge is the way she looks
+        // (`toEnd`), half a metre past where his head goes; he sits a metre
+        // toward the foot (her up, lying, points to the headboard: beside a
+        // bed's head there is mostly a night table) and stands up a step back
+        // in the room, clear of where she gets out after him. Standing, his
+        // eyes keep the height they had; sitting on the mattress, 0.45 m lower.
+        s.close = 0.f;
+        s.lids = 0.85f * during(0.55f, 0.68f, 0.90f, 0.97f);
+        s.smile = 0.6f * during(0.30f, 0.42f, 0.86f, 0.95f);
+        glm::vec3 head(herUp.x, 0.f, herUp.z);
+        head = glm::length(head) > 1e-3f ? glm::normalize(head) : glm::vec3(0.f);
+        const glm::vec3 lie = eyes + toEnd * 0.34f;
+        const glm::vec3 sit = glm::vec3(lie.x, fromPos.y - 0.45f, lie.z) + toEnd * 0.55f - head * 1.0f;
+        const glm::vec3 stand = glm::vec3(lie.x, fromPos.y, lie.z) + toEnd * 1.4f - head * 2.0f;
+        s.standAt = stand;
+        const float walk = smoother(u / 0.12f);
+        const float down = smoother((u - 0.12f) / 0.08f) * (1.f - smoother((u - 0.92f) / 0.08f));
+        const float lying = smoother((u - 0.20f) / 0.12f) * (1.f - smoother((u - 0.82f) / 0.10f));
+        const glm::vec3 up0 = glm::mix(fromPos, stand, walk);
+        s.pos = glm::mix(glm::mix(up0, sit, down), lie, lying);
+        // a small dip of the head with each step on the way over
+        s.pos.y -= 0.025f * std::abs(std::sin(u / 0.12f * 3.f * 3.14159265f)) * (u < 0.12f ? 1.f : 0.f);
+        // where he looks: her, on the way to the bed; the room, sitting on its
+        // edge (a little down, at his feet); her face again, lying
+        const auto yawPitch = [](const glm::vec3& d) {
+            return glm::vec2(std::atan2(d.z, d.x), std::atan2(d.y, std::hypot(d.x, d.z)));
+        };
+        const glm::vec2 atHer = yawPitch(eyes - s.pos);
+        const glm::vec2 room = yawPitch(toEnd * 2.f - glm::vec3(0.f, 0.9f, 0.f));
+        const glm::vec2 from(fromYaw, fromPitch);
+        const auto turnTo = [](glm::vec2 a, glm::vec2 b, float t) {
+            return glm::vec2(a.x + std::remainder(b.x - a.x, 6.28318531f) * t, glm::mix(a.y, b.y, t));
+        };
+        // (lying down he turns from the room back to her; getting up, the other way;
+        // standing again he looks at her in the bed)
+        const glm::vec2 v = turnTo(turnTo(from, atHer, smoother(u / 0.08f)), room, down * (1.f - lying));
+        s.yaw = v.x;
+        s.pitch = v.y;
+        // his head on the pillow: up is toward the headboard, as hers
+        const glm::vec3 f(std::cos(s.pitch) * std::cos(s.yaw), std::sin(s.pitch),
+                          std::cos(s.pitch) * std::sin(s.yaw));
+        const glm::vec3 r = glm::normalize(glm::cross(f, glm::vec3(0.f, 1.f, 0.f)));
+        const glm::vec3 uu = glm::cross(r, f);
+        s.roll = lying * std::atan2(-glm::dot(herUp, r), glm::dot(herUp, uu));
+        return s;
+    } else {
+        // beside her, both looking the way she does, his right arm round her
+        // shoulders; she in his view to the right
+        // (`hers`: she leans over first, and then his arm goes round her)
+        s.close = 0.f;
+        s.hands = hers ? during(0.24f, 0.44f, 0.82f, 0.96f) : during(0.12f, 0.34f, 0.82f, 0.96f);
+        s.lean = kArmLean * (hers ? during(0.03f, 0.24f, 0.80f, 0.94f) : during(0.25f, 0.42f, 0.80f, 0.94f));
+        s.smile = 0.7f * during(0.10f, 0.30f, 0.86f, 1.f);
+        if (seated) { // side by side: he stays where he sits, and sees her and the fire
+            // (his head gives way to hers a little)
+            const glm::vec3 neck = fromPos - kNeckToEyes * glm::vec3(std::cos(fromYaw), 0.f, std::sin(fromYaw));
+            const glm::vec3 off(neck.x - eyes.x, 0.f, neck.z - eyes.z);
+            const glm::vec3 away = left * (glm::dot(off, left) > 0.f ? 1.f : -1.f);
+            // down at her, and at their hands on his knee
+            aim = glm::mix(eyes, neck + toEnd * 0.65f - glm::vec3(0.f, 0.62f, 0.f), 0.55f);
+            // (`lap`: her head lies on his lap, and he looks down at her face)
+            aim = glm::mix(aim, eyes, std::clamp(lap, 0.f, 1.f));
+            const glm::vec3 to(aim.x - neck.x, 0.f, aim.z - neck.z);
+            endPos = neck + kNeckToEyes * glm::normalize(to + 1e-4f * toEnd) + away * 0.05f +
+                     glm::vec3(0.f, 0.03f, 0.f) +
+                     std::clamp(lap, 0.f, 1.f) * (0.26f * toEnd - glm::vec3(0.f, 0.05f, 0.f)); // (bent over her, past his own collar)
+            // her eyes close as she lies there, and she smiles to herself
+            s.lids = hers ? during(0.24f, 0.32f, 0.78f, 0.86f) : during(0.42f, 0.50f, 0.78f, 0.86f);
+            s.smile *= 0.4f;
+        } else {
+            endPos = eyes + left * 0.33f - toEnd * 0.05f + glm::vec3(0.f, 0.08f, 0.f);
+            aim = eyes + toEnd * 0.30f - left * 0.02f - glm::vec3(0.f, 0.14f, 0.f);
+        }
+    }
+    const float travel = kind == StageKind::Kiss ? s.close : during(0.f, 0.26f, 0.80f, 1.f);
+    s.pos = glm::mix(fromPos, endPos, travel);
+    // the look finds her eyes early on the way in, and stays until he is off again
+    const float look = during(0.f, 0.11f, 0.88f, 1.f);
+    const glm::vec3 target = glm::mix(eyes, aim, kind == StageKind::Kiss ? 1.f : travel);
+    const glm::vec3 d = target - s.pos;
+    s.yaw = fromYaw + std::remainder(std::atan2(d.z, d.x) - fromYaw, 6.28318531f) * look;
+    s.pitch = glm::mix(fromPitch, std::atan2(d.y, std::hypot(d.x, d.z)), look);
+    s.roll = travel * endRoll;
+    // A breath of sway while held close (never while travelling).
+    s.pos.y += 0.0015f * std::sin(u * 25.f) * s.hands * travel;
+    s.yaw += 0.003f * std::sin(u * 19.f + 1.3f) * s.hands * travel;
+    return s;
+}
 
 } // namespace vf::game

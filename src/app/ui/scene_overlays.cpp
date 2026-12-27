@@ -29,7 +29,7 @@ void App::drawSceneOverlays()
             const vf::Camera& cam = m_camera;
             const glm::ivec2 fb((int)ImGui::GetIO().DisplaySize.x,
                                 (int)ImGui::GetIO().DisplaySize.y);
-            const float tanHalf = tanHalfFov60();
+            const float tanHalf = viewTanHalfFov();
             const ImU32 col = ImGui::GetColorU32(ImVec4(0.3f, 0.9f, 0.4f, 0.85f));
             const ImU32 jointCol = ImGui::GetColorU32(ImVec4(0.9f, 0.9f, 0.3f, 0.95f));
             for (size_t i = 0; i < b->rig.bones.size(); ++i) {
@@ -223,6 +223,7 @@ void App::drawSceneOverlays()
                         ImGui::GetColorU32(kAccent), m_selectedLayer.c_str());
     }
 
+    studioRefDrawPoints();
     drawHotkeyBar();
 }
 
@@ -245,6 +246,8 @@ void App::drawHotkeyBar()
     ImGuiIO& io = ImGui::GetIO();
     if (io.DisplaySize.x < 420.0f || io.DisplaySize.y < 200.0f)
         return; // too small to place legibly (headless/offscreen sizes)
+    if (m_studio.active)
+        return; // the studio's dock lies where the bar would
 
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     // This ImGui version exposes the default font as Fonts[0] / ImFontDefault -
