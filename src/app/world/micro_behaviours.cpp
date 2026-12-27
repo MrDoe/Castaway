@@ -364,8 +364,8 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
         smileWant = vf::game::sophiaSmiles(smileWant, m_game.state.her.spirit, m_sophiaSmileSince);
     }
     static const char* const smileHook = getenv("VF_TEST_SOPHIA_SMILE");
-    if (m_game.active && m_game.staging) { // the kiss: a calm face
-        smileWant = m_game.shot.smile;
+    if (m_game.active && m_game.staging) { // the kiss: a calm face (and no smile while she despairs)
+        smileWant = vf::game::sophiaSmiles(m_game.shot.smile, m_game.state.her.spirit, 0.f);
         // (she looks up again when they talk)
         const bool open = m_game.stagingKind == vf::game::StageKind::Arm && (hers || m_game.chatting || m_game.talkLine);
         lid = std::min(lid, 1.f - m_game.shot.lids * (open ? 0.3f : 1.f));

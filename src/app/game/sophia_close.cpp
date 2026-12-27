@@ -127,8 +127,8 @@ void App::gameStageStart(vf::game::StageKind kind, const std::string& layerFile,
     g.stagingBehaviour = behaviour;
     if (behaviour != m_sophiaMicro)
         return;
-    if (kind == vf::game::StageKind::Hug) { // it is what she needed
-        g.state.her.spirit = std::max(g.state.her.spirit, 0.75f);
+    if (kind == vf::game::StageKind::Hug) { // it is what she needed: comforted, not merry
+        g.state.her.spirit = std::max(g.state.her.spirit, 0.5f);
         sophiaNoteEvent("he held you in his arms when you were desperate, and it helped");
         sophiaRegardNote("comfort", "(he held her)");
     } else if (kind == vf::game::StageKind::Kiss) {

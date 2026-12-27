@@ -192,7 +192,7 @@ inline KissShot kissShotPose(float u, const glm::vec3& fromPos, float fromYaw, f
         s.hands = during(0.12f, 0.34f, 0.80f, 0.95f);
         s.lids = during(0.30f, 0.40f, 0.80f, 0.88f);
         s.lean = 0.30f * during(0.22f, 0.40f, 0.78f, 0.92f);
-        s.smile = 0.55f * during(0.05f, 0.25f, 0.85f, 1.f);
+        // (no smile: she is in despair when she lets him hold her)
         // then he leans back, his hands at her waist, and looks at her
         s.back = during(0.52f, 0.66f, 0.86f, 0.98f);
         s.lids *= 1.f - s.back;
