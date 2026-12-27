@@ -68,13 +68,13 @@ struct alignas(16) MicroWorldRow {
     // SEGMENT and JOINT never change, and the gait rewrites only their
     // rotations.
     float bones[4];
-    // 32 slots (kMicroMaxInfluences): a quadruped rig is spine, 4 legs, a
+    // 40 slots (kMicroMaxBones): a quadruped rig is spine, 4 legs, a
     // neck CHAIN of three links, the tail and a lower leg (knee or hock)
-    // per leg = 13 bones; a biped GLB adds arms, feet and knee helpers on
-    // top. A short table silently drops the bones above the cut - and every
+    // per leg = 13 bones; a biped GLB adds arms, feet, knee helpers, hands and
+    // ten finger joints a hand. A short table silently drops the bones above the cut - and every
     // bone index above it, including the parents the shader composes, would
     // name the wrong bone.
-    MicroBoneRow bone[vf::voxel::kMicroMaxInfluences];
+    MicroBoneRow bone[vf::voxel::kMicroMaxBones];
     // Studio reference projection (studio_reference.cpp): the rest position
     // (aPos) -> homogeneous picture pixel rows and info = (mix, camera xyz).
     // Mirrors the tail of MicroWorld in shaders/micro_rig.glsl.
@@ -83,7 +83,7 @@ struct alignas(16) MicroWorldRow {
     float refRow2[4];
     float refInfo[4];
 };
-static_assert(sizeof(MicroWorldRow) == 3312 + 64, "std140 slot size");
+static_assert(sizeof(MicroWorldRow) == 240 + 96 * vf::voxel::kMicroMaxBones + 64, "std140 slot size");
 
 // The middle of a world's box where it stands now: turned, moved, carried along.
 inline glm::vec3 posedCentre(const MicroWorldRow& r)

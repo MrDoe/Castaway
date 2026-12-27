@@ -82,7 +82,7 @@ struct MicroWorld {
     // world table - their segments and joints never change, and the gait
     // rewrites only their rotations.
     vec4 bones;
-    MicroBone bone[32]; // = MICRO_MAX_INFLUENCES
+    MicroBone bone[40]; // = kMicroMaxBones (src/voxel/micro_rig.hpp)
     // The studio's REFERENCE PROJECTION (studio_reference.cpp): the three rows
     // of the map from the REST vertex (aPos) to homogeneous picture pixels,
     // and info = (mix, rest-world camera xyz). mix 0 = off. Mirrors the tail

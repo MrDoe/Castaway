@@ -1775,7 +1775,8 @@ public:
     bool sophiaBesideHim(glm::vec3 feet, float within);
     void sophiaTourTick(float dt);
     bool sophiaTourSteer(size_t micro, vf::voxel::MicroBehaviour& b, float dt);
-    void sophiaStance(vf::voxel::MicroBehaviour& b, float dt);
+    void sophiaStance(vf::voxel::MicroBehaviour& b, float dt); // standing about (sophia_stand.cpp)
+    const vf::voxel::MicroClip* sophiaStandNext();
     bool sophiaSynthesize(const std::string& text, const vf::game::SophFeelDef& feel, const std::string& tag,
                           std::string& wavPath, std::string& err, const std::function<bool()>& stale);
     // The barn bed: rest alone, or sleep beside her once close.
@@ -1836,7 +1837,8 @@ public:
     void sophiaErrandStart(const vf::game::SophActionDef& a);
     void sophiaTakeTool(const vf::game::SophActionDef& a);
     void sophiaToolBack();
-    void sophiaAimBlow(const vf::game::SophActionDef& a, const glm::vec3& hand, glm::vec3& haft,
+    void sophiaAxeHands(vf::voxel::MicroBehaviour& b, float dt); // both on the haft
+    void sophiaAimBlow(const vf::game::SophActionDef& a, glm::vec3& hand, glm::vec3& haft,
                        glm::vec3& side) const;
     void sophiaCarryArm(vf::voxel::MicroBehaviour& b, float dt);
     void sophiaHands(vf::voxel::MicroBehaviour& b, float loudness, float dt); // her gestures in a talk

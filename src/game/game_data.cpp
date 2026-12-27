@@ -1739,11 +1739,12 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             }
             if (const Json* grip = o.find("grip")) {
                 a.hasGrip = vec3Of(*grip, "at", a.gripAt) && vec3Of(*grip, "turn", a.gripTurn);
-                if (!a.hasGrip) {
-                    err = "sophia action '" + a.id + "': grip needs at and turn, [x,y,z] each";
+                if (!a.hasGrip && (grip->find("at") || grip->find("turn") || !grip->find("hand"))) {
+                    err = "sophia action '" + a.id + "': grip needs at and turn, [x,y,z] each, or only the hand's clip";
                     return false;
                 }
                 a.gripHand = text(*grip, "hand");
+                a.gripLeft = text(*grip, "left");
             }
             a.sets = text(o, "sets");
             a.then = text(o, "then");
@@ -1857,15 +1858,38 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
                     s.say = text(*st, "say");
                     s.without = text(*st, "without");
                     s.clip = text(*st, "clip");
+                    s.eyes = float(number(*st, "eyes", s.eyes));
                     s.she = text(*st, "she");
                     s.you = text(*st, "you");
                     s.inBed = text(*st, "inBed");
                     s.woken = text(*st, "woken");
                     s.wokenSay = text(*st, "wokenSay");
-                    good = good && s.below > 0.f && s.below < 1.f;
+                    good = good && s.below > 0.f && s.below < 1.f && std::abs(s.eyes) <= 0.6f;
                 }
             if (!good) {
-                err = "sophia body: its minutes are over 0, and a state's `below` lies between 0 and 1";
+                err = "sophia body: its minutes are over 0, a state's `below` lies between 0 and 1, its `eyes` between -0.6 and 0.6";
+                return false;
+            }
+        }
+        if (const Json* o = soph->find("stands")) {
+            SophStandsDef& s = d.sophiaStands;
+            const auto way = [](const Json& w) {
+                return SophStandDef { text(w, "clip"), float(number(w, "spirit", 0.f)) };
+            };
+            bool good = true;
+            for (const Json& w : list(*o, "ways")) {
+                s.ways.push_back(way(w));
+                good = good && !s.ways.back().clip.empty();
+            }
+            const std::vector<Json>& every = list(*o, "every");
+            if (every.size() == 2)
+                s.every = { float(every[0].num(0)), float(every[1].num(0)) };
+            if (const Json* w = o->find("waiting"))
+                s.waiting = way(*w);
+            s.waitSeconds = float(number(*o, "waitSeconds", s.waitSeconds));
+            if (!good || s.ways.empty() || every.size() == 1 || every.size() > 2 || !(s.every.x > 2.f) ||
+                s.every.y < s.every.x || !(s.waitSeconds > 0.f)) {
+                err = "sophia stands: `ways` each name a clip, `every` is [least, most] seconds over 2, `waitSeconds` over 0";
                 return false;
             }
         }

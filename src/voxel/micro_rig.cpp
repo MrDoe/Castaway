@@ -894,7 +894,7 @@ std::vector<std::string> validateRig(const MicroRig& rig)
 {
     std::vector<std::string> issues;
     if (rig.bones.empty()) { issues.push_back("rig has no bones"); return issues; }
-    if (rig.bones.size() > size_t(kMicroMaxInfluences)) issues.push_back("bone count " + std::to_string(rig.bones.size()) + " exceeds shader cap of " + std::to_string(kMicroMaxInfluences));
+    if (rig.bones.size() > size_t(kMicroMaxBones)) issues.push_back("bone count " + std::to_string(rig.bones.size()) + " exceeds shader cap of " + std::to_string(kMicroMaxBones));
     for (size_t i = 0; i < rig.bones.size(); ++i) {
         const auto& b = rig.bones[i];
         if (b.parent >= (int)i && b.parent != -1) issues.push_back("bone " + std::to_string(i) + " has parent >= index (must come before)");

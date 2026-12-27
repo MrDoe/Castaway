@@ -125,7 +125,9 @@ void main()
 {
     const int w = int(pc.b.z + 0.5);
     vec3 restPos = aPos;
-    vFold = aSmile.w * uFace[w * kFaceRows + 6].x * uFace[w * kFaceRows + 6].x; // (the folds come late)
+    // (with the smile itself: a light one rounds the cheeks too. The shade 1.5 times what a photo
+    // has: the daylight and the film curve take that much of it again)
+    vFold = aSmile.w * uFace[w * kFaceRows + 6].x * (aSmile.w < 0.0 ? 1.5 : 1.0);
     vFlameWide = 0.0;
     vHemi = uFace[w * kFaceRows + 7].yzw;
     mat3 eyeTurn = mat3(1.0);
@@ -168,7 +170,7 @@ void main()
         const float parted = smoothstep(0.42, 0.95, smile);
         if (parted > 0.0 && aFace.w > 0.002 && aFace.w < 0.2)
             restPos.y += (aFace.w * 255.0 - 25.0) / 24.0 * kPartReach * parted;
-        const float jawOpen = f0.x + 0.085 * parted;
+        const float jawOpen = f0.x + 0.078 * parted;
         if (eyeLR > 0.0 && eyeRR > 0.0) {
             const vec3 lat = normalize(eyeR - eyeL);
             // A negative radius: the file paints the lower jaw itself

@@ -161,6 +161,7 @@ struct MicroBehaviour {
     // override the gait. Empty = the gait drives the bones. Set from the
     // manifest's "pose" field or by an MCP pose command.
     std::vector<glm::mat3> poseRot;
+    glm::vec3 poseOffset { 0.f }; // the body with it, in metres, as a clip's body offset
     bool poseActive = false;
 
     // A CLIP: a recorded motion primitive. When set and active, it drives

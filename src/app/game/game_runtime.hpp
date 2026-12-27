@@ -14,6 +14,7 @@
 #include "game/settings.hpp"
 #include "game/sophia_intent.hpp"
 #include "voxel/prop_track.hpp"
+#include "voxel/micro_clip.hpp"
 
 #include <array>
 #include <atomic>
@@ -99,6 +100,7 @@ struct SophiaMind {
     float fist = 0.f;           // how far her hand is closed round what she holds (0..1)
     std::string fistWant;       // the clip that closes it now (empty = it opens)
     std::string fistClip;       // the one it is closed by
+    std::string fistLeft;       // the one that closes her left hand, as far as both are on the axe
     float cob = -1.f;           // s since her hand went out for the cob he gives her; < 0 none
     float cobPause = 0.f;       // s it rests before the next bite, while she speaks
     float t = 0.f;              // time at work
@@ -109,6 +111,10 @@ struct SophiaMind {
     bool holdsHis = false;
     int logsLeft = 0, split = 0;
     float armLoad = 0.f;        // how far her arm is bent round the logs she carries
+    bool axeReady = false;      // she stands at the block, the axe before her in both hands
+    float axeBoth = 0.f;        // how far both are on it, and where it is then: the end of
+    glm::vec3 axeEnd { 0.f };   // its haft and its turn, in her own frame
+    glm::mat3 axeTurn { 1.f };
     // Her hands and her nearness in a talk (sophia_hands.cpp).
     std::string saying;         // her last sentence of a talk
     std::string gesture;        // what her hands do now (empty: nothing)
@@ -169,6 +175,16 @@ struct SophiaMind {
     float away = 0.f;           // how long he has been out of earshot
     float wave = 0.f;           // seconds of a raised hand left
     float breath = 0.f, look = 0.f; // standing about: breathing clock, head turn
+    struct Stand {              // ... and in which way (sophia_stand.cpp)
+        const vf::voxel::MicroClip* now = nullptr;
+        const vf::voxel::MicroClip* was = nullptr; // the one before, until `mix` is 1
+        float t = 0.f, mix = 1.f;
+        float into = 0.f;       // how far she is in it since her last step (0..1)
+        float left = 0.f;       // s until she shifts to another
+        float waits = 0.f;      // s she has stood there for him
+        bool impatient = false; // for so long that it shows
+        std::string only;       // the test console keeps her in this one (empty: it does not)
+    } stand;
     float callIn = 20.f;        // s until she next calls him from afar
     std::string calling;        // what she calls, for as long as it is the last she said
     float talkIn = 25.f;        // until she next thinks of saying something
@@ -199,6 +215,7 @@ struct SophiaMind {
     std::set<std::string> toldWithout; // what she has told him about, until it is over
     float showIn = 12.f, showFor = 0.f;
     const void* showClip = nullptr;
+    float showEyes = 0.f; // where her eyes are meanwhile (SophStateDef::eyes)
     size_t chatSeen = 0;        // lines of chatLog already in GameState::sophiaUnread
     size_t reading = 0;         // of those, how many the model is making facts of
     float memoryIn = 0.f;       // s until it may be asked for that (again)

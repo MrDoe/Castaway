@@ -341,6 +341,7 @@ add_executable(voxelforge
     src/app/game/sophia_hands.cpp
     src/app/game/sophia_bag.cpp
     src/app/game/sophia_body.cpp
+    src/app/game/sophia_stand.cpp
     src/app/game/sophia_close.cpp
     src/app/game/player_work.cpp
     src/app/game/game_chat.cpp src/app/game/game_voice.cpp

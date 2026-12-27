@@ -998,6 +998,7 @@ void MicroBehaviour::animateBones()
         if (localRot.size() != rig.bones.size())
             localRot.resize(rig.bones.size(), glm::mat3(1.f));
         footDrop = 0.f; // straight legs: the last step's sink is over
+        bodyOffset = poseOffset;
         composeBones(localRot);
         return;
     }

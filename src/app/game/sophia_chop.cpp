@@ -11,6 +11,7 @@
 #include <cctype>
 #include <cmath>
 #include <glm/gtc/quaternion.hpp>
+#include <spdlog/spdlog.h>
 
 #include "voxel/arm_reach.hpp"
 
@@ -24,7 +25,12 @@ constexpr float kStroke = 0.78f; // s into her swing (sophia_chop.anim): the bla
 constexpr float kPutLog = 0.7f;  // s she takes to set the next log up,
 constexpr float kAim = 0.5f;     // and until she raises the axe
 constexpr float kLogHeight = 0.3f; // m, of chopping.round
-constexpr float kEdgeAhead = 0.37f; // rad: the axe's edge off its haft, seen from the grip
+constexpr float kGrip = 0.12f;      // m up the haft: where the axe is held from,
+constexpr float kEdge = 0.55f;      // m further up, and ahead of the haft: the middle of its edge
+constexpr float kEdgeOut = 0.205f;
+constexpr float kLowHand = 0.06f;   // m up the haft: her left hand; the right one slides above it
+constexpr float kArmsOut = 0.55f;   // m from between her shoulders to the axe at most: her elbows stay bent
+constexpr float kInFist = 0.034f;   // m from the middle of the haft to a palm closed round it
 
 const vf::game::SophActionDef* orderDef(const vf::game::GameData& d, const std::string& id)
 {
@@ -244,8 +250,9 @@ glm::mat4 App::sophiaLoadAt(const vf::voxel::MicroBehaviour& b) const
 }
 
 // Her wrists let the axe go down on the log: the haft and the way across it, as
-// her arms alone would hold them, turned so that the edge arrives there.
-void App::sophiaAimBlow(const vf::game::SophActionDef& a, const glm::vec3& hand, glm::vec3& haft,
+// her arms alone would hold them, turned so that the edge arrives there. `hand`,
+// where the axe is held from, moves as far as that takes.
+void App::sophiaAimBlow(const vf::game::SophActionDef& a, glm::vec3& hand, glm::vec3& haft,
                         glm::vec3& side) const
 {
     const SophiaMind& m = m_game.mind;
@@ -262,11 +269,76 @@ void App::sophiaAimBlow(const vf::game::SophActionDef& a, const glm::vec3& hand,
     const glm::vec3 to = glm::normalize(edge - hand);
     const glm::vec3 across = glm::normalize(glm::cross(glm::vec3(0.f, 1.f, 0.f), to));
     // (the edge is ahead of the haft's end, by this angle seen from her hands)
-    const glm::vec3 level = glm::mat3_cast(glm::angleAxis(-kEdgeAhead, across)) * to;
+    const glm::vec3 level = glm::mat3_cast(glm::angleAxis(-std::atan2(kEdgeOut, kEdge), across)) * to;
     const glm::vec3 flat = glm::dot(across, side) < 0.f ? -across : across;
     haft = glm::normalize(glm::mix(haft, level, w));
     side = glm::mix(side, flat, w);
     side = glm::normalize(side - haft * glm::dot(side, haft));
+    hand += w * (edge - to * std::hypot(kEdge, kEdgeOut) - hand);
+}
+
+// She has the axe in both hands at the block: her left one at the end of the
+// haft, the right one above it, near the head as she lifts it and sliding down
+// to the other as it falls. Her clip gives the way of her arms; the axe goes in
+// the middle between them, and then both hands go to it.
+void App::sophiaAxeHands(vf::voxel::MicroBehaviour& b, float dt)
+{
+    SophiaMind& m = m_game.mind;
+    const vf::game::SophActionDef* a = orderDef(m_game.data, m.order);
+    const bool both = a && a->logs > 0 && m.phase == Phase::Working && m.holds == a->uses && b.clip &&
+                      b.clipActive && b.clip->name == a->clip;
+    m.axeBoth = std::clamp(m.axeBoth + (both ? 4.f : -4.f) * dt, 0.f, 1.f);
+    if (!both) // (on the way out of it the axe stays in her right hand, where it is held from)
+        return;
+    m.fistLeft = a->gripLeft;
+    int fore[2] = { -1, -1 }; // her right one, her left one
+    for (size_t k = 0; k < b.rig.bones.size(); ++k)
+        if (b.rig.bones[k].name.rfind("forearm", 0) == 0)
+            fore[b.rig.bones[k].a.x >= b.rig.center.x ? 1 : 0] = int(k);
+    glm::vec3 right, left;
+    glm::mat3 unused;
+    if (fore[0] < 0 || fore[1] < 0 || !sophiaPalmAt(b, false, right, unused) || !sophiaPalmAt(b, true, left, unused))
+        return;
+    const glm::mat3 body = b.renderRot();
+    glm::vec3 haft(0.f), side(0.f), along(0.f); // along: the way her forearms point
+    for (const int k : fore) {
+        const glm::mat3 r = body * b.boneRot[size_t(k)];
+        haft += r * glm::normalize(glm::vec3(0.f, 0.25f, 1.f));
+        side += r[0];
+        along -= r[1];
+    }
+    haft = glm::normalize(haft);
+    side = glm::normalize(side - haft * glm::dot(side, haft));
+    // how far above her left hand the right one is, over the stroke
+    const float t = b.clip->length > 0.f ? std::fmod(b.clipTime, b.clip->length) : 0.f;
+    const auto ease = [](float x) { x = std::clamp(x, 0.f, 1.f); return x * x * (3.f - 2.f * x); };
+    const float apart = 0.27f + 0.08f * ease(t / 0.45f) - 0.22f * ease((t - 0.5f) / (kStroke - 0.5f)) +
+                        0.14f * ease((t - 1.05f) / 0.4f);
+    glm::vec3 chest(0.f);
+    for (const int k : fore) {
+        const size_t u = size_t(std::max(b.rig.bones[size_t(k)].parent, 0));
+        chest += 0.5f * b.toWorld(b.boneRot[u] * b.rig.bones[u].a + b.boneXform[u]);
+    }
+    const glm::vec3 out = 0.5f * (right + left) - chest;
+    const glm::vec3 middle = chest + out * std::min(1.f, kArmsOut * sophiaSize(b.scale) / std::max(glm::length(out), 1e-3f));
+    glm::vec3 hand = middle, axis = haft, across = side;
+    for (int i = 0; i < 3; ++i) { // (where it is held from depends on how it lies)
+        hand = middle + axis * (kGrip - kLowHand - 0.5f * apart);
+        axis = haft;
+        across = side;
+        sophiaAimBlow(*a, hand, axis, across);
+    }
+    const glm::mat3 axe(across, axis, glm::normalize(glm::cross(across, axis)));
+    const glm::vec3 end = hand - axis * kGrip;
+    m.axeTurn = glm::transpose(body) * axe;
+    m.axeEnd = b.toLocal(end);
+    // a fist round a haft: the palms from both sides, her knuckles on from the forearm,
+    // but never far from square to the haft
+    const float lies = std::clamp(std::atan2(glm::dot(along, axe[2]), glm::dot(along, axis)), 1.15f, 1.9f);
+    const glm::vec3 fingers = std::cos(lies) * axis + std::sin(lies) * axe[2];
+    const float w = ease(m.axeBoth);
+    sophiaHandTo(b, false, end + axis * (kLowHand + apart) - across * kInFist, fingers, across, w, { 0.8f, -0.6f, -0.1f });
+    sophiaHandTo(b, true, end + axis * kLowHand + across * kInFist, fingers, -across, w, { 0.8f, -0.6f, -0.1f });
 }
 
 // Her work at the block, this frame. True when all she brought is split.
@@ -281,10 +353,19 @@ bool App::sophiaChop(const vf::game::SophActionDef& a, vf::voxel::MicroBehaviour
         return true;
     const glm::vec3 at = chop.blocks[size_t(block)].pos;
     const auto lower = [&](float wait) {
-        if (m.working)
+        if (m.working || m.axeReady)
             b.startClip(nullptr);
-        m.working = false;
+        m.working = m.axeReady = false;
         m.beat = -wait;
+    };
+    // between two logs she stands there with the axe in both hands
+    const auto ready = [&] {
+        const glm::vec2 way(at.x - feet.x, at.z - feet.z);
+        if (m.axeReady || std::abs(std::remainder(std::atan2(way.x, way.y) - b.heading, 6.28318531f)) > 0.15f)
+            return;
+        b.startClip(swing);
+        b.clipPlaying = false;
+        m.axeReady = true;
     };
     const auto heard = [&](const char* sound) {
         g.audio.mixer()->playAt(sound, { at, 2.f, 30.f });
@@ -319,6 +400,7 @@ bool App::sophiaChop(const vf::game::SophActionDef& a, vf::voxel::MicroBehaviour
                 lower(0.f);
             return false;
         }
+        ready();
         if (g.splitT >= 0.f) { // the halves lie there for a moment
             m.beat = 0.f;
             return false;
@@ -335,9 +417,15 @@ bool App::sophiaChop(const vf::game::SophActionDef& a, vf::voxel::MicroBehaviour
         return false;
     }
     if (!m.working) {
-        if (m.beat < 0.f)
+        if (m.beat < 0.f) {
+            ready();
             return false;
-        b.startClip(swing);
+        }
+        if (m.axeReady)
+            b.clipPlaying = true;
+        else
+            b.startClip(swing);
+        m.axeReady = false;
         m.working = true;
         m.beat = 0.f;
         return false;

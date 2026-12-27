@@ -1233,7 +1233,7 @@ bool makeGlbActor(GlbModel model, float scale, GlbActor& out, std::string& err,
             for (size_t i = 0; i < m.joints.size(); ++i)
                 if (m.joints[i].parent == links[at])
                     links.push_back(int(i));
-        if (rig.bones.size() + links.size() - 1 > size_t(kMicroMaxInfluences))
+        if (rig.bones.size() + links.size() - 1 > size_t(kMicroMaxBones))
             continue;
         for (size_t at = 1; at < links.size(); ++at) {
             const int j = links[at];
@@ -1248,16 +1248,16 @@ bool makeGlbActor(GlbModel model, float scale, GlbActor& out, std::string& err,
             rig.bones[size_t(bone)].radius = 0.01f * scale;
         }
     }
-    if (rig.bones.size() > size_t(kMicroMaxInfluences)) {
+    if (rig.bones.size() > size_t(kMicroMaxBones)) {
         // Degrade instead of dropping the whole model: bones are appended
         // spine-first and helpers last (arms/feet/knees), and every parent
         // precedes its children, so truncating the tail keeps every kept
         // bone's parent valid. Joints of dropped bones lose their mapping
         // and fold to the nearest kept ancestor in the walk below.
         for (int& mp : mapped)
-            if (mp >= kMicroMaxInfluences)
+            if (mp >= kMicroMaxBones)
                 mp = -1;
-        rig.bones.resize(size_t(kMicroMaxInfluences));
+        rig.bones.resize(size_t(kMicroMaxBones));
     }
     // every other joint moves with the nearest bone above it
     for (size_t i = 0; i < m.joints.size(); ++i) {
@@ -1391,7 +1391,7 @@ std::vector<GlbGpuVertex> glbGpuVertices(const GlbActor& actor, glm::vec3 offset
         }
         if (!actor.rig.bones.empty()) {
             // two joints may fold into one bone: add them up
-            float w[kMicroMaxInfluences] = {};
+            float w[kMicroMaxBones] = {};
             for (int k = 0; k < 4; ++k)
                 if (v.weight[size_t(k)] > 0.f)
                     w[actor.boneOfJoint[v.joint[size_t(k)]]] += v.weight[size_t(k)];
@@ -1432,9 +1432,9 @@ std::vector<GlbGpuVertex> glbGpuVertices(const GlbActor& actor, glm::vec3 offset
             // Top 4 BY WEIGHT (the shader renormalizes): picking by bone
             // index would drop the appended-last helpers (shin/knee) exactly
             // where a vertex touches the most bones.
-            int order[kMicroMaxInfluences];
+            int order[kMicroMaxBones];
             int cnt = 0;
-            for (int b = 0; b < kMicroMaxInfluences; ++b)
+            for (int b = 0; b < kMicroMaxBones; ++b)
                 if (w[b] > 1.f / 255.f)
                     order[cnt++] = b;
             std::sort(order, order + cnt,

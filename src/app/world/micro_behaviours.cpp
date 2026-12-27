@@ -310,6 +310,14 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
         yawT = std::clamp(yawT + m_sophiaTalks.eyes.x, -0.32f, 0.32f);
         pitchT = std::clamp(pitchT + m_sophiaTalks.eyes.y, -0.2f, 0.2f);
     }
+    // rubbing her hands she looks at them, with her eyes alone: her head stays up
+    const bool atHands = m_game.active && !talks && !hers && m_game.mind.showFor > 0.f && m_game.mind.showEyes != 0.f &&
+                         b.clip == m_game.mind.showClip;
+    if (atHands) {
+        yawT = m_saccadeOff.x * 0.2f;
+        pitchT = m_game.mind.showEyes;
+        lid = std::min(lid, 1.f + 0.85f * std::min(pitchT, 0.f)); // (the upper lid follows the eye down)
+    }
     const float sm = std::min(1.f, dt * (talks ? 25.f : 9.f));
     m_gazeYaw += (yawT - m_gazeYaw) * sm;
     m_gazePitch += (pitchT - m_gazePitch) * sm;
@@ -1945,6 +1953,7 @@ void App::updateMicroBehaviours(float dt)
         if (m_game.active && int(i) == m_sophiaMicro) {
             sophiaFadePose(b, dt);
             sophiaCarryArm(b, dt);
+            sophiaAxeHands(b, dt);
             sophiaCloseHand(b, dt);
             sophiaTalkBody(b, dt);
         }

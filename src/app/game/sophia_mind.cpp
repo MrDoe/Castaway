@@ -615,9 +615,9 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
         return found;
     };
     const auto release = [&]() {
-        if (m.working) {
+        if (m.working || m.axeReady) {
             b.startClip(nullptr);
-            m.working = false;
+            m.working = m.axeReady = false;
         }
     };
     const auto rest = [&](bool done) {
@@ -981,63 +981,6 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
         rest(true);
     }
     return m.order != "none" || m.attention > 0.f;
-}
-
-// Standing about like a person, not a grazing animal: upright, arms hanging,
-// breathing, a slow shift of weight, and her head turned to him when he is near.
-void App::sophiaStance(vf::voxel::MicroBehaviour& b, float dt)
-{
-    const bool clip = b.clip && b.clipActive;
-    // turning on the spot she steps round: a held pose would slide her feet
-    const bool walking = (b.command != vf::voxel::MicroBehaviour::Command::Stop &&
-                          b.state == vf::voxel::MicroBehaviour::State::Walk) ||
-                         std::abs(b.yawVel) > 0.25f ||
-                         // and until her feet are home again, or she drops into the pose
-                         b.turnStep > 0.02f || b.legMotion > 0.02f;
-    b.poseActive = !clip && !walking;
-    if (!b.poseActive)
-        return;
-    SophiaMind& m = m_game.mind;
-    m.breath += dt;
-    b.poseRot.assign(b.rig.bones.size(), glm::mat3(1.f));
-    // the way to him in her own frame: how far the head turns
-    const glm::vec3 to = b.dirToLocal(m_game.player.pos - b.toWorld(b.rig.center));
-    float look = 0.f;
-    if (glm::length(glm::vec2(to.x, to.z)) < 6.f)
-        look = std::clamp(glm::degrees(std::atan2(to.x, to.z)), -46.f, 46.f);
-    // a witnessed moment pulls her eyes first, then they find their way back
-    if (m.lookAtFresh > 0.f && m.lookAt.x < 1e8f) {
-        const glm::vec3 ev = b.dirToLocal(
-            glm::vec3(m.lookAt.x, 0.f, m.lookAt.y) - b.toWorld(b.rig.center));
-        if (glm::length(glm::vec2(ev.x, ev.z)) > 0.5f) {
-            const float evLook =
-                std::clamp(glm::degrees(std::atan2(ev.x, ev.z)), -46.f, 46.f);
-            const float w = std::min(1.f, m.lookAtFresh / 2.f); // 4 s held, 2 s back
-            look = look * (1.f - w) + evLook * w;
-        }
-    }
-    m.look += (look - m.look) * std::min(1.f, dt * 2.5f);
-    for (size_t k = 0; k < b.rig.bones.size(); ++k) {
-        const std::string& n = b.rig.bones[k].name;
-        const float side = b.rig.bones[k].a.x < b.rig.center.x ? -1.f : 1.f; // -1: her right
-        glm::vec3 deg(0.f);
-        if (n.rfind("upperarm", 0) == 0)
-            deg = { 1.2f * std::sin(m.breath * 1.7f), 0.f, -17.f * side };
-        else if (n.rfind("forearm", 0) == 0)
-            deg = { -7.f, 0.f, -3.f * side };
-        else if (n == "chest")
-            deg = { 1.3f * std::sin(m.breath * 1.7f), 0.f, 0.f };
-        else if (n == "spine")
-            deg = { 0.f, 0.f, 1.6f * std::sin(m.breath * 0.37f) };
-        else if (n == "neck")
-            deg = { 0.f, m.look * 0.4f, 0.f };
-        else if (n == "head")
-            deg = { 2.f * std::sin(m.breath * 0.53f), m.look * 0.6f,
-                    -1.6f * std::sin(m.breath * 0.37f) };
-        else
-            continue;
-        b.poseRot[k] = vf::voxel::boneEulerMatrix(deg);
-    }
 }
 
 // Ask the model off-thread; the answer (and her voice) lands in the mailbox.

@@ -425,6 +425,7 @@ struct SophActionDef {
     bool hasGrip = false;
     glm::vec3 gripAt { 0.f }, gripTurn { 0.f };
     std::string gripHand;             // clip whose tracks close her hand round it ("hand")
+    std::string gripLeft;             // and her left one, where both are on it ("left")
     bool here = false;                // done where she stands: no spot, no way there
     std::string sets;                 // flag that holds once the work is done
     std::string then;                 // the action she takes up when she is back with him
@@ -488,6 +489,7 @@ struct SophStateDef {
     std::string say;     // when she goes to do something about it
     std::string without; // when nothing here helps (no fire burns)
     std::string clip;    // how it shows on her while she stands about
+    float eyes = 0.f;    // where her eyes go meanwhile, in radians up (below 0: down, to her hands); 0 = as always
     std::string she, you; // told to the model, about her and to her
     std::string inBed;    // tired: to her, while she lies in in the morning
     std::string woken;    // tired: to her, when he has just woken her
@@ -508,6 +510,19 @@ struct SophBodyDef {
     float sleepHours = 10.f;    // hours of sleep from worn out to rested
     float lieIn = 0.1f;         // over this she stays in bed in the morning
     std::map<std::string, SophStateDef> states; // cold, tired, hungry, thirsty, desperate
+};
+
+// How she stands about (game.json sophia.stands): loops of her whole body, each
+// from these spirits on, one of them for when he keeps her waiting.
+struct SophStandDef {
+    std::string clip;
+    float spirit = 0.f;
+};
+struct SophStandsDef {
+    std::vector<SophStandDef> ways;
+    glm::vec2 every { 9.f, 20.f }; // s she stands in one way: least, most
+    SophStandDef waiting;
+    float waitSeconds = 25.f;      // so long without a word or a step of his, and she shows it
 };
 
 // Her shoulder bag: lost on the beach, looked for, found, looked through, and
@@ -869,6 +884,7 @@ struct GameData {
     std::vector<SophTourDef> sophiaTours;     // game.json sophia.tours
     SophBagDef sophiaBag;                     // game.json sophia.bag
     SophBodyDef sophiaBody;
+    SophStandsDef sophiaStands;
     SophKissDef sophiaKiss;                   // game.json sophia.kissInitiation
     SophLeanDef sophiaLeans;
     std::string sophiaBedTaken;               // game.json sophia.bedTaken: she has the bed to herself

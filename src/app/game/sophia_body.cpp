@@ -75,6 +75,7 @@ void App::sophiaBodyTick(float dt, float dist, bool fire, bool night, bool agenc
                 if (c->name == def.states.at(need).clip) {
                     b.startClip(c.get());
                     m.showClip = c.get();
+                    m.showEyes = def.states.at(need).eyes;
                     m.showFor = c->loop ? kShowFor : c->length;
                     spdlog::info("game: sophia shows that she is {}", need);
                 }

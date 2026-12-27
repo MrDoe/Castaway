@@ -462,7 +462,7 @@ void main()
     }
     // the folds of a smile (laughter lines): shade on the skin, redder where deep; above 0 a
     // cheek takes colour
-    albedo *= exp(vFold * (vFold > 0.0 ? vec3(1.0, 0.45, 0.5) : vec3(0.85, 1.0, 1.08)));
+    albedo *= exp(vFold * (vFold > 0.0 ? vec3(1.0, 0.74, 0.70) : vec3(0.90, 1.0, 1.05)));
     // Tangent-space normal detail through the file's own vertex tangents
     // (interpolated, hence stable at every distance). Both derivative-frame
     // forms tried before this (height-gradient, then cotangent) built the

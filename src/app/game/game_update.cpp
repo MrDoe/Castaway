@@ -41,25 +41,26 @@ void App::sophiaCloseHand(vf::voxel::MicroBehaviour& b, float dt)
     m.fist = std::clamp(m.fist + (m.fistWant.empty() ? -4.f : 5.f) * dt, 0.f, 1.f);
     if (!m.fistWant.empty())
         m.fistClip = m.fistWant;
-    if (m.fist <= 0.f || b.boneRot.size() != b.rig.bones.size() || b.boneXform.size() != b.boneRot.size())
-        return;
-    const float w = m.fist * m.fist * (3.f - 2.f * m.fist);
-    if (size_t(m_sophiaMicro) >= m_microClips.size())
+    if (b.boneRot.size() != b.rig.bones.size() || b.boneXform.size() != b.boneRot.size() ||
+        size_t(m_sophiaMicro) >= m_microClips.size())
         return;
     for (const auto& clip : m_microClips[size_t(m_sophiaMicro)]) {
         const vf::voxel::MicroClip& c = *clip;
-        if (c.name != m.fistClip)
+        const float much = c.name == m.fistClip ? m.fist : c.name == m.fistLeft ? m.axeBoth : 0.f;
+        if (much <= 0.f)
             continue;
+        const float w = much * much * (3.f - 2.f * much);
         for (size_t k = 0; k < b.rig.bones.size(); ++k) {
             const vf::voxel::MicroBone& bone = b.rig.bones[k];
             if (bone.role != vf::voxel::BoneRole::Finger || bone.parent < 0)
                 continue;
-            glm::quat turn(1.f, 0.f, 0.f, 0.f);
-            for (const vf::voxel::BoneTrack& t : c.tracks)
-                if (t.boneId == bone.id)
-                    turn = glm::slerp(turn, glm::quat_cast(vf::voxel::boneEulerMatrix(
-                                                vf::voxel::sampleTrackEuler(t.keys, 0.f))), w);
-            const glm::mat3 local = glm::mat3_cast(turn);
+            const auto track = std::find_if(c.tracks.begin(), c.tracks.end(),
+                                            [&](const vf::voxel::BoneTrack& t) { return t.boneId == bone.id; });
+            if (track == c.tracks.end()) // (the other hand's)
+                continue;
+            const glm::mat3 local = glm::mat3_cast(
+                glm::slerp(glm::quat(1.f, 0.f, 0.f, 0.f),
+                           glm::quat_cast(vf::voxel::boneEulerMatrix(vf::voxel::sampleTrackEuler(track->keys, 0.f))), w));
             const glm::mat3& hand = b.boneRot[size_t(bone.parent)];
             b.boneXform[k] = hand * (bone.a - local * bone.a) + b.boneXform[size_t(bone.parent)];
             b.boneRot[k] = hand * local;
@@ -144,10 +145,16 @@ void App::sophiaHoldTool()
                     glm::vec3 haft = swing * glm::normalize(glm::vec3(0.f, 0.25f, 1.f));
                     glm::vec3 side = swing * glm::vec3(1.f, 0.f, 0.f);
                     grip = glm::vec3(0.f, 0.12f, 0.f);
-                    sophiaAimBlow(a, hand, haft, side);
                     R = glm::mat3(side, haft, glm::normalize(glm::cross(side, haft)));
                 }
                 glm::vec3 at = hand;
+                if (!back && a.clip == "chop" && m.axeBoth > 0.f) { // from one hand into both, and back
+                    const float w = m.axeBoth * m.axeBoth * (3.f - 2.f * m.axeBoth);
+                    R = glm::mat3_cast(glm::slerp(glm::normalize(glm::quat_cast(R)),
+                                                  glm::normalize(glm::quat_cast(b.renderRot() * m.axeTurn)), w));
+                    at = glm::mix(at - R * grip, b.toWorld(m.axeEnd), w);
+                    grip = glm::vec3(0.f);
+                }
                 // what has a grip of its own lies in the hand and turns with the wrist
                 if (a.hasGrip && wrist >= 0) {
                     const glm::mat3& held = b.boneRot[size_t(wrist)];

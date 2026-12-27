@@ -139,6 +139,10 @@ struct MicroBone {
 // real work - so the influence list carries every bone, and the shader blends
 // them all.
 inline constexpr int kMicroMaxInfluences = 32;
+// The bones a rig may have (the world table's length). A mesh with weights of its
+// own (four bones a vertex) may use them all; the list above is for the bodies that
+// get their weights from the bones.
+inline constexpr int kMicroMaxBones = 40;
 inline constexpr float kMicroWeightReach = 3.5f;
 inline constexpr int kMicroWeightFalloff = 4;
 

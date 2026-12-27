@@ -11,6 +11,7 @@
 //   choose PROMPT          pick this from a person's ring of choices (opens it if need be)
 //   herneeds W F T C       Sophia's own water, food, tiredness and warmth, 0..1
 //                          (expect her fine | NEED | water|food|tiredness|warmth LO HI)
+//   stance CLIP | none     how she stands (expect stance CLIP|any|none)
 //   gesture ID | none      her hands do this one again and again (expect gesture ID|none,
 //                          expect face DEGREES: her face is turned to his,
 //                          expect view DEGREES: his view rests near her face)
@@ -138,6 +139,7 @@ constexpr ConsoleHelp kConsoleHelp[] = {
     { "Sophia", "spirit LEVEL", "0 desperate, 1 in good spirits" },
     { "Sophia", "feel", "what she thinks of him, in percent, and the last sentences noted" },
     { "Sophia", "feel MEASURE PERCENT", "set it: feel affection 85 (the hearts follow)" },
+    { "Sophia", "stance CLIP", "how she stands (stand_easy, stand_clasp, stand_hip, stand_wait); 'stance none' ends that" },
     { "Sophia", "gesture ID", "her hands do it again and again; 'gesture none' ends that" },
     { "Sophia", "smile LEVEL", "hold her smile, 0 to 1; 'smile none' ends that" },
     { "World", "clock HH:MM", "the time of day" },
@@ -584,6 +586,12 @@ GameKeys App::gameScriptKeys(float dt)
                                            [&](const vf::game::SophGestureDef& d) { return d.id == id; });
         if (!done)
             failure = "no such gesture";
+    } else if (cmd == "stance") { // stance CLIP | none: she stands like that as long as she stands
+        std::string id;
+        is >> id;
+        g.mind.stand.only = id == "none" ? "" : id;
+        g.mind.stand.left = 0.f;
+        done = !id.empty();
     } else if (cmd == "herneeds") {
         // herneeds WATER FOOD TIREDNESS WARMTH: Sophia's
         vf::game::SophiaBody her = g.state.her; // (her spirits stay: `spirit`)
@@ -993,6 +1001,11 @@ GameKeys App::gameScriptKeys(float dt)
             ok = arg == (g.mind.gesture.empty() ? "none" : g.mind.gesture);
             if (!ok)
                 spdlog::info("game script: her hands: '{}'", g.mind.gesture);
+        } else if (what == "stance") { // how she stands: stance CLIP | any (settled in one of them) | none
+            is >> arg;
+            const SophiaMind::Stand& st = g.mind.stand;
+            const std::string now = st.now && st.into >= 1.f && st.mix >= 1.f ? st.now->name : "none";
+            ok = arg == now || (arg == "any" && now != "none");
         } else if (what == "her") {
             // her LEVEL LO HI (water, food, tiredness, warmth) | her STATE | her fine
             is >> arg;

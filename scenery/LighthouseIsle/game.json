@@ -1136,6 +1136,13 @@
     } },
     // Her handbag went overboard with her. It lies at the east end of the north beach until she
     // finds it, with only her hairbrush left in it (tools/sophia_bag: bag, motion and track).
+    // How she stands about (tools/sophia_stands): her weight on one leg or the other, each way from these
+    // `spirit`s on (0 = despair) for `every` [least, most] seconds; `waiting` once he has kept her standing
+    // there for `waitSeconds` without a word.
+    "stands": {
+      "ways": [{ "clip": "stand_easy" }, { "clip": "stand_clasp" }, { "clip": "stand_hip", "spirit": 0.4 }],
+      "every": [9, 20], "waiting": { "clip": "stand_wait", "spirit": 0.3 }, "waitSeconds": 25
+    },
     // Her body, like his (real minutes; src/app/game/sophia_body.cpp). A state holds under `below`:
     // then it shows on her (clip, tools/sophia_states) and she does something about it: the nearest
     // action that `eases` it. `without`: what she says when none can.
@@ -1146,13 +1153,13 @@
       "waterMinutes": 24, "foodMinutes": 30, "tireMinutes": 90, "sitMinutes": 6,
       "sleepy": [[0, 0.6], [5, 0.5], [8, 0], [14, 0], [17.75, 0.3], [20, 0.5], [24, 0.6]], "sleepHours": 28, "lieIn": 0.1, "cheerMinutes": 20, "gloomMinutes": 6,
       "dayWarmth": 0.95, "nightWarmth": 0.1, "wetChill": 0.45, "coolMinutes": 5,
-      "cold": { "below": 0.35, "clip": "cold",
+      "cold": { "below": 0.35, "clip": "cold", "eyes": -0.55,
         "say": "'I'm frozen through. I'm going to sit by the fire until I can feel my fingers.'",
         "without": "'I'm so cold, and the fire is out. Could you light it for us?'",
         "she": "She feels cold.", "you": "You are cold and want to get warm by the fire." },
       // her spirits: at the bottom after the storm, they rise in time and fall in real want or
       // alone in the dark; only like this does she want to be held
-      "desperate": { "below": 0.4, "clip": "cold",
+      "desperate": { "below": 0.4, "clip": "cold", "eyes": -0.55,
         "without": "'I keep seeing the water close over the deck. I don't know how to do this.'",
         "she": "She is desperate: the storm, the fear and the loss get the better of her.", "you": "You are desperate: the storm, the fear and the loss get the better of you. Being held would help: if he offers to hold you, you let him, gladly and at once." },
       "tired": { "below": 0.25, "clip": "yawn",
@@ -1275,7 +1282,7 @@
       { "id": "chop_wood", "needs": ["done:sophia_talk"], "condition": "wood_low", "hint": "fetch logs from the pile behind the cottage and split them at the chopping block by the camp fire (there is only one axe: if he has it, you take it from him for the work)", "phrases": ["wood", "chop", "logs"],
         "tires": 0.25,
         "fetch": { "logs": 2, "spot": [-16.3, -1.5], "face": [-17.0, -2.5], "seconds": 3, "clip": "gather", "load": "micro/isle_round.glb" },
-        "spot": [-8.7, -19.2], "face": [-8.0, -18.2], "clip": "chop", "tool": "micro/isle_hold_axe.glb", "uses": "axe",
+        "spot": [-8.64, -19.12], "face": [-8.0, -18.2], "clip": "chop", "tool": "micro/isle_hold_axe.glb", "grip": { "hand": "hold", "left": "hold_left" }, "uses": "axe",
         "asks": "'Give me the axe for a bit, will you?'",
         "without": "'Oh, you have the axe. Then it's your turn. The log is on the block.'",
         "warn": { "near": 1.7, "says": ["'Careful! Step back, I'm swinging an axe here.'",
