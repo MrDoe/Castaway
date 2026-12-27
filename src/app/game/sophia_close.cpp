@@ -279,6 +279,19 @@ std::string App::sophiaChatNotes() const
     return s;
 }
 
+const vf::game::SophGiveDef* App::gameGiveDef(const std::string& id) const
+{
+    const vf::game::GameData& d = m_game.data;
+    const vf::game::ItemDef* item = d.item(id);
+    if (!item)
+        return nullptr;
+    for (const vf::game::SophGiveDef& v : d.sophiaGive)
+        if ((v.item.empty() && v.ingredient.empty() && !v.meal) || (!v.item.empty() && v.item == id) ||
+            (!v.ingredient.empty() && v.ingredient == item->ingredient) || (v.meal && item->meal))
+            return &v;
+    return nullptr;
+}
+
 // He holds something out to her.
 void App::gameGive(const std::string& id)
 {
@@ -286,27 +299,23 @@ void App::gameGive(const std::string& id)
     const vf::game::ItemDef* item = g.data.item(id);
     if (!item || std::find(g.state.inventory.begin(), g.state.inventory.end(), id) == g.state.inventory.end())
         return;
-    const auto fits = [&](const vf::game::SophGiveDef& v) {
-        if (v.item.empty() && v.ingredient.empty() && !v.meal)
-            return true;
-        return (!v.item.empty() && v.item == id) || (!v.ingredient.empty() && v.ingredient == item->ingredient) ||
-               (v.meal && item->meal);
-    };
-    const auto v = std::find_if(g.data.sophiaGive.begin(), g.data.sophiaGive.end(), fits);
-    if (v == g.data.sophiaGive.end())
+    const vf::game::SophGiveDef* v = gameGiveDef(id);
+    if (!v)
         return;
-    vf::game::SophiaBody& her = g.state.her;
-    float* level = v->eases == "hungry"    ? &her.fed
-                   : v->eases == "thirsty" ? &her.water
-                   : v->eases == "cold"    ? &her.warmth
-                                           : nullptr;
+    const vf::game::SophiaBody& her = g.state.her;
+    const float* level = v->eases == "hungry"    ? &her.fed
+                         : v->eases == "thirsty" ? &her.water
+                         : v->eases == "cold"    ? &her.warmth
+                                                 : nullptr;
     const vf::game::FireDef& fire = g.data.fire;
     const bool atFire = fire.enabled && g.state.fireBurns() &&
                         glm::distance(g.player.pos, fire.pos) <= fire.radius + 1.2f;
     const bool ready = id == "bottle" ? g.state.bottleFull
-                       : item->meal   ? (item->cook ? atFire : g.state.can("pick"))
+                       : item->meal   ? (item->cook ? atFire && g.state.canRoast(g.data) : g.state.can("pick"))
                                       : true;
     if (!ready && !v->unready.empty()) {
+        if (item->meal && item->cook && atFire && !fire.roast.missing.empty())
+            gameMessage(fire.roast.missing); // (no stick to hold it with)
         sophiaUtter(v->unready, "");
         return;
     }
@@ -314,6 +323,27 @@ void App::gameGive(const std::string& id)
         sophiaUtter(v->full, "");
         return;
     }
+    // a cob is grilled first; then she takes it off the stick (playerRoastTick)
+    if (item->meal && item->cook && !fire.roast.cob.empty()) {
+        if (g.roastT < 0.f && g.nutT < 0.f && !g.player.onTrunk && !g.player.inWater)
+            gameHoldCob(id);
+        return;
+    }
+    gameGiven(*v, id);
+}
+
+void App::gameGiven(const vf::game::SophGiveDef& given, const std::string& id)
+{
+    GameRuntime& g = m_game;
+    const vf::game::SophGiveDef* v = &given;
+    const vf::game::ItemDef* item = g.data.item(id);
+    if (!item)
+        return;
+    vf::game::SophiaBody& her = g.state.her;
+    float* level = v->eases == "hungry"    ? &her.fed
+                   : v->eases == "thirsty" ? &her.water
+                   : v->eases == "cold"    ? &her.warmth
+                                           : nullptr;
     sophiaUtter(v->lines[size_t(g.gaveCount++) % v->lines.size()], "");
     if (!level && !v->takes)
         return; // nothing for her: he keeps it

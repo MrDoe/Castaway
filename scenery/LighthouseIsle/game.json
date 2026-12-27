@@ -65,7 +65,10 @@
                        "offer": "Offer Sophia a bite", "thanks": [
                          "Thank you! Mmm, that is so tasty. Here, the rest is yours.",
                          "Mmm! Sweet and smoky. Thank you, that was lovely. Your turn again.",
-                         "For me? Thank you. Oh, this tastes wonderful. Here, have it back." ] } },
+                         "For me? Thank you. Oh, this tastes wonderful. Here, have it back." ],
+                       // "Give her": he grills it for her, and she takes the cob off the stick into her hands
+                       "give": { "cob": "micro/isle_corn_cob.glb", "bitten": "micro/isle_corn_bitten.glb",
+                                 "stick": "micro/isle_corn_stick.glb", "length": 0.185, "fist": "hold" } } },
   // The cottage stove by the west wall beside the bed (tools/isle_kitchen.py), its pipe up into
   // the chimney (tools/isle_cottage.py CHIMNEY): two logs of firewood and the lighter light it in
   // its fire mouth; while it burns its glow lights the room and the chimney smokes. It keeps the

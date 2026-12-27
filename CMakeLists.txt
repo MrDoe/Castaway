@@ -337,6 +337,7 @@ add_executable(voxelforge
     src/app/game/game_room.cpp
     src/app/game/sophia_swim.cpp
     src/app/game/sophia_chop.cpp
+    src/app/game/sophia_corn.cpp
     src/app/game/sophia_hands.cpp
     src/app/game/sophia_bag.cpp
     src/app/game/sophia_body.cpp

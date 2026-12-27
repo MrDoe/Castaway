@@ -29,7 +29,7 @@ bool takesPart(const GameRuntime& g)
     return !g.scripted || (script && !*script);
 }
 
-const glm::vec3 kLips(0.f, -0.085f, 0.105f);                         // from the head bone to her lips
+const glm::vec3 kLips(0.f, -0.138f, 0.207f); // from the head bone to her lips (measured on the model at 1.15)
 constexpr float kBelowFace = 0.30f;                                 // m: where his view rests in a talk
 constexpr float kPalm = 0.11f;                                     // m from her wrist to the middle of her palm
 
@@ -65,6 +65,12 @@ glm::mat3 frameOf(glm::vec3 along, glm::vec3 inward)
     return glm::mat3(along, side, glm::cross(along, side));
 }
 
+// (at rest her fingers point down and ahead, the palm to her thigh)
+glm::mat3 handAtRest(float out)
+{
+    return frameOf({ 0.119f * out, -0.854f, 0.505f }, { -0.97f * out, -0.21f, -0.13f });
+}
+
 // The arm's bones with the wrist at `to`, the fingers and the inside of the hand that
 // way, the elbow towards `pole`: all in the frame of her trunk.
 std::map<size_t, glm::mat3> reachTo(const vf::voxel::MicroBehaviour& b, const Arm& arm, const glm::vec3& to,
@@ -73,10 +79,7 @@ std::map<size_t, glm::mat3> reachTo(const vf::voxel::MicroBehaviour& b, const Ar
     const std::vector<vf::voxel::MicroBone>& bones = b.rig.bones;
     const glm::vec3 elbow = bones[size_t(arm.fore)].a, wrist = bones[size_t(arm.hand)].a;
     const vf::voxel::ArmPose pose = vf::voxel::reachArm(bones[size_t(arm.upper)].a, elbow, wrist, to, pole);
-    // (at rest her fingers point down and ahead, the palm to her thigh)
-    const glm::mat3 hand = frameOf(fingers, inward) *
-                           glm::transpose(frameOf({ 0.119f * arm.out, -0.854f, 0.505f },
-                                                  { -0.97f * arm.out, -0.21f, -0.13f }));
+    const glm::mat3 hand = frameOf(fingers, inward) * glm::transpose(handAtRest(arm.out));
     const glm::vec3 axis = glm::normalize(wrist - elbow);
     const glm::quat turn = glm::normalize(glm::quat_cast(glm::transpose(pose.upper * pose.fore) * hand));
     const float twist = std::remainder(
@@ -353,6 +356,17 @@ void App::sophiaHandTo(vf::voxel::MicroBehaviour& b, bool left, const glm::vec3&
     vf::voxel::composeBoneChain(b.rig, local, b.boneRot, b.boneXform);
     for (glm::vec3& x : b.boneXform)
         x += drift;
+}
+
+bool App::sophiaPalmAt(const vf::voxel::MicroBehaviour& b, bool left, glm::vec3& palm, glm::mat3& hand) const
+{
+    const Arm arm(b, left);
+    if (!arm.whole() || b.boneRot.size() != b.rig.bones.size() || b.boneXform.size() != b.boneRot.size())
+        return false;
+    const size_t k = size_t(arm.hand);
+    hand = b.renderRot() * b.boneRot[k] * handAtRest(arm.out);
+    palm = b.toWorld(b.boneRot[k] * b.rig.bones[k].a + b.boneXform[k]) + kPalm * sophiaSize(b.scale) * hand[0];
+    return true;
 }
 
 // Seated on the log her hands lie on her thighs. (Her clip props them on the wood beside

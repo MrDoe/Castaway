@@ -447,6 +447,17 @@ bool parseFire(const Json& f, const char* name, FireDef& fire, std::string& err)
             err = owner + "roast needs \"raw\" and \"seconds\" above 0";
             return false;
         }
+        if (const Json* give = r->find("give")) {
+            roast.cob = text(*give, "cob");
+            roast.bitten = text(*give, "bitten", roast.cob);
+            roast.stick = text(*give, "stick");
+            roast.length = number(*give, "length", 0.f);
+            roast.fist = text(*give, "fist");
+            if (roast.cob.empty() || roast.stick.empty() || roast.length <= 0.f) {
+                err = owner + "roast give needs \"cob\", \"stick\" and \"length\" above 0";
+                return false;
+            }
+        }
     }
     fire.door = text(f, "door");
     if (const Json* g = f.find("glow")) {

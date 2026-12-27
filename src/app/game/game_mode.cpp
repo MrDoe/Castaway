@@ -217,8 +217,9 @@ bool App::gameRefreshProps()
         const vf::game::ChoppingDef& c = g.data.chopping;
         const vf::game::FireDef::Roast& r = g.data.fire.roast; // (and the cob on its stick)
         const std::string* files[] = { &c.round, &c.roundHalf, &c.roundHalf,
-                                       &c.coconut, &c.coconutHalf, &c.coconutHalf, &r.raw, &r.done };
-        for (int slot = 0; slot < 8; ++slot) {
+                                       &c.coconut, &c.coconutHalf, &c.coconutHalf, &r.raw, &r.done,
+                                       &r.stick, &r.cob, &r.bitten };
+        for (int slot = 0; slot < int(std::size(files)); ++slot) {
             if (files[slot]->empty())
                 continue;
             vf::voxel::worldfile::WorldLayer l;
@@ -714,6 +715,20 @@ void App::gameDrink()
     }
 }
 
+// He holds a cob into the flames on his stick; `forHer`: the item he means for her.
+void App::gameHoldCob(const std::string& forHer)
+{
+    GameRuntime& g = m_game;
+    g.roastT = 0.f;
+    g.offerT = -1.f;
+    g.offered = g.offerWalk = false;
+    g.offerStep = 0.f;
+    g.roastFor = forHer;
+    g.audio.play("pickup");
+    gameMessage(g.data.fire.roast.message);
+    spdlog::info("game: holding a cob into the fire{}", forHer.empty() ? "" : " for sophia");
+}
+
 // F: break open a coconut with the pickaxe, or grill a cob at the burning fire.
 
 void App::gameEat()
@@ -736,13 +751,7 @@ void App::gameEat()
             return;
         }
         if (cob) {
-            g.roastT = 0.f;
-            g.offerT = -1.f;
-            g.offered = g.offerWalk = false;
-            g.offerStep = 0.f;
-            g.audio.play("pickup");
-            gameMessage(fire.roast.message);
-            spdlog::info("game: holding a cob into the fire");
+            gameHoldCob();
             return;
         }
     }

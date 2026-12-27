@@ -83,6 +83,8 @@ void App::sophiaHoldTool()
     for (size_t k = 0; k < b.rig.bones.size(); ++k)
         if (b.rig.bones[k].name.rfind("hand", 0) == 0 && b.rig.bones[k].a.x < b.rig.center.x)
             wrist = int(k);
+    if (m.cob > 0.55f) // the cob he gives her
+        m.fistWant = m_game.data.fire.roast.fist;
     // the strap of her bag, or what she looks for in it
     if (m.bag.clip >= 0.f)
         for (const auto& [from, to] : m_game.data.sophiaBag.fists)

@@ -96,6 +96,8 @@ constexpr float kRoastOut = 0.9f, kRoastEat = 3.7f; // s: until it is over them;
 constexpr float kOfferNear = 0.95f; // m from his eyes to her lips, level: near enough
 constexpr float kOfferWait = 6.f; // s he eats slower while he could offer her a bite
 constexpr float kOfferOut = 0.9f, kOfferBite = 1.35f, kOfferBack = 2.2f, kOfferEnd = 3.0f; // s of holding it out
+// the cob he gives her: how near he steps, and s: out, her hand comes, back, over
+constexpr float kGiveNear = 1.15f, kGiveOut = 0.9f, kGiveHers = 0.6f, kGiveBack = 2.2f, kGiveEnd = 3.0f;
 constexpr float kRoastOver = 0.42f;                 // m over the pit: where the cob hangs
 const Grip kRoastHold { { 0.15f, -0.30f, 0.40f }, { 0.f, -0.5f, 0.85f }, 0.20f, 0.f };
 const Grip kRoastBite { { 0.17f, -0.22f, 0.33f }, { -0.52f, 0.72f, 0.40f }, 0.70f, 0.f };
@@ -213,9 +215,12 @@ void App::playerHands(float dt)
         return -1;
     };
     const vf::game::FireDef::Roast& over_fire = g.data.fire.roast;
-    const int cobs[2] = { parked(over_fire.raw), parked(over_fire.done) };
-    // (it browns over the flames)
-    const int cob = !roast ? -1 : cobs[g.roastT > kRoastOut + 0.65f * over_fire.seconds ? 1 : 0];
+    const int cobs[3] = { parked(over_fire.raw), parked(over_fire.done), parked(over_fire.stick) };
+    // (it browns over the flames; and she takes the one that is for her off the stick)
+    const bool forHer = roast && g.offerT >= 0.f && !g.roastFor.empty();
+    const bool taken = forHer && std::find(g.state.inventory.begin(), g.state.inventory.end(), g.roastFor) ==
+                                     g.state.inventory.end();
+    const int cob = !roast ? -1 : cobs[taken ? 2 : g.roastT > kRoastOut + 0.65f * over_fire.seconds ? 1 : 0];
     const int toolWorld = roast ? cob : worldOf(tool), torchWorld = worldOf(lit);
     const auto footOf = [&](int index) { // the middle of its foot, where it is parked
         if (const auto box = m_glbBoxes.find(index); box != m_glbBoxes.end())
@@ -579,7 +584,29 @@ void App::playerHands(float dt)
             glm::normalize(world(kRoastBite.haft)), eat));
         const float held = glm::mix(kRoastHold.right, kRoastBite.right, eat);
         glm::vec3 lips;
-        if (g.offerT >= 0.f && sophiaMouthAt(lips)) { // the cob to her lips, held near its end
+        if (forHer && sophiaMouthAt(lips)) { // held out before her chest, where her right hand gets at it
+            const float to = ease(g.offerT / kGiveOut) * (1.f - ease((g.offerT - kGiveBack) / (kGiveEnd - kGiveBack)));
+            const float length = lengthOf(toolWorld);
+            const glm::vec3 there = glm::vec3(lips.x - m_camera.pos.x, 0.f, lips.z - m_camera.pos.z);
+            const glm::vec3 level2 = glm::length(there) > 0.05f ? glm::normalize(there) : fwd;
+            const glm::vec3 aside = glm::normalize(glm::cross(level2, glm::vec3(0.f, 1.f, 0.f)));
+            const glm::vec3 middle = lips - level2 * 0.30f - glm::vec3(0.f, 0.11f, 0.f) - aside * 0.07f;
+            glm::vec3 from = m_camera.pos + aside * 0.17f + level2 * 0.30f; // (lower for her on the ground)
+            from.y = std::clamp(middle.y + 0.10f, m_camera.pos.y - 0.85f, m_camera.pos.y - 0.36f);
+            const glm::vec3 haft2 = glm::normalize(middle - from);
+            const float half = 0.5f * over_fire.length;
+            const float grip2 = std::clamp((length - half - glm::distance(middle, from)) / length, 0.12f, 0.70f);
+            const glm::vec3 along = glm::normalize(glm::mix(haft, haft2, to));
+            const float grip = glm::mix(held, grip2, to);
+            const glm::vec3 at = glm::mix(hand, middle + haft2 * (half - (1.f - grip2) * length), to);
+            reach(0, at, along, c);
+            const glm::vec3 foot = gripAt(0) - along * (grip * length);
+            lay(toolWorld, foot, along, 1.15f * g.roastT);
+            if (!taken) {
+                g.cobTip = foot + along * length;
+                g.cobAlong = along;
+            }
+        } else if (g.offerT >= 0.f && sophiaMouthAt(lips)) { // the cob to her lips, held near its end
             const float to = ease(g.offerT / kOfferOut) * (1.f - ease((g.offerT - kOfferBack) / (kOfferEnd - kOfferBack)));
             const float length = lengthOf(toolWorld);
             const glm::vec3 from = m_camera.pos + world({ 0.20f, -0.30f, 0.30f });
@@ -666,15 +693,16 @@ void App::playerRoastTick(float dt, GameKeys& keys)
     keys.move = glm::vec2(0.f);
     keys.jump = keys.dig = false;
     glm::vec3 lips;
-    if ((g.offerT >= 0.f || gameCanOffer()) && sophiaMouthAt(lips)) // the smell turns her to him
+    const bool forHer = !g.roastFor.empty();
+    if ((g.offerT >= 0.f || forHer || gameCanOffer()) && sophiaMouthAt(lips)) // the smell turns her to him
         m_microBehaviours[size_t(m_sophiaMicro)].converse({ m_camera.pos.x - lips.x, m_camera.pos.z - lips.z }, 1.5f);
     if (g.offerT >= 0.f && sophiaMouthAt(lips)) {
         // he turns to her, goes the last step, and holds it to her mouth
         const glm::vec3 to = lips - m_camera.pos;
         const float level = std::hypot(to.x, to.z), k = 1.f - std::exp(-5.f * dt);
         m_camera.yaw += std::remainder(std::atan2(to.z, to.x) - m_camera.yaw, 6.2831853f) * k;
-        m_camera.pitch += (std::atan2(to.y - 0.08f, level) - m_camera.pitch) * k;
-        g.offerWalk = level > kOfferNear && !g.sitting && g.offerT < 0.1f && g.offerStep < 2.5f;
+        m_camera.pitch += (std::atan2(to.y - (forHer ? 0.17f : 0.08f), level) - m_camera.pitch) * k;
+        g.offerWalk = level > (forHer ? kGiveNear : kOfferNear) && !g.sitting && g.offerT < 0.1f && g.offerStep < 2.5f;
         if (g.offerWalk) { // (gameUpdate moves him)
             g.offerStep += dt;
             return;
@@ -682,6 +710,15 @@ void App::playerRoastTick(float dt, GameKeys& keys)
         const float before = g.offerT;
         g.offerT += dt;
         const auto now = [&](float at) { return before < at && g.offerT >= at; };
+        if (forHer) { // she takes it, the stick is his (sophia_corn.cpp)
+            if (now(kGiveHers))
+                g.mind.cob = g.mind.cobPause = 0.f;
+            if (g.offerT >= kGiveEnd) {
+                g.offerT = g.roastT = -1.f;
+                g.roastFor.clear();
+            }
+            return;
+        }
         if (now(kOfferBite)) {
             g.audio.playOr("eat", "pickup");
             g.state.her.fed = std::min(1.f, g.state.her.fed + 0.35f);
@@ -697,6 +734,14 @@ void App::playerRoastTick(float dt, GameKeys& keys)
         if (g.offerT >= kOfferEnd)
             g.offerT = -1.f;
         return;
+    }
+    if (forHer && g.roastT >= brown + 0.3f) { // it is brown: he holds it out to her
+        if (!g.staging && g.herBed < 0.f && sophiaMouthAt(lips) && glm::distance(lips, m_camera.pos) < 3.f) {
+            g.offerT = g.offerStep = 0.f;
+            g.offered = true;
+            return;
+        }
+        g.roastFor.clear(); // (she has gone: he eats it himself)
     }
     if (gameCanOffer() && g.roastT < brown + 1.3f && g.offerStep < kOfferWait) {
         g.offerStep += dt; // he does not wolf it down while she looks on

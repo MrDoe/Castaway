@@ -99,6 +99,8 @@ struct SophiaMind {
     float fist = 0.f;           // how far her hand is closed round what she holds (0..1)
     std::string fistWant;       // the clip that closes it now (empty = it opens)
     std::string fistClip;       // the one it is closed by
+    float cob = -1.f;           // s since her hand went out for the cob he gives her; < 0 none
+    float cobPause = 0.f;       // s it rests before the next bite, while she speaks
     float t = 0.f;              // time at work
     // Her work at the chopping block (sophia_chop.cpp): the tool there is only
     // one of (an item id), whether it was his, the logs still to split and those
@@ -469,6 +471,8 @@ struct GameRuntime {
     bool offerWalk = false; // that step
     bool offered = false;   // she has had her bite of this one
     int thanked = 0;        // which of her thanks comes next
+    std::string roastFor;   // the item he grills for her; empty: for himself
+    glm::vec3 cobTip { 0.f }, cobAlong { 0.f, 1.f, 0.f }; // the cob he holds out: its tip, and the way up the stick
     float roastT = -1.f;    // seconds into holding a cob into the fire on its stick; < 0 none
     float simmerT = 0.f;    // seconds the pot over the fire has simmered (flag "pot:boils")
     float splitT = -1.f;    // seconds since a round of wood fell apart

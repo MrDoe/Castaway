@@ -139,6 +139,7 @@ constexpr ConsoleHelp kConsoleHelp[] = {
     { "Sophia", "feel", "what she thinks of him, in percent, and the last sentences noted" },
     { "Sophia", "feel MEASURE PERCENT", "set it: feel affection 85 (the hearts follow)" },
     { "Sophia", "gesture ID", "her hands do it again and again; 'gesture none' ends that" },
+    { "Sophia", "smile LEVEL", "hold her smile, 0 to 1; 'smile none' ends that" },
     { "World", "clock HH:MM", "the time of day" },
     { "World", "flag NAME", "set a story flag" },
     { "World", "searched SECONDS", "so long he has looked for the next goal (240: the compass helps)" },
@@ -569,6 +570,11 @@ GameKeys App::gameScriptKeys(float dt)
             g.state.wood = n;
         else
             failure = "wood needs a count";
+    } else if (cmd == "smile") { // smile LEVEL | none: her face keeps it
+        std::string how;
+        is >> how;
+        m_sophiaSmileHeld = how == "none" ? -1.f : float(std::atof(how.c_str()));
+        done = !how.empty();
     } else if (cmd == "gesture") { // gesture ID | none: her hands do this again and again
         std::string id;
         is >> id;

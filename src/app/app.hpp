@@ -327,6 +327,8 @@ private:
     void updateMicroBehaviours(float dt);
     void sophiaLeanHead(vf::voxel::MicroBehaviour& b, float lean);
     void sophiaNestle(vf::voxel::MicroBehaviour& b, float share, float side);
+    // where the palm of one hand of hers is now, and the ways of its fingers, its inside and its thumb
+    bool sophiaPalmAt(const vf::voxel::MicroBehaviour& b, bool left, glm::vec3& palm, glm::mat3& hand) const;
     void sophiaHandTo(vf::voxel::MicroBehaviour& b, bool left, const glm::vec3& at, const glm::vec3& fingers,
                       const glm::vec3& inward, float much, const glm::vec3& pole = { 0.5f, -0.6f, -0.6f });
     void sophiaOnLap(vf::voxel::MicroBehaviour& b, float share, const glm::vec3& toHim, const glm::vec3& fwd);
@@ -477,6 +479,7 @@ private:
     float m_jawAngle = 0.f;
     float m_sophiaSmile = 0.f;      // how far she smiles now (0..1)
     float m_sophiaSmileFor = 0.f;   // seconds of a full smile left (something cheered her)
+    float m_sophiaSmileHeld = -1.f; // the test script's own, 0..1 (< 0: none)
     // Hair momentum (glb_mesh.vert FaceTable row 10): the head's tracked
     // motion and the spring state of her locks (world-space tip lag, metres)
     glm::vec3 m_sophiaHeadPrev { 0.f }, m_sophiaHeadVelPrev { 0.f };
@@ -1712,6 +1715,9 @@ public:
     bool sophiaTopicOpen(const vf::game::SophTopicDef& topic) const;
     std::string sophiaChatNotes() const;
     void gameGive(const std::string& id);
+    const vf::game::SophGiveDef* gameGiveDef(const std::string& id) const; // what she does with it
+    void gameGiven(const vf::game::SophGiveDef& given, const std::string& id); // she has it
+    void gameHoldCob(const std::string& forHer = {});
     // Sophia's mind (sophia_mind.cpp).
     std::vector<std::string> sophiaActionIds();
     std::string sophiaMindPrompt(bool placeOrders, bool heSpoke);
@@ -1839,6 +1845,9 @@ public:
     bool sophiaFaceAt(glm::vec3& face) const;
     bool sophiaMouthAt(glm::vec3& mouth) const;
     bool gameCanOffer() const;
+    void sophiaCobHands(vf::voxel::MicroBehaviour& b, float dt); // the cob he gives her (sophia_corn.cpp)
+    void sophiaCobShow(const vf::voxel::MicroBehaviour& b);
+    float sophiaCobMouth() const; // how far her mouth is open for it (0..1); < 0: not her mouth's work
     float sophiaViewOff() const;
     void sophiaTalkView(float dt); // his view rests on her while the panel is open
     glm::mat4 sophiaLoadAt(const vf::voxel::MicroBehaviour& b) const;

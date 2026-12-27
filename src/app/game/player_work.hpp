@@ -14,6 +14,9 @@ inline constexpr float kWorkImpact = 0.55f * kWorkStroke; // from the swing's st
 // height at which the game parks its spare models (game_mode.cpp kHeldParking)
 inline constexpr float kParkingY = 38.f;
 // where the models of chopped things wait, along z from the held tools
+// s after her hand has gone out for the cob he gives her: it is hers
+constexpr float kCobTaken = 0.95f;
+
 inline float chopSlotZ(int slot) { return 40.f + 3.f * float(slot); }
 
 } // namespace vf::app

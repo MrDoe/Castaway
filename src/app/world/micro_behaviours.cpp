@@ -181,7 +181,9 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
     }
     // a bite of the cob he holds to her lips, then she chews (player_work.cpp, kOffer...)
     if (const float bite = m_game.offerT; bite > 0.95f && bite < 2.2f)
-        env = bite < 1.35f ? 0.95f : 0.16f + 0.16f * std::sin((bite - 1.35f) * 15.f);
+        env = m_game.roastFor.empty() ? (bite < 1.35f ? 0.95f : 0.16f + 0.16f * std::sin((bite - 1.35f) * 15.f)) : env;
+    if (const float chews = sophiaCobMouth(); chews >= 0.f && !(hers && level >= 0.f))
+        env = chews; // (the one she eats out of her hands)
     m_jawAngle += (env * 0.30f - m_jawAngle) * std::min(1.f, dt * 16.f);
     // test hook: hold the mouth at a given opening for headless captures
     static const char* const hold = getenv("VF_TEST_SOPHIA_JAW");
@@ -361,8 +363,10 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
         smileWant = 0.f;
         lid = std::min(lid, 1.f - std::clamp((m_game.herBed - 3.f) / 1.5f, 0.f, 1.f));
     }
-    if (smileHook)
-        smileWant = std::clamp(float(std::atof(smileHook)), 0.f, 1.f);
+    if (sophiaCobMouth() >= 0.f && !(hers && level >= 0.f)) // she eats
+        smileWant = 0.f;
+    if (smileHook || m_sophiaSmileHeld >= 0.f)
+        smileWant = std::clamp(smileHook ? float(std::atof(smileHook)) : m_sophiaSmileHeld, 0.f, 1.f);
     // test hook: hold the eyelids at a given opening (1 open, 0 closed for good)
     static const char* const lidHook = getenv("VF_TEST_SOPHIA_LID");
     if (lidHook)
@@ -2210,7 +2214,11 @@ void App::updateMicroBehaviours(float dt)
             if (m_game.active && m_game.staging && int(i) == m_game.stagingBehaviour &&
                 std::abs(m_game.shot.lean) > 1e-3f)
                 sophiaLeanHead(b, m_game.shot.lean);
+            if (m_game.active)
+                sophiaCobHands(b, dt);
             clearArms(0, int(i), b.boneRot, b.boneXform, m_game.bodyWorld, dt);
+            if (m_game.active)
+                sophiaCobShow(b);
             sophiaFace(b, dt);
         }
         m_microSvoPass.setBoneRotations(i, b.boneRot, b.boneXform);

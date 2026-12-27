@@ -167,6 +167,11 @@ struct FireDef {
         float seconds = 8.f;
         std::string offer;                // prompt: to hold it out to Sophia while he eats it
         std::vector<std::string> thanks;  // what she says after her bite, in turn
+        // given to her: she takes the cob off the stick and eats it out of her hands
+        std::string cob, bitten;          // the cob alone, and what she leaves of it
+        std::string stick;                // the stick without it, in his hand
+        float length = 0.f;               // m of kernels, from the tip down
+        std::string fist;                 // the clip her fingers close by
     } roast;
     // A log bench on one side of the pit: the direction to it (x, z) and the
     // height of its top. Without one (zero) people sit on the ground.
