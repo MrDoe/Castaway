@@ -4,7 +4,7 @@
 #   tools/package_castaway.sh [build-dir]         (default: build-release)
 #
 # Run it in the Castaway repository after
-#   cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+#   cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DVF_RELOCATABLE=ON
 #   ninja -C build-release voxelforge vf_shaders
 # It writes dist/castaway-linux-x86_64.tar.gz with the launcher, the binary, the compiled
 # shaders, the committed assets and scenery, the licences and the README. Nothing that is
@@ -15,6 +15,8 @@ cd "$(dirname "$0")/.."
 build="${1:-build-release}"
 name=castaway-linux-x86_64
 [[ -x "$build/voxelforge" ]] || { echo "no $build/voxelforge: build first" >&2; exit 1; }
+# without it the game looks for its files in this checkout, and only runs on this computer
+grep -q '^VF_RELOCATABLE:BOOL=ON$' "$build/CMakeCache.txt" || { echo "configure $build with -DVF_RELOCATABLE=ON" >&2; exit 1; }
 # only committed files travel, so a file that is new and not committed would be
 # missing from the game without a word (voices, models, grass cards)
 loose="$(git status --porcelain --untracked-files=all -- assets scenery)"
