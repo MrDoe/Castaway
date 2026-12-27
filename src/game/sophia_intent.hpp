@@ -127,7 +127,7 @@ bool sophiaPersuadable(const SophActionDef& action, const GameState& state, cons
 std::vector<std::pair<std::string, float>>
 scoreSophiaActions(const GameData& data, const GameState& state, const SophNeedInput& in);
 
-// Compass word for the direction from `from` to `to` (+x east, +z north),
+// Compass word for the direction from `from` to `to` (+x east, +z south),
 // eight 45-degree sectors; "right beside" under half a metre.
 std::string sophiaCompass(const glm::vec2& from, const glm::vec2& to);
 

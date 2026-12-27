@@ -274,7 +274,7 @@ void App::drawGameHud()
             if (goal && !(goal->hasMarker && help.mark))
                 goal = nullptr;
             if (g.state.can("compass")) {
-                // north is +Z, east +X (yaw 0 looks east)
+                // east is +X, south +Z: yaw 0 looks east, and turning right goes on to the south
                 const float width = std::min(screen.x * 0.30f, 560.f * u), hh = 44.f * u;
                 const float x0 = screen.x * 0.5f - width * 0.5f, y0 = margin;
                 ui::panel(dl, ImVec2(x0, y0), ImVec2(x0 + width, y0 + hh), u, ui::Surface::Plate);
@@ -291,7 +291,7 @@ void App::drawGameHud()
                     dl->AddLine(ImVec2(x, y0 + hh - 6.f * u), ImVec2(x, y0 + hh - (major ? 15.f : 10.f) * u),
                                 ImColor(190, 176, 150, major ? 230 : 120), u);
                 }
-                const char* names[4] = { "E", "N", "W", "S" };
+                const char* names[4] = { "E", "S", "W", "N" };
                 for (int i = 0; i < 4; ++i) {
                     const float bearing = float(i) * 1.5707963f;
                     if (std::abs(wrapAngle(bearing - m_camera.yaw)) > 1.5f)

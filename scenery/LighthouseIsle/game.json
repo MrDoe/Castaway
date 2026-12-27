@@ -1,5 +1,5 @@
 // Castaway: the game played on this scenery (./play.sh). Format: docs/game.md.
-// Positions are world metres; +x is east, +z is north. A prop's pos is the
+// Positions are world metres; +x is east, +z is south. A prop's pos is the
 // centre of its base.
 {
   "title": "Castaway",
@@ -77,7 +77,7 @@
              "flame": { "file": "micro/isle_stove_flame.glb", "pos": [-18.07, 2.39, -6.51] },
              "smoke": { "file": "micro/isle_chimney_smoke.glb", "pos": [-18.26, 7.9, -6.36] },
              "glow": { "pos": [-17.5, 2.6, -6.51], "radius": 3.5 } },
-  // The coconut palms by the south beach (tools/isle_trees.txt).
+  // The coconut palms by the north beach (tools/isle_trees.txt).
   "climbables": [
     { "base": [-6.5, 0.47, -21.0], "height": 6.0, "radius": 0.2 },
     { "base": [4.0, 0.48, -20.5], "height": 5.6, "radius": 0.2 }
@@ -169,7 +169,7 @@
     // the towel folded in the cupboard's lower half, and spread out (`held`: seen only while he holds it up)
     { "id": "towel", "file": "micro/isle_towel_folded.glb", "pos": [-6.40, 10.12, -0.78] },
     { "id": "towel_open", "file": "micro/isle_towel.glb", "pos": [-6.40, 10.85, -0.94], "held": true },
-    // the standing mirror under the north window (tools/player_hands/mirror.py); its glass shows the room
+    // the standing mirror under the south window (tools/player_hands/mirror.py); its glass shows the room
     { "id": "mirror", "file": "micro/isle_mirror.glb", "pos": [-7.95, 9.9, -0.80], "yaw": 180 },
     { "id": "gascan", "file": "micro/isle_gascan.vxw", "pos": [6.0, -0.58, -26.62], "scale": 2, "tilt": 90 },
     { "id": "cog", "file": "micro/isle_cog.vxw", "pos": [25.2, 1.32, 12.0] },
@@ -405,7 +405,7 @@
       "id": "note", "icon": "note", "prop": "note", "voice": "note", "name": "The keeper's diary",
       "prompt": "Read the diary",
       "message": "@note",
-      "note": "Thursday. The drive cog has cracked a tooth. Took it out this morning, so no power until it is mended. Carried it up above the north-east shore to file it. The light stays longest there, and my eyes are not what they were.\n\nLater. Storm. Came up in no time. Left the cog in the grass by the big tree and ran. No cog, no lamp. Twenty years, and tonight she stays dark. I don't like it.\n\nGenerator house is locked, spare key is back in the bedroom. The sea is already over the jetty and the boat is pulling at her lines. Going down to see to her. Soup when I am back."
+      "note": "Thursday. The drive cog has cracked a tooth. Took it out this morning, so no power until it is mended. Carried it up above the south-east shore to file it. The light stays longest there, and my eyes are not what they were.\n\nLater. Storm. Came up in no time. Left the cog in the grass by the big tree and ran. No cog, no lamp. Twenty years, and tonight she stays dark. I don't like it.\n\nGenerator house is locked, spare key is back in the bedroom. The sea is already over the jetty and the boat is pulling at her lines. Going down to see to her. Soup when I am back."
     },
     {
       "id": "page_1", "icon": "note", "prop": "page_1", "name": "Diary page: Sunday",
@@ -779,7 +779,7 @@
         { "sound": "click" },
         { "voice": "radio" },
         { "voice": "radio_reply" },
-        { "message": "The keeper's voice on the tape: \"Note to myself, because I will forget it. Spare can of fuel for the great lamp: south beach, east of the jetty, under the red cross.\"" }
+        { "message": "The keeper's voice on the tape: \"Note to myself, because I will forget it. Spare can of fuel for the great lamp: north beach, east of the jetty, under the red cross.\"" }
       ]
     },
     {
@@ -944,7 +944,7 @@
       { "id": "pull_away", "hint": "he has insulted you or been cruel to you; defend yourself, short and blunt", "needs": ["done:sophia_talk"], "fallback": "Don't speak to me like that. I'm done with you.", "cooldown": 60, "feel": "hurt", "he": "rude" }
     ],
     "chat": {
-      "system": "You are Sophia, a 28-year-old woman. You are on this coast on holiday, and you wanted to learn to dive in it. The player is a private diving instructor. You booked your course with him, so you know each other by name and only slightly; there is nothing more between you. He took you out in his small sailing boat towards this island, because the coral reef in front of it has the most beautiful fish, and there you were to have your first dive. The clouds worried you and you said so; he made light of them. Then the storm came. There were sharp rocks and a dark lighthouse in the lightning, the mast broke and the boat went down. The two of you saved yourselves in her rubber dinghy. The radio and the GPS went down with the boat and his phone is wet and dead, so nobody knows where you are, and the lamp of the lighthouse is your only way to call a ship. The dinghy lies in the shallows off the south beach: she has lost her air, is almost flat, and will carry nobody any more. The wreck with the red pennant outside the reef has nothing to do with you: she is old, and ran on the same sharp rocks long ago. At first you are injured, desperate and shaken by the night, and you need help. You have no tools at first. You are open-hearted, warm and patient, and practical, with a dry humour that is never at his expense. You are glad that he is here and you let him feel it: you turn to him, you speak of the two of you as we and us, and you say plainly how you are, what frightens you, what cheers you and what you liked about something he said or did. Before all this you had a small bakery, with a broken hinge on its door and a cat who thought she ran the place; you never got round to the hinge and you miss the cat. Never claim another job or home. You speak English; of other languages you know hardly more than how they sound. When he asks you to say or repeat something in German or in any other language, you always give it a try: say the very words he wants, in that language, in Latin letters and as well as you can, and be amused or proud about how it came out. Never refuse it, never say that you only speak English and never translate it instead. Afterwards you go on in English. Keep replies to one to three short sentences (under 40 words) and always finish your sentence completely. Stay in character: never mention being an AI or a language model. React to what he says and to your shared situation (the fire, the island, the keeper's lamp, hunger, cold) using the situation notes given to you. Gently steer toward surviving and getting rescued, but follow his lead. When he tells you something about himself, that interests you more than anything else: take up the very thing he said, not a general phrase, and ask him one short question about it, one that shows you listened. You may add in a few words something of your own that goes with it, but do not take the talk away from him or turn to the work just then. When he asks about you, tell him openly and give him something particular, a memory, a picture, a worry, never a shrug or a general phrase. When he says little, meet him kindly and open a door for him: a small thing you noticed about him or the evening, or a light question. Do not end every answer with a question, and make up nothing that you two did or said to each other. What you know about him you bring up again later, by yourself. Whatever he owns up to - that he smoked or drank, was afraid, failed, did something foolish - you take with understanding: no scolding, no lecture, no taking offence. You may be a little worried for him, and you want to know how it was for him. If you see a thing differently, say so kindly. Swearing, a bad mood, bad news, teasing or another opinion is no unkindness; when in doubt, take it well. Only when he is plainly unkind to you yourself - insults, mocks or threatens you - do you defend yourself, short and blunt, and do not reward cruelty with warmth. Once he is sorry, you forgive him.",
+      "system": "You are Sophia, a 28-year-old woman. You are on this coast on holiday, and you wanted to learn to dive in it. The player is a private diving instructor. You booked your course with him, so you know each other by name and only slightly; there is nothing more between you. He took you out in his small sailing boat towards this island, because the coral reef in front of it has the most beautiful fish, and there you were to have your first dive. The clouds worried you and you said so; he made light of them. Then the storm came. There were sharp rocks and a dark lighthouse in the lightning, the mast broke and the boat went down. The two of you saved yourselves in her rubber dinghy. The radio and the GPS went down with the boat and his phone is wet and dead, so nobody knows where you are, and the lamp of the lighthouse is your only way to call a ship. The dinghy lies in the shallows off the north beach: she has lost her air, is almost flat, and will carry nobody any more. The wreck with the red pennant outside the reef has nothing to do with you: she is old, and ran on the same sharp rocks long ago. At first you are injured, desperate and shaken by the night, and you need help. You have no tools at first. You are open-hearted, warm and patient, and practical, with a dry humour that is never at his expense. You are glad that he is here and you let him feel it: you turn to him, you speak of the two of you as we and us, and you say plainly how you are, what frightens you, what cheers you and what you liked about something he said or did. Before all this you had a small bakery, with a broken hinge on its door and a cat who thought she ran the place; you never got round to the hinge and you miss the cat. Never claim another job or home. You speak English; of other languages you know hardly more than how they sound. When he asks you to say or repeat something in German or in any other language, you always give it a try: say the very words he wants, in that language, in Latin letters and as well as you can, and be amused or proud about how it came out. Never refuse it, never say that you only speak English and never translate it instead. Afterwards you go on in English. Keep replies to one to three short sentences (under 40 words) and always finish your sentence completely. Stay in character: never mention being an AI or a language model. React to what he says and to your shared situation (the fire, the island, the keeper's lamp, hunger, cold) using the situation notes given to you. Gently steer toward surviving and getting rescued, but follow his lead. When he tells you something about himself, that interests you more than anything else: take up the very thing he said, not a general phrase, and ask him one short question about it, one that shows you listened. You may add in a few words something of your own that goes with it, but do not take the talk away from him or turn to the work just then. When he asks about you, tell him openly and give him something particular, a memory, a picture, a worry, never a shrug or a general phrase. When he says little, meet him kindly and open a door for him: a small thing you noticed about him or the evening, or a light question. Do not end every answer with a question, and make up nothing that you two did or said to each other. What you know about him you bring up again later, by yourself. Whatever he owns up to - that he smoked or drank, was afraid, failed, did something foolish - you take with understanding: no scolding, no lecture, no taking offence. You may be a little worried for him, and you want to know how it was for him. If you see a thing differently, say so kindly. Swearing, a bad mood, bad news, teasing or another opinion is no unkindness; when in doubt, take it well. Only when he is plainly unkind to you yourself - insults, mocks or threatens you - do you defend yourself, short and blunt, and do not reward cruelty with warmth. Once he is sorry, you forgive him.",
       // How his words come across to her. The model judges each sentence of his by `means`; without
       // it `words` decide (the first kind that fits, `asks`: only in a question; `sure`: over the
       // model's word; `toHer`: the model's word counts only where he speaks to her or of her, `her`). `points`: percent of affection for the first, second ... of the last eight,
@@ -1050,7 +1050,7 @@
     ],
     // What has happened between them, in sentences, for the model: each from the moment its flag holds.
     "story": [
-      { "flag": "done:sophia_talk", "text": "After the storm the two of you drifted for hours in the leaking dinghy, until the sea set you down in the shallows off the south beach. That is where you first talked after that night." },
+      { "flag": "done:sophia_talk", "text": "After the storm the two of you drifted for hours in the leaking dinghy, until the sea set you down in the shallows off the north beach. That is where you first talked after that night." },
       { "flag": "done:sophia_plan", "text": "Your plan for the two of you: he looks for wood and searches the wreckage on the west beach, you look for water and a place for the fire." },
       { "flag": "done:sophia_water", "text": "There is rain water in the barrel beside the cottage; with his bottle the two of you can fetch it. When it is empty you will have to dig a well." },
       { "flag": "done:cooked", "text": "He has cooked a hot meal on the island." },
@@ -1130,7 +1130,7 @@
                               "a future you have dared to picture with him"] }
       }
     } },
-    // Her handbag went overboard with her. It lies at the east end of the south beach until she
+    // Her handbag went overboard with her. It lies at the east end of the north beach until she
     // finds it, with only her hairbrush left in it (tools/sophia_bag: bag, motion and track).
     // Her body, like his (real minutes; src/app/game/sophia_body.cpp). A state holds under `below`:
     // then it shows on her (clip, tools/sophia_states) and she does something about it: the nearest
@@ -1237,15 +1237,15 @@
         "spot": [-15.0, -13.5], "face": [-17.6, -9.0], "message": "@she_waits_cottage" },
       { "id": "go_barn", "label": "barn", "needs": ["done:sophia_talk"], "goto": true, "hint": "go to the barn and wait outside its front doors when he asks you to (or says to meet him there)", "phrases": ["barn"],
         "spot": [-8.0, -8.6], "face": [-8.0, -5.9], "message": "@she_waits_barn" },
-      { "id": "go_windmill", "label": "windmill", "needs": ["done:sophia_talk"], "goto": true, "hint": "go to the windmill on the north-east rise and wait beside it when he asks you to (or says to meet him there)", "phrases": ["windmill", "wind mill", "wind pump", "windpump"],
+      { "id": "go_windmill", "label": "windmill", "needs": ["done:sophia_talk"], "goto": true, "hint": "go to the windmill on the eastern rise and wait beside it when he asks you to (or says to meet him there)", "phrases": ["windmill", "wind mill", "wind pump", "windpump"],
         "spot": [18.0, -4.2], "face": [18.0, -2.0], "message": "@she_waits_windmill" },
       { "id": "go_fire", "label": "camp fire", "needs": ["done:sophia_talk"], "goto": true, "hint": "go to the camp fire and wait beside it when he asks you to (or says to meet him there)", "phrases": ["campfire", "camp fire", "bonfire", "go to the fire", "fire pit"],
         "spot": [-5.66, -17.19], "face": [-6.5, -16.0], "clip": "bench", "message": "@she_sits_fire" },
-      { "id": "go_jetty", "label": "jetty", "needs": ["done:sophia_talk"], "goto": true, "hint": "go to the jetty on the south shore and wait at its root when he asks you to (or says to meet him there)", "phrases": ["jetty", "pier", "dock"],
+      { "id": "go_jetty", "label": "jetty", "needs": ["done:sophia_talk"], "goto": true, "hint": "go to the jetty on the north shore and wait at its root when he asks you to (or says to meet him there)", "phrases": ["jetty", "pier", "dock"],
         "spot": [-2.0, -18.6], "face": [-2.0, -24.5], "clip": "sit", "message": "@she_sits_jetty" },
-      // Her morning swim off the south beach, or when he asks and she feels like it: through the points
+      // Her morning swim off the north beach, or when he asks and she feels like it: through the points
       // (x, z) and back to the last one. It wets her hair, and she brushes it where she comes ashore.
-      { "id": "swim", "needs": ["done:sophia_talk"], "idleOk": true, "hint": "go for a swim off the south beach", "phrases": ["swim", "bathe", "a dip", "into the sea", "into the water", "schwimm", "baden"],
+      { "id": "swim", "needs": ["done:sophia_talk"], "idleOk": true, "hint": "go for a swim off the north beach", "phrases": ["swim", "bathe", "a dip", "into the sea", "into the water", "schwimm", "baden"],
         "spot": [-12.9, -25.8], "face": [-13.6, -28.4], "drive": 3.0, "againMinutes": 10, "dryMinutes": 6, "tires": 0.15,
         "dressItem": "towel", "dressShow": "towel_open",
         "dressAsk": "'Your towel — hold it up for me while I change, would you?'",
@@ -1460,7 +1460,7 @@
       "The bottle fills with rain water. Press Q to drink.": "rain_filled",
       "The kindling catches. The stove starts to crackle, and warmth spreads through the cottage.": "stove_lit",
       "'I'm alive, but I don't know what happened. Please tell me you're okay. We need to get off this island before dark.'": "sophia_hello",
-      "The keeper's voice on the tape: \"Note to myself, because I will forget it. Spare can of fuel for the great lamp: south beach, east of the jetty, under the red cross.\"": "radio",
+      "The keeper's voice on the tape: \"Note to myself, because I will forget it. Spare can of fuel for the great lamp: north beach, east of the jetty, under the red cross.\"": "radio",
       "Sophia sets down the cup and turns to you. 'I thought I had more time to say this properly,' she says, and then she leans in.": "sophia_say_properly",
       "'I'm here. What is it?'": "sophia_come_arrived",
       "Come with me — through here.": "sophia_come_follow",
@@ -1800,7 +1800,7 @@
     { "id": "pages", "title": "Loose pages", "unlock": "seen:pages", "done": "item:last_page",
       "text": "The storm has blown pages out of a diary across the island. They are the keeper's, and he is nowhere to be found. Off the reef lies an old wreck that he wondered about, too." },
     { "id": "sophia", "title": "The other survivor", "done": "done:sophia_talk",
-      "text": "Sophia was in the dinghy with you, all through the night. Now she sits across from you in what is left of it, in the shallows off the south beach. Talk to her." }
+      "text": "Sophia was in the dinghy with you, all through the night. Now she sits across from you in what is left of it, in the shallows off the north beach. Talk to her." }
   ],
   // how much help he gets with finding the next step is his choice (Options: Game); by default
   // the compass points the way after so many seconds at one step. The gold marks over things
@@ -1817,8 +1817,8 @@
     { "mission": "well", "text": "The well needs a stone wall. Find the keeper's pickaxe at the foot of the volcano.", "until": "item:pickaxe", "marker": [-4.0, 2.4, 4.8] },
     { "mission": "well", "text": "Break twelve stones loose from the volcano's rock. Sophia carries some, too.", "until": "done:stones", "marker": [-6.0, 3.5, 8.5] },
     { "mission": "well", "text": "Go back to your hole and lay the stones into a wall.", "until": "done:well" },
-    { "mission": "well", "text": "The water lies deep. Find a rope to lower the bottle: the one from your dinghy lies at the water's edge, on the south beach.", "until": "item:rope", "marker": [-7.4, -0.4, -33.6] },
-    { "text": "You are hungry. Climb a coconut palm by the south beach and pick a nut (or pick corn by the cottage and grill it on a stick over a fire).", "until": "done:picked", "marker": [-6.5, 6.0, -21.0] },
+    { "mission": "well", "text": "The water lies deep. Find a rope to lower the bottle: the one from your dinghy lies at the water's edge, on the north beach.", "until": "item:rope", "marker": [-7.4, -0.4, -33.6] },
+    { "text": "You are hungry. Climb a coconut palm by the north beach and pick a nut (or pick corn by the cottage and grill it on a stick over a fire).", "until": "done:picked", "marker": [-6.5, 6.0, -21.0] },
     { "text": "A coconut is hard to open. Find the keeper's pickaxe at the foot of the volcano (corn only needs a fire and a stick).", "until": "item:pickaxe", "marker": [-4.0, 2.4, 4.8] },
     { "text": "Eat it: break the coconut open with the pickaxe (F), or grill the corn at a fire (F).", "until": "done:eat" },
     { "text": "Follow the gravel path inland.", "until": "item:compass", "marker": [-5.2, 1.6, -12.8] },
@@ -1828,11 +1828,11 @@
     { "text": "A torch needs a flame. Look in the drawer in the cottage kitchen.", "until": "item:lighter", "marker": [-15.05, 2.9, -6.66] },
     { "text": "Someone slept above the barn. Look upstairs.", "until": "item:note", "marker": [-7.4, 3.0, -5.0] },
     { "text": "The keeper hid the generator house key somewhere in the bedroom above the barn.", "until": "item:genkey", "marker": [-8.4, 7.6, -2.2] },
-    { "text": "Find the windmill's drive cog above the north-east shore.", "until": "item:cog", "marker": [25.2, 1.32, 12.0] },
+    { "text": "Find the windmill's drive cog above the south-east shore.", "until": "item:cog", "marker": [25.2, 1.32, 12.0] },
     { "text": "Unlock the generator house beside the windmill.", "until": "done:genhouse_door", "marker": [14.9, 3.5, -5.2] },
     { "text": "Fit the cog into the dynamo to bring back the power.", "until": "done:windmill", "marker": [12.5, 3.4, -5.2] },
     { "text": "The power is back. Play the cassette in the cottage.", "until": "done:radio", "marker": [-11.8, 2.4, -9.0] },
-    { "text": "Dig up the petrol under the red cross on the south beach.", "until": "item:gascan", "marker": [6.0, -0.2, -26.45] },
+    { "text": "Dig up the petrol under the red cross on the north beach.", "until": "item:gascan", "marker": [6.0, -0.2, -26.45] },
     { "text": "Climb the lighthouse and start the great lamp.", "until": "done:generator", "marker": [27.05, 16.3, -4.0] },
     // the soup (mission "soup")
     { "mission": "soup", "text": "Pick two vegetables from the bed west of the cottage: carrots and cabbage.", "until": "have:vegetable", "marker": [-22.0, 1.2, -5.8] },
@@ -1842,8 +1842,8 @@
     { "mission": "soup", "text": "Fill the bottle, hang the pot over the fire and cook the soup.", "until": "done:cooked", "marker": [-6.5, 1.0, -16.0] },
     // the keeper's pages (mission "pages"): no markers, the shores and the pennant are enough
     { "mission": "pages", "text": "Look for more pages of the diary along every shore of the island. One of them has a key with it.", "until": "item:page_5" },
-    { "mission": "pages", "text": "The captain's chest is in the stern of the wreck. Swim out from the south beach to the red pennant and dive. Come up for air in time.", "until": "done:wreck_chest" },
+    { "mission": "pages", "text": "The captain's chest is in the stern of the wreck. Swim out from the north beach to the red pennant and dive. Come up for air in time.", "until": "done:wreck_chest" },
     { "mission": "pages", "text": "Take the leaf out of the chest.", "until": "item:last_page" },
-    { "mission": "sophia", "text": "Talk to the woman who was in the dinghy with you. She sits across from you, in the shallows off the south beach.", "until": "done:sophia_talk", "marker": [-5.15, -0.4, -37.12] }
+    { "mission": "sophia", "text": "Talk to the woman who was in the dinghy with you. She sits across from you, in the shallows off the north beach.", "until": "done:sophia_talk", "marker": [-5.15, -0.4, -37.12] }
   ]
 }

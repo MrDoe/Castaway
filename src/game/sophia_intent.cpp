@@ -431,12 +431,12 @@ std::string sophiaCompass(const glm::vec2& from, const glm::vec2& to)
     const glm::vec2 d = to - from;
     if (glm::length(d) < 0.5f)
         return "right beside";
-    // +x east, +z north: 0 degrees = east, 90 = north
+    // +x east, +z south, as the sun runs: 0 degrees = east, 90 = south
     float deg = std::atan2(d.y, d.x) * 180.f / 3.14159265f;
     if (deg < 0.f)
         deg += 360.f;
-    static const char* const names[8] = { "east", "north-east", "north", "north-west",
-                                          "west", "south-west", "south", "south-east" };
+    static const char* const names[8] = { "east", "south-east", "south", "south-west",
+                                          "west", "north-west", "north", "north-east" };
     return names[int((deg + 22.5f) / 45.f) % 8];
 }
 
