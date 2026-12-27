@@ -100,6 +100,7 @@ struct SophiaMind {
     float fist = 0.f;           // how far her hand is closed round what she holds (0..1)
     std::string fistWant;       // the clip that closes it now (empty = it opens)
     std::string fistClip;       // the one it is closed by
+    float loose = 0.f;          // how far her empty hands hang loose, the fingers a little bent
     std::string fistLeft;       // the one that closes her left hand, as far as both are on the axe
     float cob = -1.f;           // s since her hand went out for the cob he gives her; < 0 none
     float cobPause = 0.f;       // s it rests before the next bite, while she speaks

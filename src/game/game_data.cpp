@@ -1887,9 +1887,11 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             if (const Json* w = o->find("waiting"))
                 s.waiting = way(*w);
             s.waitSeconds = float(number(*o, "waitSeconds", s.waitSeconds));
+            s.hands = strings(*o, "hands");
+            s.loose = float(number(*o, "loose", 0.f));
             if (!good || s.ways.empty() || every.size() == 1 || every.size() > 2 || !(s.every.x > 2.f) ||
-                s.every.y < s.every.x || !(s.waitSeconds > 0.f)) {
-                err = "sophia stands: `ways` each name a clip, `every` is [least, most] seconds over 2, `waitSeconds` over 0";
+                s.every.y < s.every.x || !(s.waitSeconds > 0.f) || !(s.loose >= 0.f && s.loose <= 1.f)) {
+                err = "sophia stands: `ways` each name a clip, `every` is [least, most] seconds over 2, `waitSeconds` over 0, `loose` 0 to 1";
                 return false;
             }
         }

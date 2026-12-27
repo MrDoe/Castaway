@@ -523,6 +523,8 @@ struct SophStandsDef {
     glm::vec2 every { 9.f, 20.f }; // s she stands in one way: least, most
     SophStandDef waiting;
     float waitSeconds = 25.f;      // so long without a word or a step of his, and she shows it
+    std::vector<std::string> hands; // clips that close her hands: with nothing in them, standing or
+    float loose = 0.f;              // walking, her fingers are bent by this share of them
 };
 
 // Her shoulder bag: lost on the beach, looked for, found, looked through, and

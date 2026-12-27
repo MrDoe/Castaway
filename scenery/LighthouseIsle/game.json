@@ -1138,10 +1138,11 @@
     // finds it, with only her hairbrush left in it (tools/sophia_bag: bag, motion and track).
     // How she stands about (tools/sophia_stands): her weight on one leg or the other, each way from these
     // `spirit`s on (0 = despair) for `every` [least, most] seconds; `waiting` once he has kept her standing
-    // there for `waitSeconds` without a word.
+    // there for `waitSeconds` without a word. Her empty hands are bent by the share `loose` of `hands`.
     "stands": {
       "ways": [{ "clip": "stand_easy" }, { "clip": "stand_clasp" }, { "clip": "stand_hip", "spirit": 0.4 }],
-      "every": [9, 20], "waiting": { "clip": "stand_wait", "spirit": 0.3 }, "waitSeconds": 25
+      "every": [9, 20], "waiting": { "clip": "stand_wait", "spirit": 0.3 }, "waitSeconds": 25,
+      "hands": ["hold", "hold_left"], "loose": 0.3
     },
     // Her body, like his (real minutes; src/app/game/sophia_body.cpp). A state holds under `below`:
     // then it shows on her (clip, tools/sophia_states) and she does something about it: the nearest

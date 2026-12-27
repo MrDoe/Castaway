@@ -33,23 +33,29 @@ namespace app {
 using namespace game_detail;
 
 // Her fingers round what she holds, on top of whatever pose she has: the tracks
-// of the clip its grip names ("hand"), eased in and out. The bones hang from the
-// hand, so nothing else moves.
+// of the clip its grip names ("hand"), eased in and out. Empty hands are never
+// stretched flat: standing and walking her fingers are a little bent. The bones hang
+// from the hand, so nothing else moves.
 void App::sophiaCloseHand(vf::voxel::MicroBehaviour& b, float dt)
 {
     SophiaMind& m = m_game.mind;
     m.fist = std::clamp(m.fist + (m.fistWant.empty() ? -4.f : 5.f) * dt, 0.f, 1.f);
     if (!m.fistWant.empty())
         m.fistClip = m.fistWant;
+    const vf::game::SophStandsDef& stands = m_game.data.sophiaStands;
+    const bool free = !(b.clip && b.clipActive) && !m_game.staging && !sophiaLying();
+    m.loose = std::clamp(m.loose + (free ? 2.5f : -4.f) * dt, 0.f, 1.f);
     if (b.boneRot.size() != b.rig.bones.size() || b.boneXform.size() != b.boneRot.size() ||
         size_t(m_sophiaMicro) >= m_microClips.size())
         return;
     for (const auto& clip : m_microClips[size_t(m_sophiaMicro)]) {
         const vf::voxel::MicroClip& c = *clip;
-        const float much = c.name == m.fistClip ? m.fist : c.name == m.fistLeft ? m.axeBoth : 0.f;
-        if (much <= 0.f)
+        const auto eased = [](float x) { return x * x * (3.f - 2.f * x); };
+        const float held = eased(c.name == m.fistClip ? m.fist : c.name == m.fistLeft ? m.axeBoth : 0.f);
+        const bool hand = std::find(stands.hands.begin(), stands.hands.end(), c.name) != stands.hands.end();
+        const float w = std::max(held, hand ? stands.loose * eased(m.loose) : 0.f);
+        if (w <= 0.f)
             continue;
-        const float w = much * much * (3.f - 2.f * much);
         for (size_t k = 0; k < b.rig.bones.size(); ++k) {
             const vf::voxel::MicroBone& bone = b.rig.bones[k];
             if (bone.role != vf::voxel::BoneRole::Finger || bone.parent < 0)
