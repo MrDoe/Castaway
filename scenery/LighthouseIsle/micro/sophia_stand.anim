@@ -10,6 +10,7 @@
   "speed": 1.0,
   "stride": 0.9,
   "blendIn": 0.15,
+  "madeAt": 1.15,
   "body": [
     {
       "t": 0.0,

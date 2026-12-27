@@ -198,13 +198,14 @@ void App::sophiaCarryArm(vf::voxel::MicroBehaviour& b, float dt)
     }
     const glm::vec3 shoulder = bones[size_t(arm.upper)].a, elbow = bones[size_t(arm.fore)].a,
                     wrist = bones[size_t(arm.hand)].a; // (the forearm's own segment ends in the hand)
-    const glm::vec3 to(0.265f, -0.395f, 0.11f);
+    const float size = sophiaSize(b.scale);
+    const glm::vec3 to = size * glm::vec3(0.265f, -0.395f, 0.11f), log = size * kUnderArm;
     const vf::voxel::ArmPose pose =
         vf::voxel::reachArm(shoulder, elbow, wrist, shoulder + to, glm::vec3(1.f, 0.f, -0.6f));
     // the hand: under the log, its palm against it; half of its turn is the forearm's
     const glm::vec3 fingers = glm::normalize(glm::vec3(-0.8f, 0.05f, 0.55f));
-    const glm::vec3 knuckles = to + 0.09f * fingers;
-    const glm::vec3 inward(kUnderArm.x - knuckles.x, kUnderArm.y - knuckles.y, 0.f);
+    const glm::vec3 knuckles = to + 0.09f * size * fingers;
+    const glm::vec3 inward(log.x - knuckles.x, log.y - knuckles.y, 0.f);
     // (at rest her fingers point down and ahead, the palm to her thigh)
     const glm::mat3 hand = frameOf(fingers, inward) *
                            glm::transpose(frameOf({ 0.119f, -0.854f, 0.505f }, { -0.97f, -0.21f, -0.13f }));
@@ -232,7 +233,7 @@ glm::mat4 App::sophiaLoadAt(const vf::voxel::MicroBehaviour& b) const
         return glm::mat4(1.f);
     const size_t t = size_t(arm.trunk);
     const auto at = [&](const glm::vec3& p) { return b.toWorld(b.boneRot[t] * p + b.boneXform[t]); };
-    const glm::vec3 foot = b.rig.bones[size_t(arm.upper)].a + kUnderArm;
+    const glm::vec3 foot = b.rig.bones[size_t(arm.upper)].a + sophiaSize(b.scale) * kUnderArm;
     const glm::vec3 o = at(foot);
     glm::mat4 M(1.f);
     M[1] = glm::vec4(glm::normalize(at(foot + glm::vec3(0.f, 0.f, 0.1f)) - o), 0.f);

@@ -935,6 +935,8 @@ void MicroBehaviour::animateBones()
             clipLocalRot.assign(n, glm::mat3(1.f));
         float bodyHdg = 0.f;
         clip->sample(clipTime, rig, clipLocalRot, bodyOffset, bodyHdg);
+        if (clip->madeAt > 0.f)
+            bodyOffset *= scale / clip->madeAt;
         bodyRot = axisRotation(glm::vec3(0, 1, 0), glm::radians(bodyHdg));
         // Eye contact on top of the clip pose: a seated actor (Sophia at the
         // fire) turns her head toward the speaker while she speaks. The yaw

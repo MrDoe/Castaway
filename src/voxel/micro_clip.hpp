@@ -54,6 +54,7 @@ struct MicroClip {
     float speed = 0.20f;
     float stride = 0.90f;
     float blendIn = 0.20f;
+    float madeAt = 0.f;   // the scale of the figure the body's way is in metres for (0: any)
     bool ownHead = false; // a hand is at her head: she looks at nobody meanwhile
 
     std::vector<BodyKey> body;

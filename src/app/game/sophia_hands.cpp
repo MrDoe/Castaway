@@ -4,6 +4,7 @@
 // hand towards him or on his arm is reached for as it comes.
 // Data: game.json sophia.gestures and sophia.gaze ("soft", "near", "flirtHand").
 #include "app/app.hpp"
+#include "app/game/player_work.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -280,7 +281,7 @@ void App::sophiaArms(vf::voxel::MicroBehaviour& b, const vf::game::HandNow& now,
             const glm::vec3 right = glm::normalize(b.toWorld(b.rig.center - glm::vec3(0.1f, 0.f, 0.f)) -
                                                    b.toWorld(b.rig.center));
             glm::vec3 sleeve = m_game.player.pos +
-                               glm::vec3(0.f, 0.70f * m_game.data.player.height, 0.f) + 0.23f * right;
+                               glm::vec3(0.f, 0.70f * m_game.data.player.height, 0.f) + 0.23f * playerSize(m_game.data.player.eye) * right;
             if (m_game.sitting) { // side by side on the log: the arm next to her, under his lower eyes
                 glm::vec3 toHer = b.toWorld(b.rig.center) - m_camera.pos;
                 toHer.y = 0.f;
@@ -291,7 +292,7 @@ void App::sophiaArms(vf::voxel::MicroBehaviour& b, const vf::game::HandNow& now,
             const glm::vec3 p = glm::transpose(trunk) * (b.toLocal(sleeve) - b.boneXform[size_t(arm.trunk)]);
             fingers = glm::normalize(glm::vec3(0.12f, 0.40f, 0.90f));
             inward = { 0.92f, -0.15f, 0.15f };
-            to = p - fingers * kPalm;
+            to = p - fingers * (kPalm * sophiaSize(b.scale));
             const float reach = 0.96f * (glm::distance(shoulder, elbow) + glm::distance(elbow, wrist));
             const float far = glm::distance(shoulder, to);
             const float step = dt / 0.35f; // (not yet, or no longer: she is too far off)
@@ -303,9 +304,10 @@ void App::sophiaArms(vf::voxel::MicroBehaviour& b, const vf::game::HandNow& now,
             // an open palm before her chest, or further out to him; higher where the panel would hide it
             const bool high = m_game.chatting;
             const float size = 0.5f + 0.5f * m_armsNow.size;
-            to = shoulder + glm::vec3(0.02f, -0.26f + (high ? 0.19f : 0.f), (high ? 0.27f : 0.33f) * size);
+            to = glm::vec3(0.02f, -0.26f + (high ? 0.19f : 0.f), (high ? 0.27f : 0.33f) * size);
             if (def->when == "you")
                 to.z += 0.13f * size;
+            to = shoulder + sophiaSize(b.scale) * to;
             to.y += 0.025f * std::sin(3.14159265f * std::min(1.f, m_armsNow.t / def->seconds));
             fingers = { 0.10f, 0.25f, 0.95f };
             inward = { 0.30f, 0.95f, -0.10f };
@@ -339,7 +341,7 @@ void App::sophiaHandTo(vf::voxel::MicroBehaviour& b, bool left, const glm::vec3&
     const glm::mat3 toTrunk = glm::transpose(b.boneRot[size_t(arm.trunk)]);
     const glm::vec3 way = glm::normalize(toTrunk * b.dirToLocal(fingers));
     const glm::vec3 shoulder = bones[size_t(arm.upper)].a;
-    glm::vec3 to = toTrunk * (b.toLocal(at) - b.boneXform[size_t(arm.trunk)]) - kPalm * way;
+    glm::vec3 to = toTrunk * (b.toLocal(at) - b.boneXform[size_t(arm.trunk)]) - kPalm * sophiaSize(b.scale) * way;
     const float reach = 0.97f * (glm::distance(shoulder, bones[size_t(arm.fore)].a) +
                                  glm::distance(bones[size_t(arm.fore)].a, bones[size_t(arm.hand)].a));
     if (const float far = glm::distance(shoulder, to); far > reach)
@@ -378,7 +380,7 @@ void App::sophiaHandsOnLap(vf::voxel::MicroBehaviour& b, float dt)
         const glm::vec3 in = glm::normalize(hips[1 - k] - hips[k]);
         // on top of the thigh, square to it
         const glm::vec3 over = glm::normalize(-down + along * glm::dot(down, along));
-        sophiaHandTo(b, k == 1, glm::mix(hips[k], knees[k], k == 1 ? 0.78f : 0.84f) + 0.095f * over,
+        sophiaHandTo(b, k == 1, glm::mix(hips[k], knees[k], k == 1 ? 0.78f : 0.84f) + 0.095f * sophiaSize(b.scale) * over,
                      glm::normalize(along + 0.25f * in), -over, w, { 1.f, -0.3f, -0.15f }); // (elbows out, clear of her waist)
     }
 }
@@ -518,7 +520,7 @@ bool App::sophiaMouthAt(glm::vec3& mouth) const
     const vf::voxel::MicroBehaviour& b = m_microBehaviours[size_t(m_sophiaMicro)];
     for (size_t k = 0; k < b.rig.bones.size(); ++k)
         if (b.rig.bones[k].name == "head")
-            mouth = b.toWorld(b.boneRot[k] * (b.rig.bones[k].a + kLips) + b.boneXform[k]);
+            mouth = b.toWorld(b.boneRot[k] * (b.rig.bones[k].a + sophiaSize(b.scale) * kLips) + b.boneXform[k]);
     return true;
 }
 

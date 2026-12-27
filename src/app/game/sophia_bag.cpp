@@ -68,6 +68,8 @@ bool App::sophiaBagLoad()
         std::string err;
         if (!vf::voxel::readPropTrack(g.root + "/" + g.data.sophiaBag.track, bag.track, err))
             spdlog::error("game: sophia's bag: {}", err);
+        if (m_sophiaMicro >= 0 && size_t(m_sophiaMicro) < m_microBehaviours.size())
+            bag.track.resize(sophiaSize(m_microBehaviours[size_t(m_sophiaMicro)].scale));
     }
     return bag.track.valid();
 }

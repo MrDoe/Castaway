@@ -289,7 +289,7 @@ void App::playerHands(float dt)
         glm::vec3 in(side == 0 ? 1.f : -1.f, 0.f, 0.f);
         in -= f * glm::dot(in, f);
         in = glm::normalize(in - t * glm::dot(in, t));
-        fist[side] = f * kFist.x + in * kFist.y;
+        fist[side] = playerSize(g.data.player.eye) * (f * kFist.x + in * kFist.y);
         haftRest[side] = glm::normalize(t + f * kHaftLean);
         acrossRest[side] = glm::normalize(f - t * kHaftLean);
     }
@@ -317,6 +317,9 @@ void App::playerHands(float dt)
     }
     const float w = ease(g.work), c = ease(g.carry), l = ease(g.torchUp);
     const float hold = kiss && free ? g.shot.hands : 0.f;
+    const float hers = m_sophiaMicro >= 0 && size_t(m_sophiaMicro) < m_microBehaviours.size()
+                           ? sophiaSize(m_microBehaviours[size_t(m_sophiaMicro)].scale)
+                           : 1.f;
     const float sit = g.sitRest;
     for (size_t k = 0; k < bones; ++k)
         if (b.rig.bones[k].name == "spine" || b.rig.bones[k].name == "chest")
@@ -470,7 +473,7 @@ void App::playerHands(float dt)
         for (int k = 0; k < 2; ++k) {
             const float out = k == 0 ? 1.f : -1.f;
             const auto ofHead = [&](const glm::vec3& v) {
-                return g.kissHead * glm::vec3(v.x * out, v.y, v.z);
+                return hers * (g.kissHead * glm::vec3(v.x * out, v.y, v.z));
             };
             const vf::game::StageKind kind = g.stagingKind;
             const bool beside = kind == vf::game::StageKind::Arm && g.sitting;

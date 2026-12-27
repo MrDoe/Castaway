@@ -204,6 +204,9 @@ bool App::gameRefreshProps()
         l.file = g.data.sophiaBag.model;
         l.role = "micro";
         l.name = "game:sophia_bag";
+        for (const vf::voxel::worldfile::WorldLayer& her : m_layers.layers())
+            if (her.name == "sophia" && her.scale > 0.f)
+                l.scale = sophiaSize(her.scale);
         for (int c = 0; c < 3; ++c)
             l.pos[c] = kHeldParking[c] + (c == 2 ? kSophiaBagRow : 0.f);
         layers.push_back(std::move(l));
@@ -265,7 +268,7 @@ bool App::gameRefreshProps()
         l.name = "game:playerbody";
         for (int c = 0; c < 3; ++c)
             l.pos[c] = kHeldParking[c];
-        l.scale = 1.0f;
+        l.scale = playerSize(g.data.player.eye);
         l.behaviour = "grazer 2.2 1.2 1.0";
         // player_work.cpp, HandsLook
         l.looks = { "left_open+right_open", "left_grip+right_grip", "left_open+right_grip",

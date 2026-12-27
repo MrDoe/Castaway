@@ -102,7 +102,8 @@
   "dive": { "airSeconds": 45, "recoverSeconds": 3 },
   // The sea falls away towards the world's edge (tools/isle_gen.cpp): a diver
   // goes no deeper than the reef and stays short of that edge.
-  "player": { "maxDive": 4.5, "swimLimit": 47 },
+  // (he stands 1.85 m, she 1.80 m: "scale" of her layer in world.json)
+  "player": { "height": 1.80, "eye": 1.70, "maxDive": 4.5, "swimLimit": 47 },
   "needs": { "thirstVoice": "thirsty", "hungerVoice": "hungry", "tireMinutes": 70, "tireStroke": 0.008, "tireWell": 0.06 },
   "reach": 2.8,
   "dig": { "diameter": 0.7, "pickDiameter": 0.45, "animalRefusal": "I don't do things like that." },

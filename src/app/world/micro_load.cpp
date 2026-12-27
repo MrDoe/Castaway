@@ -142,6 +142,7 @@ void App::loadMicroObjects()
     std::vector<std::string> behaviourFiles;
     std::vector<bool> hollowLayers;
     std::vector<std::string> commandFiles;
+    std::vector<float> layerScales;
     std::vector<vf::voxel::MicroRig> microRigs;
     std::vector<vf::voxel::MicroWorld> worlds;
     // A layer whose manifest names a `meshSource` is drawn from its MESH, not
@@ -772,6 +773,7 @@ void App::loadMicroObjects()
         behaviourFiles.push_back(l.behaviour);
         hollowLayers.push_back(l.hollow);
         commandFiles.push_back(l.command);
+        layerScales.push_back(p.scale);
         // The FUR CARDS. A micro object whose material grows fur (21,
         // `fleece`) gets a coat of hair cards; the vase and the urn do not,
         // and the fur pass stays empty for them.
@@ -932,6 +934,7 @@ void App::loadMicroObjects()
         // the object keeps its exact geometry while it moves.
         vf::voxel::MicroBehaviour b;
         const bool wants = b.configure(behaviourFiles[i]);
+        b.scale = layerScales[i];
         b.active = wants;
         if (wants) {
             b.reset(oc.aabbMin, float(i) * 7.31f + 1.7f);

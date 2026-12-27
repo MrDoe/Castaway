@@ -29,6 +29,7 @@ struct PropTrack {
         float weight[4] = {};
     };
     int bones = 0, frames = 0;
+    float size = 1.f;            // of the person, against the one it was made for (resize)
     float fps = 30.f;
     uint32_t joint = 0;          // the person's bone (MicroBone::id) whose joint
     glm::vec3 jointAt { 0.f };   // is here at rest
@@ -38,6 +39,8 @@ struct PropTrack {
 
     bool valid() const { return bones > 0 && frames > 0; }
     float length() const { return fps > 0.f ? float(frames - 1) / fps : 0.f; }
+    // For a person `k` times the size: every place in it goes with them.
+    void resize(float k);
     // Every bone at `t` seconds, held at both ends.
     void sample(float t, std::vector<PropPose>& out) const;
 };

@@ -160,6 +160,8 @@ bool parseMicroClip(const std::string& text, MicroClip& out)
             if (!j.num(out.stride)) return false;
         } else if (k == "blendIn") {
             if (!j.num(out.blendIn)) return false;
+        } else if (k == "madeAt") {
+            if (!j.num(out.madeAt)) return false;
         } else if (k == "ownHead") {
             if (!j.boolean(out.ownHead)) return false;
         } else if (k == "body" && j.eat('[')) {
@@ -274,6 +276,8 @@ std::string serializeMicroClip(const MicroClip& clip)
     o << "  \"speed\": " << clip.speed << ",\n";
     o << "  \"stride\": " << clip.stride << ",\n";
     o << "  \"blendIn\": " << clip.blendIn << ",\n";
+    if (clip.madeAt > 0.f)
+        o << "  \"madeAt\": " << clip.madeAt << ",\n";
     if (clip.ownHead)
         o << "  \"ownHead\": true,\n";
 

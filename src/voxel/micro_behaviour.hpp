@@ -55,6 +55,7 @@ struct MicroBehaviour {
     float swing = 0.f;              // Hinge: 0 shut .. 1 open
     bool open = false;              // Hinge: where it is heading
 
+    float scale = 1.f;         // the layer's: a clip's way of the body grows with the figure
     bool rigid = false;        // no skeleton: the body moves as one piece
     bool followGround = false; // walks down slopes as well as up
 

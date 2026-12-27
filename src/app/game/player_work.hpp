@@ -2,6 +2,13 @@
 // What the player's work with a tool shares between game_mode and player_work.
 namespace vf::app {
 
+// The bodies' measures in the code (m), Sophia's clips and the track of her bag were
+// made for a Sophia of this scale and a player with his eyes at this height: how big
+// they are now, against that.
+inline constexpr float kSophiaMadeAt = 1.15f, kPlayerMadeAt = 1.6f;
+inline float sophiaSize(float scale) { return scale / kSophiaMadeAt; }
+inline float playerSize(float eye) { return eye / kPlayerMadeAt; }
+
 inline constexpr float kWorkStroke = 0.62f; // one blow that can be watched (s)
 inline constexpr float kWorkImpact = 0.55f * kWorkStroke; // from the swing's start to the hit
 // height at which the game parks its spare models (game_mode.cpp kHeldParking)

@@ -14,6 +14,7 @@
 // layered_world.cpp).
 #include "game/player.hpp"
 #include "app/app.hpp"
+#include "app/game/player_work.hpp"
 #include "game/walk_path.hpp"
 
 #include "voxel/arm_reach.hpp"
@@ -494,8 +495,9 @@ void App::sophiaLeanHead(vf::voxel::MicroBehaviour& b, float lean)
 // log, one hand lies on his knee and the other on his thigh. `side`: which way that is.
 void App::sophiaNestle(vf::voxel::MicroBehaviour& b, float share, float side)
 {
-    constexpr float kHeadUp = 0.10f;  // m from the joint of her head to its middle
-    constexpr float kOnTop = 0.19f, kInward = 0.03f; // her head's middle over his shoulder's joint, and towards his neck
+    const float size = sophiaSize(b.scale);
+    const float kHeadUp = 0.10f * size;  // m from the joint of her head to its middle
+    const float kOnTop = 0.19f * size, kInward = 0.03f; // her head's middle over his shoulder's joint, and towards his neck
     constexpr float kSlide = 0.08f;   // m she slides forward on the log,
     constexpr float kSlip = 0.05f;    // and with it down over its round at most
     int head = -1;
@@ -589,7 +591,7 @@ void App::sophiaOnLap(vf::voxel::MicroBehaviour& b, float share, const glm::vec3
     to[size_t(root)] = glm::mat3(glm::cross(y, z), y, z);
     const glm::vec3 headAt = b.toLocal(m_game.hisLapHead);
     vf::voxel::composeBoneChain(b.rig, to, rot, xform);
-    const glm::vec3 hipsLie = headAt - (rot[size_t(head)] * (bones[size_t(head)].a + glm::vec3(0.f, 0.09f, 0.f)) + xform[size_t(head)] -
+    const glm::vec3 hipsLie = headAt - (rot[size_t(head)] * (bones[size_t(head)].a + glm::vec3(0.f, 0.09f * sophiaSize(b.scale), 0.f)) + xform[size_t(head)] -
                                         (rot[size_t(root)] * bones[size_t(root)].a + xform[size_t(root)]));
     // her legs hang over the front of the log, away from him, the feet on the ground
     const bool hisLeft = glm::dot(b.dirToLocal(toHim), glm::vec3(1.f, 0.f, 0.f)) > 0.f; // he is at her left
@@ -892,9 +894,10 @@ void App::sophiaBedRisePlace(vf::voxel::MicroBehaviour& b)
     const glm::vec3 eyes = eyesNow();
     const float eyesOverFeet = eyes.y - (oc.aabbMin.y + b.renderOffset().y); // standing, her box's bottom is her soles
     const float ground = floorY > -1e8f ? floorY : bed->pos.y - 0.45f;
-    const glm::vec3 sitBedEyes = inBed + glm::vec3(-0.05f, 0.70f, 0.f);
-    const glm::vec3 sitEdgeEyes = seatEdge + glm::vec3(0.f, 0.72f, 0.f);
-    const glm::vec3 standEyes(stand.x, ground + glm::mix(1.5f, eyesOverFeet, up), stand.z);
+    const float size = sophiaSize(b.scale);
+    const glm::vec3 sitBedEyes = inBed + glm::vec3(-0.05f, 0.70f * size, 0.f);
+    const glm::vec3 sitEdgeEyes = seatEdge + glm::vec3(0.f, 0.86f * size, 0.f);
+    const glm::vec3 standEyes(stand.x, ground + glm::mix(1.5f * size, eyesOverFeet, up), stand.z);
     const glm::vec3 want =
         glm::mix(glm::mix(glm::mix(g.bedRiseHips, sitBedEyes, sitUp), sitEdgeEyes, edge), standEyes, up);
     b.offset += want - eyes;
@@ -1437,7 +1440,7 @@ void App::updateMicroBehaviours(float dt)
                     // (on a log: hips on its top, which is where he stands)
                     const bool bench = heSitsOnLog();
                     if (!staged) // (else already measured from the eyes)
-                        b.offset.y -= bench ? 0.84f : 0.62f;
+                        b.offset.y -= (bench ? 0.84f : 0.62f) * playerSize(m_game.data.player.eye);
                     {
                         b.poseRot.assign(b.rig.bones.size(), glm::mat3(1.f));
                         auto setPose = [&](const char* nm, glm::vec3 deg) {
@@ -1957,7 +1960,7 @@ void App::updateMicroBehaviours(float dt)
         if (onBench) {
             // the clip is made for feet `seatY` under the top (its body key
             // lowers her from there; a last step's pelvis sink is taken out)
-            const float seat = fire.seatTop - fire.seatY - b.pivot.y - b.gaitBob;
+            const float seat = fire.seatTop - fire.seatY * sophiaSize(b.scale) - b.pivot.y - b.gaitBob;
             b.offset.y += (seat - b.offset.y) * std::min(1.f, dt * 4.f);
         }
         const bool outOfBed = m_game.active && int(i) == m_sophiaMicro &&

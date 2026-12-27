@@ -149,7 +149,7 @@ void App::sophiaHoldTool()
                 // what has a grip of its own lies in the hand and turns with the wrist
                 if (a.hasGrip && wrist >= 0) {
                     const glm::mat3& held = b.boneRot[size_t(wrist)];
-                    at = b.toWorld(held * (b.rig.bones[size_t(wrist)].a + a.gripAt) + b.boneXform[size_t(wrist)]);
+                    at = b.toWorld(held * (b.rig.bones[size_t(wrist)].a + sophiaSize(b.scale) * a.gripAt) + b.boneXform[size_t(wrist)]);
                     R = b.renderRot() * held * vf::voxel::boneEulerMatrix(a.gripTurn);
                     grip = glm::vec3(0.f);
                 }
@@ -1508,7 +1508,7 @@ void App::updateGame(float dt)
                         g.armDown = glm::normalize(elbow - shoulder);
                         const glm::vec3 out = -hisSide * herLeft;
                         g.armOut = glm::normalize(out - g.armDown * glm::dot(out, g.armDown));
-                        g.armOn = glm::mix(shoulder, elbow, 0.20f) + 0.055f * g.armOut;
+                        g.armOn = glm::mix(shoulder, elbow, 0.20f) + 0.055f * sophiaSize(b.scale) * g.armOut;
                     }
                 }
                 // it begins once she has turned to him

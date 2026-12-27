@@ -55,6 +55,15 @@ bool readPropTrack(const std::string& path, PropTrack& out, std::string& err)
     return true;
 }
 
+void PropTrack::resize(float k)
+{
+    size *= k;
+    jointAt *= k;
+    lying *= k;
+    for (Held& h : held)
+        h.rest.pos *= k;
+}
+
 void PropTrack::sample(float t, std::vector<PropPose>& out) const
 {
     out.resize(size_t(bones));
@@ -66,7 +75,7 @@ void PropTrack::sample(float t, std::vector<PropPose>& out) const
     const auto read = [&](int frame, int bone) {
         const int16_t* v = &data[(size_t(frame) * size_t(bones) + size_t(bone)) * 7];
         PropPose p;
-        p.pos = glm::vec3(v[0], v[1], v[2]) * 1e-4f;
+        p.pos = glm::vec3(v[0], v[1], v[2]) * (1e-4f * size);
         p.turn = glm::normalize(glm::quat(float(v[6]), float(v[3]), float(v[4]), float(v[5])));
         return p;
     };
