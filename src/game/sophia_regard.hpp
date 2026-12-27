@@ -35,6 +35,11 @@ bool regardCool(const SophRegardDef& def, const SophiaRegard& regard);
 // How talkative she is, 0 (hardly a word) .. 1 (in the best of moods): her spirits,
 // less what he has annoyed her; hurt, she says no more than she must.
 float regardChatty(const SophRegardDef& def, const SophiaRegard& regard, float spirit);
+
+// How far she smiles, 0..1, when `want` is what the moment is worth: not at all while she despairs
+// (`spirit`), and a broad smile settles to a lighter one after a moment (`since`, seconds it has lasted).
+// Up to 0.42 her lips stay together, beyond that they part (glb_mesh.vert).
+float sophiaSmiles(float want, float spirit, float since);
 // The seconds she keeps quiet of her own accord, for that mood.
 inline float chattyPause(float seconds, float chatty) { return seconds * (2.4f - 1.8f * chatty); }
 

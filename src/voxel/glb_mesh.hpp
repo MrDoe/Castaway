@@ -56,7 +56,8 @@ struct GlbModel {
         float eye = 0.f;  // _EYE: 1 on an eyeball, which turns as a whole
         float hair = 0.f; // _HAIR: above 0 on a grown strand (a flat ribbon), how open it lies
         bool shell = false; // a hair shell (its part's name has "hair"): its edge frays (fringe pass)
-        glm::vec3 smile { 0.f }; // _SMX/_SMY/_SMZ: where it moves at a full smile (m)
+        glm::vec3 smile { 0.f }; // _SMX/_SMY/_SMZ: where it moves at a full smile, her lips together (m)
+        float part = 0.f;        // _HAIR below 0: how far up (+) or down (-) it goes as they part (m)
         float lip = 0.f;         // _SMW: shade of the skin at a full smile (folds - / cheeks +), a log
     };
     std::vector<Vertex> verts;
@@ -121,11 +122,12 @@ struct GlbGpuVertex {
     std::array<uint8_t, 4> weight {}; // unorm; all zero = rigid
     glm::vec2 uv {};               // TEXCOORD_0, into the material textures
     std::array<int8_t, 4> tangent {}; // snorm xyz + handedness sign in w (zero = none)
-    std::array<uint8_t, 4> face {};   // x = jaw weight (_JAW), y = skin (_SKIN), z = eyeball (_EYE)
+    std::array<uint8_t, 4> face {};   // x = jaw weight (_JAW), y = skin (_SKIN), z = eyeball (_EYE), w = hair, or below 50 the parting lips
     std::array<int8_t, 4> smile {};   // the offset at a full smile, snorm * kGlbSmileReach
 };
 static_assert(sizeof(GlbGpuVertex) == 48);
 constexpr float kGlbSmileReach = 0.016f; // m; glb_mesh.vert's kSmileReach
+constexpr float kGlbPartReach = 0.007f;  // m; glb_mesh.vert's kPartReach
 
 // The first material texture of the model (one texture pair per drawn world
 // is all the GLB pass binds; a model with several textured materials draws

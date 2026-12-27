@@ -460,8 +460,9 @@ void main()
             }
         }
     }
-    // the folds of a smile (cheeks, laughter lines): shade on the skin, redder where deep
-    albedo *= exp(vFold * vec3(0.85, 1.0, 1.08));
+    // the folds of a smile (laughter lines): shade on the skin, redder where deep; above 0 a
+    // cheek takes colour
+    albedo *= exp(vFold * (vFold > 0.0 ? vec3(1.0, 0.45, 0.5) : vec3(0.85, 1.0, 1.08)));
     // Tangent-space normal detail through the file's own vertex tangents
     // (interpolated, hence stable at every distance). Both derivative-frame
     // forms tried before this (height-gradient, then cotangent) built the
@@ -492,16 +493,18 @@ void main()
     }
     // a hair shell's picture runs along the hair: red the strands' relief across
     // it, green how each strand lies (it shifts the strand's gleam, so that the
-    // gleam breaks up from strand to strand instead of lying over them as a band)
-    float hairLie = 0.0;
+    // gleam breaks up from strand to strand instead of lying over them as a band),
+    // blue how much it may gleam there at all (less at the parting's roots)
+    float hairLie = 0.0, hairGloss = 1.0;
     // wet hair (the ship's wreck look, weatherGlbVertex: its roughness has come down):
     // strands cling together, dark gaps between them, and shine
     const float wetHair = hair && vShell > 0.5 ? 1.0 - smoothstep(0.58, 0.70, vColor.a) : 0.0;
     if (hair && vShell > 0.5 && dot(vTangent.xyz, vTangent.xyz) > 1e-6) {
-        const vec2 relief = texture(uNormal, vUV).rg * 2.0 - 1.0;
+        const vec3 relief = texture(uNormal, vUV).rgb * 2.0 - 1.0;
         const vec3 T = normalize(vTangent.xyz - n * dot(n, vTangent.xyz));
         n = normalize(n + T * relief.x * mix(0.9, 1.15, wetHair));
         hairLie = relief.y;
+        hairGloss = clamp(relief.z * 1.03, 0.0, 1.0);
     }
     // close up, her skin's own fine structure (not on eyes, hair, cloth)
     if (vSkin > 0.5 && !hair)
@@ -632,6 +635,7 @@ void main()
             const float seen = smoothstep(1.2, 0.4, fwidth(q.x));
             gleam = mix(gleam, 1.6 * mix(0.22, smoothstep(0.52, 0.92, st), seen), wetHair);
         }
+        gleam *= hairGloss;
         const float thin = mix(1.0, 2.4, wetHair);
         const vec3 H = normalize(kSunDir + V);
         const float a = dot(normalize(strand + n * (-0.06 + 0.16 * jitter)), H);

@@ -478,7 +478,8 @@ private:
     float m_sophiaLineT = 0.f;
     float m_jawAngle = 0.f;
     float m_sophiaSmile = 0.f;      // how far she smiles now (0..1)
-    float m_sophiaSmileFor = 0.f;   // seconds of a full smile left (something cheered her)
+    float m_sophiaSmileFor = 0.f;   // seconds of a happy smile left (something cheered her)
+    float m_sophiaSmileSince = 0.f; // seconds this one has lasted
     float m_sophiaSmileHeld = -1.f; // the test script's own, 0..1 (< 0: none)
     // Hair momentum (glb_mesh.vert FaceTable row 10): the head's tracked
     // motion and the spring state of her locks (world-space tip lag, metres)

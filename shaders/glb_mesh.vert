@@ -92,6 +92,7 @@ layout(location = 6) in vec4 aTangent; // xyz tangent, w = handedness sign
 layout(location = 7) in vec4 aFace;    // x = the file's jaw weight (_JAW)
 layout(location = 8) in vec4 aSmile;   // xyz = the offset at a full smile / kSmileReach
 const float kSmileReach = 0.016;       // m (voxel::kGlbSmileReach)
+const float kPartReach = 0.007;        // m (voxel::kGlbPartReach)
 
 layout(location = 0) out vec3 vWorld;
 layout(location = 1) out vec3 vNormal;
@@ -124,7 +125,7 @@ void main()
 {
     const int w = int(pc.b.z + 0.5);
     vec3 restPos = aPos;
-    vFold = aSmile.w * uFace[w * kFaceRows + 6].x;
+    vFold = aSmile.w * uFace[w * kFaceRows + 6].x * uFace[w * kFaceRows + 6].x; // (the folds come late)
     vFlameWide = 0.0;
     vHemi = uFace[w * kFaceRows + 7].yzw;
     mat3 eyeTurn = mat3(1.0);
@@ -158,12 +159,16 @@ void main()
         const vec4 windV = uFace[w * kFaceRows + 4];
         const vec4 headV = uFace[w * kFaceRows + 5];
         const vec4 swingV = uFace[w * kFaceRows + 10]; // her hair's momentum
-        // her smile, before the jaw opens: it moves lips, cheeks and lids
+        // her smile, before the jaw opens. First the corners of her mouth, her cheeks and
+        // the lower lids go up, her lips together; only a wide smile parts them.
         const float smile = uFace[w * kFaceRows + 6].x;
         if (smile > 1e-4) {
             restPos += aSmile.xyz * (kSmileReach * smile);
         }
-        const float jawOpen = f0.x + 0.07 * smile;
+        const float parted = smoothstep(0.42, 0.95, smile);
+        if (parted > 0.0 && aFace.w > 0.002 && aFace.w < 0.2)
+            restPos.y += (aFace.w * 255.0 - 25.0) / 24.0 * kPartReach * parted;
+        const float jawOpen = f0.x + 0.085 * parted;
         if (eyeLR > 0.0 && eyeRR > 0.0) {
             const vec3 lat = normalize(eyeR - eyeL);
             // A negative radius: the file paints the lower jaw itself

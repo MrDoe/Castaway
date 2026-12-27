@@ -1013,7 +1013,7 @@
     // exaggeration and cfg_weight; Turbo ignores both and plays `sound` instead.
     "feelings": {
       "calm":    { "hint": "nothing special", "voice": 0.55, "pace": 0.5, "flirts": true },
-      "glad":    { "hint": "happy, thankful, relieved", "voice": 0.65, "pace": 0.45, "smile": 1, "flirts": true },
+      "glad":    { "hint": "happy, thankful, relieved", "voice": 0.65, "pace": 0.45, "smile": 0.8, "flirts": true },
       "teasing": { "hint": "joking with him, poking fun", "voice": 0.6, "pace": 0.45, "smile": 0.6, "lids": 0.95, "sound": "[chuckle]", "flirts": true },
       "tender":  { "hint": "touched, close to him, comforting him", "voice": 0.4, "pace": 0.45, "smile": 0.45, "lids": 0.9, "headDown": 2, "flirts": true },
       "curious": { "hint": "he tells something about himself and she wants to know more", "voice": 0.6, "pace": 0.5, "smile": 0.3, "headDown": -1, "tilt": 4, "eyes": "hold", "flirts": true },
@@ -1030,8 +1030,8 @@
     "gaze": [
       { "listen": 0.9, "speak": 0.75, "aside": 0.8, "near": 1.4 },
       { "flag": "love:warm", "listen": 0.93, "speak": 0.8, "aside": 0.8, "flirtEvery": [18, 32], "smile": 0.45, "soft": 0.9, "near": 1.2 },
-      { "flag": "love:close", "listen": 0.95, "speak": 0.85, "aside": 0.6, "flirtEvery": [16, 30], "smile": 0.6, "lids": 0.88, "tilt": 4, "dip": 0.08, "soft": 0.8, "near": 1.0, "flirtHand": true },
-      { "flag": "love:inlove", "listen": 1, "speak": 1, "aside": 0, "flirtEvery": [8, 16], "smile": 0.7, "lids": 0.8, "tilt": 6, "dip": 0.12, "soft": 0.7, "near": 0.8, "flirtHand": true }
+      { "flag": "love:close", "listen": 0.95, "speak": 0.85, "aside": 0.6, "flirtEvery": [16, 30], "smile": 0.5, "lids": 0.88, "tilt": 4, "dip": 0.08, "soft": 0.8, "near": 1.0, "flirtHand": true },
+      { "flag": "love:inlove", "listen": 1, "speak": 1, "aside": 0, "flirtEvery": [8, 16], "smile": 0.6, "lids": 0.8, "tilt": 6, "dip": 0.12, "soft": 0.7, "near": 0.8, "flirtHand": true }
     ],
     // What her hands do in a talk: at most every second sentence, never the same twice
     // running, and those to herself ("self") at least "again" seconds apart. "when" is the

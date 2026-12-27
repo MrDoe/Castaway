@@ -336,6 +336,8 @@ bool loadGlb(const std::string& path, GlbModel& out, std::string& err)
                     float h = 0.f;
                     cgltf_accessor_read_float(hairAcc, v, &h, 1);
                     vert.hair = std::clamp(h, 0.f, 1.f);
+                    if (h < 0.f) // no hair: -1..0 is the way of the parting lips, from 6 mm down to 6 mm up
+                        vert.part = glm::length(linear[1]) * 0.006f * (-2.f * std::max(h, -1.f) - 1.f);
                 }
                 if (tan && std::abs(det) > 1e-12f) {
                     float t4[4] = { 0.f, 0.f, 0.f, 1.f };
@@ -1037,6 +1039,7 @@ bool makeGlbActor(GlbModel model, float scale, GlbActor& out, std::string& err,
     {
         v.pos = (v.pos - corner) * scale;
         v.smile *= scale;
+        v.part *= scale;
     }
     for (auto& j : model.joints)
         j.pos = (j.pos - corner) * scale;
@@ -1371,7 +1374,12 @@ std::vector<GlbGpuVertex> glbGpuVertices(const GlbActor& actor, glm::vec3 offset
                    // 255: a grown strand only (fur_cards HAIR_STRAND), not the scalp layer;
                    // 77 (0.3): a hair shell (glb_mesh.vert's fringe); 140 (0.55): one whose
                    // picture runs along the hair (_SKIN 0), lit as hair
-                   uint8_t(v.hair > 0.10f ? 255 : !v.shell ? 0 : v.skin < 0.01f ? 140 : 77) };
+                   // 1..49: no hair, how her lips part in a smile (25: not at all)
+                   uint8_t(v.hair > 0.10f    ? 255
+                           : v.part != 0.f   ? 25 + std::lround(24.f * glm::clamp(v.part / kGlbPartReach, -1.f, 1.f))
+                           : !v.shell        ? 0
+                           : v.skin < 0.01f  ? 140
+                                             : 77) };
         {
             const glm::vec3 t(v.tangent);
             const float tl = glm::length(t);

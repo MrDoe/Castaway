@@ -13,6 +13,7 @@
 // and it cannot be resampled onto the world lattice by accident (guarded in
 // layered_world.cpp).
 #include "game/player.hpp"
+#include "game/sophia_regard.hpp"
 #include "app/app.hpp"
 #include "app/game/player_work.hpp"
 #include "game/walk_path.hpp"
@@ -345,12 +346,14 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
         m_sophiaGlance = 1.8f + 1.6f * nextRand();
         m_sophiaGlanceIn = (m_game.state.has("love:inlove") ? 9.f : 18.f) + 14.f * nextRand();
     }
-    float smileWant = m_sophiaSmileFor > 0.f ? 1.f : (m_sophiaGlance > 0.f ? 0.45f : 0.f);
+    float smileWant = m_sophiaSmileFor > 0.f ? 0.8f : (m_sophiaGlance > 0.f ? 0.4f : 0.f);
     if (m_game.active) {
         smileWant = cool ? 0.f : std::max({ smileWant, feeling.smile * feels, talks ? m_sophiaTalks.smile : 0.f });
         lid = std::min(lid, 1.f - (1.f - feeling.lids) * feels);
         if (talks)
             lid = std::min(lid, m_sophiaTalks.lids);
+        m_sophiaSmileSince = smileWant > 0.05f ? m_sophiaSmileSince + dt : 0.f;
+        smileWant = vf::game::sophiaSmiles(smileWant, m_game.state.her.spirit, m_sophiaSmileSince);
     }
     static const char* const smileHook = getenv("VF_TEST_SOPHIA_SMILE");
     if (m_game.active && m_game.staging) { // the kiss: a calm face
@@ -371,14 +374,13 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
     static const char* const lidHook = getenv("VF_TEST_SOPHIA_LID");
     if (lidHook)
         lid = std::clamp(float(std::atof(lidHook)), 0.f, 1.f);
-    m_sophiaSmile += (smileWant - m_sophiaSmile) * std::min(1.f, dt * (smileWant > m_sophiaSmile ? 5.f : 2.5f));
+    m_sophiaSmile += (smileWant - m_sophiaSmile) * std::min(1.f, dt * (smileWant > m_sophiaSmile ? 3.6f : 1.4f));
     if (smileHook)
         m_sophiaSmile = smileWant;
-    m_microSvoPass.setFaceSmile(size_t(m_sophiaMicro), m_sophiaSmile);
-    // (lying against him she smiles with her lips closed: the smile itself parts them)
+    // (lying against him she smiles with her lips closed)
     const bool shut = m_game.active && m_game.staging && m_game.stagingKind == vf::game::StageKind::Arm;
-    m_microSvoPass.setFaceAnim(size_t(m_sophiaMicro),
-                               glm::vec4(m_jawAngle - (shut ? 0.22f * m_sophiaSmile : 0.f), m_gazeYaw, m_gazePitch, lid));
+    m_microSvoPass.setFaceSmile(size_t(m_sophiaMicro), shut ? std::min(m_sophiaSmile, 0.42f) : m_sophiaSmile);
+    m_microSvoPass.setFaceAnim(size_t(m_sophiaMicro), glm::vec4(m_jawAngle, m_gazeYaw, m_gazePitch, lid));
     // Hair wind: scenery wind direction into rest space (her behaviour
     // rotation is yaw-only), scaled to a tip displacement in the shader.
     if (sophiaLying()) {
