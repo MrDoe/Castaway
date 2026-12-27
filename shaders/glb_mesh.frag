@@ -10,6 +10,7 @@
 // model; colour and normal come from the file.
 
 #include "micro_shade.glsl"
+#include "glb_lids.glsl"
 
 layout(early_fragment_tests) in;
 
@@ -30,6 +31,9 @@ layout(set = 2, binding = 1) uniform sampler2D uOwnShadow;
 // What the mirror in view shows (record_mirror.cpp): the room drawn from the eye's image
 // behind the glass, so that the pixel to read is this one with left and right swapped.
 layout(set = 2, binding = 2) uniform sampler2D uMirror;
+// Her face's table (glb_mesh.vert)
+layout(std430, set = 0, binding = 15) readonly buffer FaceTable { vec4 uFace[]; };
+const int kFaceRows = 13; // MicroSvoPass::kFaceRows
 
 layout(location = 0) in vec3 vWorld;
 layout(location = 1) in vec3 vNormal;
@@ -339,6 +343,59 @@ float smokeAlong(vec3 ro, vec3 rd, vec3 foot, float height, float wide, float t,
     return 1.0 - through;
 }
 
+// Her upper lid as it comes down. The skin painted round the open eye has nothing to show
+// for what slides out from under the fold: stretched over it, it drew the lashes out into
+// long lines and pulled the fold into waves. The picture of her closed eyes has that skin,
+// and it goes down with the lid's edge; its lashes lie before what is under the edge.
+// `fine`: metres of her rest pose per pixel; `ball`: this is the eyeball.
+vec3 lidPaint(vec3 paint, int w, float fine, bool ball)
+{
+    const float lid = uFace[w * kFaceRows + 0].w;
+    const vec3 eyeL = uFace[w * kFaceRows + 2].xyz, eyeR = uFace[w * kFaceRows + 3].xyz;
+    // (shut for good, a patch with that picture stands before the eye: glb_mesh.vert)
+    if (lid > 0.995 || lid < 0.125 || uFace[w * kFaceRows + 11].y == 0.0)
+        return paint;
+    const bool left = distance(vRest, eyeL) < distance(vRest, eyeR);
+    const float mm = distance(eyeL, eyeR) / 67.0;
+    const vec3 d = (vRest - (left ? eyeL : eyeR)) / mm;
+    if (dot(d, d) > 25.0 * 25.0 || d.z < 0.0)
+        return paint;
+    const vec4 at = uFace[w * kFaceRows + (left ? 11 : 12)]; // u = x + y * l, v = z + w * y
+    const float l = dot(d, normalize(eyeR - eyeL)), i = left ? l : -l, y = d.y;
+    const float shut = lidShut(lid);
+    const float line = lidLine(i, shut), fold = lidFold(i), drawn = lidLashLine(i);
+    const float lod = log2(max(fine / mm * abs(at.y) * float(textureSize(uAlbedo, 0).x), 1e-3)) - 0.7;
+    const float under = smoothstep(0.15, -0.15, y - line); // below the lid's edge
+    if (!ball) {
+        const float k = min((fold - drawn) / max(fold - line, 1.0), 1.0);
+        // (in the shade of the fold it is as dark and cool as round the open eye)
+        const vec3 skin = textureLod(uAlbedo, vec2(at.x + at.y * l, at.z + at.w * (drawn + (y - line) * k)), lod).rgb *
+                          mix(vec3(0.515, 0.595, 0.70), vec3(1.0), smoothstep(0.3, 1.0, shut));
+        // the open eye's own lashes stay on the edge, shorter the further they lean forward
+        const float lash = 5.5 - 3.2 * smoothstep(0.0, 0.6, shut);
+        const float own = (1.0 - smoothstep(0.4 * lash, lash, y - line)) * (1.0 - smoothstep(0.5, 1.0, shut));
+        const float side = smoothstep(-19.0, -12.5, i) * smoothstep(18.0, 13.5, i);
+        float on = side * (1.0 - under) * (1.0 - smoothstep(-0.9, 0.1, y - fold)) * (1.0 - own) *
+                   smoothstep(0.03, 0.3, shut);
+        // and the corner by the nose closes with it
+        on = max(on, smoothstep(8.0, 11.5, i) * smoothstep(15.5, 12.0, i) * smoothstep(0.2, 0.65, shut) *
+                         (1.0 - smoothstep(2.0, 4.5, line - y)) * under);
+        paint = mix(paint, skin, on);
+    } else {
+        // the sky painted into the upper half of her iris: the lid is between it and the eye
+        // now, so what turns down from under there is as brown as the rest
+        const float sky = smoothstep(0.9, 1.3, paint.b / max(paint.r, 1e-4)) *
+                          (1.0 - smoothstep(0.25, 0.45, paint.r)) * smoothstep(0.1, 0.4, shut);
+        paint = mix(paint, min(dot(paint, vec3(0.3, 0.6, 0.1)), 0.05) * vec3(1.45, 0.84, 0.58), sky);
+    }
+    const float len = mix(0.45, 1.0, min(shut, 1.0));
+    const vec3 lashes = textureLod(uAlbedo, vec2(at.x + at.y * l, at.z + at.w * (drawn + (y - line) / len)), lod).rgb;
+    const float dark = pow(clamp(dot(lashes, vec3(0.3, 0.6, 0.1)) / 0.172, 0.0, 1.0), 0.4545);
+    const float before = smoothstep(-16.5, -12.0, i) * smoothstep(14.0, 11.0, i) * under *
+                         (1.0 - smoothstep(3.5, 6.5, (line - y) / len)) * smoothstep(0.2, 0.7, shut);
+    return paint * pow(1.0 - before * (1.0 - dark), 2.2);
+}
+
 void main()
 {
     const int w = int(pc.b.z + 0.5);
@@ -435,10 +492,13 @@ void main()
     // two or three texels apart, and the coarser level one tap takes let the
     // neighbour's colour in as thin lines along their seams.
     const vec2 du = dFdx(vUV), dv = dFdy(vUV);
-    const vec3 paint = 0.25 * (texture(uAlbedo, vUV + 0.125 * du + 0.375 * dv, -1.4).rgb +
+    vec3 paint = 0.25 * (texture(uAlbedo, vUV + 0.125 * du + 0.375 * dv, -1.4).rgb +
                                texture(uAlbedo, vUV - 0.375 * du + 0.125 * dv, -1.4).rgb +
                                texture(uAlbedo, vUV + 0.375 * du - 0.125 * dv, -1.4).rgb +
                                texture(uAlbedo, vUV - 0.125 * du - 0.375 * dv, -1.4).rgb);
+    const float fine = max(length(dFdx(vRest)), length(dFdy(vRest)));
+    if (vSkin > 0.5 || (vSkin < 0.0 && vSkin > -1.5))
+        paint = lidPaint(paint, w, fine, vSkin < 0.0);
     vec3 albedo = vColor.rgb * vColor.rgb * paint;
     // The studio's reference picture projected onto the rest surface: mix 0
     // leaves the albedo untouched. Faded where the surface turns away from

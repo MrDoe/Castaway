@@ -9,12 +9,13 @@
 #include "micro_rig.glsl"
 #include "micro_motion.glsl"
 #include "mirror_cut.glsl"
+#include "glb_lids.glsl"
 
 // Per-world face animation (binding 15): [anim(jaw,yaw,pitch,lid), jaw
 // anchor+radius, eyeL anchor+radius, eyeR anchor+radius] per world. Rest
 // space centres from the model's own jaw/eye joints (zero radius = off).
 layout(std430, set = 0, binding = 15) readonly buffer FaceTable { vec4 uFace[]; };
-const int kFaceRows = 11; // MicroSvoPass::kFaceRows
+const int kFaceRows = 13; // MicroSvoPass::kFaceRows
 // 1: this draw is the figure's own shadow (MicroSvoPass, m_glbShadowPipeline):
 // only depth, seen along the sunlight in the tile row 9 names
 // 2: every mesh's shadow on the world, in the picture pc.camPos names (micro_sun_map.cpp)
@@ -38,23 +39,12 @@ vec3 faceEye(vec3 p, vec3 C, float R, mat3 Rg, float lid)
     return mix(p, q, wt);
 }
 
-// The edges of her lids, as the eye opening is cut (measured in the figure, mean of both
-// eyes): x = upper, y = lower, mm above the eye's middle, i = mm from it towards the nose.
-vec2 lidEdges(float i)
-{
-    const float c = i - 0.7;
-    return vec2(2.4 - (c < 0.0 ? 0.0301 * c * c : 0.0127 * pow(max(c, 1e-4), 2.5)),
-                -5.8 + (i < 0.0 ? 0.00757 * pow(max(-i, 1e-4), 2.4)
-                                : 0.0518 * pow(max(i, 1e-4), 1.4)));
-}
-// how far a blink has gone, 0 .. 1.06 (it goes down to lid 0.15)
-float lidShut(float lid) { return min(1.25 * (1.0 - lid), 1.06); }
-
 // A blink where the eyeball is one of its own: the upper lid slides down to the lower
 // one, over the whole width of the opening, and lies down on the ball as it goes (open it
-// stands some 4 mm before it); it draws the skin above it along, less and less up to the
-// brow. Lengths in mm of a head whose eyes are 67 mm apart; inward = towards the nose.
-vec3 blinkLid(vec3 p, vec3 C, vec3 inward, float mm, float lid)
+// stands some 4 mm before it). The fold above it stays; what comes out from under it is
+// painted by glb_mesh.frag. Lengths in mm of a head whose eyes are 67 mm apart; inward =
+// towards the nose. `n`: the skin's normal, rounded as the lid lies on the ball.
+vec3 blinkLid(vec3 p, vec3 C, vec3 inward, float mm, float lid, inout vec3 n)
 {
     const vec3 d = (p - C) / mm;
     const float l = dot(d, inward);
@@ -65,17 +55,19 @@ vec3 blinkLid(vec3 p, vec3 C, vec3 inward, float mm, float lid)
         return p;
     const float shut = lidShut(lid);
     const bool upper = d.y > edge.y + 0.5 * h;
-    const float f = upper ? 1.0 - smoothstep(0.0, 10.0, d.y - edge.x)
+    const float f = upper ? 1.0 - smoothstep(0.35, 1.05, (d.y - edge.x) / max(lidFold(l) - edge.x, 1.0))
                           : smoothstep(-7.0, 0.0, d.y - edge.y);
-    const float dy = upper ? -shut * (0.97 * h + 0.5 * smoothstep(0.0, 2.0, h)) * f
-                           : shut * 0.03 * h * f;
+    const float dy = upper ? -lidDrop(h, shut) * f : shut * 0.03 * h * f;
     vec3 q = d + vec3(0.0, dy, 0.0);
     const float ball = 13.3;
     const float r2 = ball * ball - l * l - q.y * q.y;
     if (r2 > 0.0) {
         const float on = sqrt(r2);
-        if (upper)
-            q.z = mix(q.z, on, min(shut, 1.0) * f * smoothstep(0.0, 2.5, h) * smoothstep(0.0, 25.0, r2));
+        if (upper) {
+            const float lies = min(shut, 1.0) * f * smoothstep(0.0, 2.5, h) * smoothstep(0.0, 25.0, r2);
+            q.z = mix(q.z, on, lies);
+            n = normalize(mix(n, normalize(q), lies));
+        }
         q.z = mix(q.z, max(q.z, on), min(abs(dy), 1.0)); // over the ball, not through it
     }
     return C + q * mm;
@@ -130,6 +122,7 @@ void main()
     vFold = aSmile.w * uFace[w * kFaceRows + 6].x * (aSmile.w < 0.0 ? 1.5 : 1.0);
     vFlameWide = 0.0;
     vHemi = uFace[w * kFaceRows + 7].yzw;
+    vec3 restN = aNormal.xyz;
     mat3 eyeTurn = mat3(1.0);
     // Reference projection in REST space: the photographs are aligned with
     // the bind pose, so the picture's homogeneous coordinates come from aPos
@@ -191,8 +184,8 @@ void main()
                     restPos = faceEye(restPos, eyeR, eyeRR, Rg, balls ? 1.0 : f0.w);
                     if (balls && f0.w < 0.999) {
                         const float mm = distance(eyeL, eyeR) / 67.0;
-                        restPos = blinkLid(restPos, eyeL, lat, mm, f0.w);
-                        restPos = blinkLid(restPos, eyeR, -lat, mm, f0.w);
+                        restPos = blinkLid(restPos, eyeL, lat, mm, f0.w, restN);
+                        restPos = blinkLid(restPos, eyeR, -lat, mm, f0.w, restN);
                     }
                 } else {
                     const vec3 C = distance(aPos, eyeL) < distance(aPos, eyeR) ? eyeL : eyeR;
@@ -203,7 +196,7 @@ void main()
                         const float i = dot(e, C == eyeL ? lat : -lat);
                         const vec2 edge = lidEdges(i);
                         const float shut = lidShut(f0.w);
-                        const float under = edge.x - shut * 0.97 * max(edge.x - edge.y, 0.0) - e.y;
+                        const float under = edge.x - lidDrop(max(edge.x - edge.y, 0.0), shut) - e.y;
                         // (and in both corners of the eye)
                         const float corner = max(smoothstep(6.0, 10.5, i), smoothstep(8.0, 12.0, -i));
                         vFold = -min(2.0 * shut, 1.0) * max(1.5 * exp(-max(under, 0.0) / 1.5), 1.1 * corner);
@@ -267,7 +260,7 @@ void main()
         }
     }
     vec3 p = restPos;
-    vec3 n = eyeTurn * aNormal.xyz;
+    vec3 n = eyeTurn * restN;
     const float sum = dot(aWeight, vec4(1.0));
     // bones.x is 0 until a pose moves one
     vec3 tan3 = aTangent.xyz;
@@ -280,7 +273,7 @@ void main()
                 continue;
             const float k = aWeight[i] / sum;
             p += microRebone(w, restPos, int(aBone[i])) * k;
-            n += microDirRebone(w, eyeTurn * aNormal.xyz, int(aBone[i])) * k;
+            n += microDirRebone(w, eyeTurn * restN, int(aBone[i])) * k;
             tan3 += microDirRebone(w, aTangent.xyz, int(aBone[i])) * k;
         }
         if (dot(tan3, tan3) < 1e-8)

@@ -1468,6 +1468,43 @@ int glbVariantIndex(const GlbModel& model, const std::string& name)
     return -1;
 }
 
+std::array<glm::vec4, 2> glbLidPicture(const GlbModel& model)
+{
+    const GlbJoint *left = nullptr, *right = nullptr;
+    for (const GlbJoint& j : model.joints) {
+        left = j.name == "eye_l" ? &j : left;
+        right = j.name == "eye_r" ? &j : right;
+    }
+    std::array<glm::vec4, 2> out {};
+    if (!left || !right || glm::distance(left->pos, right->pos) < 1e-4f)
+        return out;
+    const float mm = glm::distance(left->pos, right->pos) / 67.f;
+    const glm::vec3 across = glm::normalize(right->pos - left->pos);
+    // a straight line through (l, u) and one through (h, v)
+    struct Line {
+        double n = 0, x = 0, y = 0, xx = 0, xy = 0;
+        void add(double a, double b) { n += 1, x += a, y += b, xx += a * a, xy += a * b; }
+        glm::vec2 fit() const
+        {
+            const double d = n * xx - x * x;
+            const double k = d > 1e-9 ? (n * xy - x * y) / d : 0.0;
+            return n > 0 ? glm::vec2(float((y - k * x) / n), float(k)) : glm::vec2(0.f);
+        }
+    };
+    std::array<Line, 2> u, v;
+    for (const GlbModel::Vertex& p : model.verts) {
+        if (p.eye < 0.25f || p.eye > 0.75f)
+            continue;
+        const size_t e = glm::distance(p.pos, left->pos) < glm::distance(p.pos, right->pos) ? 0 : 1;
+        const glm::vec3 d = (p.pos - (e == 0 ? left : right)->pos) / mm;
+        u[e].add(glm::dot(d, across), p.uv.x);
+        v[e].add(d.y, p.uv.y);
+    }
+    for (size_t e = 0; e < 2; ++e)
+        out[e] = glm::vec4(u[e].fit(), v[e].fit());
+    return out;
+}
+
 std::shared_ptr<const GlbTexture> glbNormalTexture(const GlbModel& model)
 {
     for (int t : model.materialNormal)

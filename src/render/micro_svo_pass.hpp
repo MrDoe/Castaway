@@ -126,6 +126,8 @@ public:
         // Face deformation anchors in the verts' rest frame (centre + patch
         // radius in w; zero when the model has no such named joint).
         glm::vec4 faceJaw { 0.f }, faceEyeL { 0.f }, faceEyeR { 0.f }, faceHead { 0.f };
+        // Where the picture of her closed lids lies in the texture (voxel::glbLidPicture).
+        std::array<glm::vec4, 2> faceLids {};
         // Further looks of the same figure (same bones, same textures), drawn
         // instead while setGlbLook says so; the one above is look 0.
         struct Look {
@@ -177,7 +179,7 @@ public:
     void setFaceSmile(size_t world, float smile);
     // vec4 rows per world in the face table (glb_mesh.vert)
     // (row 8: the own-shadow tile's centre and half size; row 9.x: its tile + 1, 0 = none)
-    static constexpr int kFaceRows = 11;
+    static constexpr int kFaceRows = 13;
     // Per-frame hair wind for one GLB world: (rest-space displacement
     // vector at strength 1, gate) - consumed by glb_mesh.vert.
     // light from above for one lying down (0: none), in face row 7.y

@@ -139,6 +139,11 @@ std::shared_ptr<const GlbTexture> glbOrmTexture(const GlbModel& model);
 // The model's variant of that name, or -1.
 int glbVariantIndex(const GlbModel& model, const std::string& name);
 
+// Where the picture of a figure's closed eyes lies in its texture (_EYE 0.5), left and right
+// eye: u = x + y * l, v = z + w * h, with l (towards the right eye) and h (up) from the eye's
+// joint in mm of a head whose eyes are 67 mm apart. Zero without one.
+std::array<glm::vec4, 2> glbLidPicture(const GlbModel& model);
+
 // A model ready to stand in the world.
 struct GlbActor {
     // Turned to face +Z, scaled, its min corner at the origin.

@@ -603,7 +603,8 @@ void App::loadMicroObjects()
                                    vf::voxel::glbOrmTexture(p.glb->model),
                                    faceJoint("jaw", p.glb->model.jawPainted ? -0.11f : 0.11f),
                                    faceJoint("eye_l", p.glb->model.hasEyeballs ? -0.045f : 0.045f),
-                                   faceJoint("eye_r", p.glb->model.hasEyeballs ? -0.045f : 0.045f), faceJoint("head", 0.14f) });
+                                   faceJoint("eye_r", p.glb->model.hasEyeballs ? -0.045f : 0.045f), faceJoint("head", 0.14f),
+                                   vf::voxel::glbLidPicture(p.glb->model) });
             if (const glm::vec4 l0 = pendingGlb.back().faceEyeL, r0 = pendingGlb.back().faceEyeR;
                 l0.w != 0.f && r0.w != 0.f)
                 m_glbEyes[int(microWorldCount)] = 0.5f * glm::vec3(l0 + r0);

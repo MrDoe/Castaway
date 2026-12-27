@@ -782,6 +782,8 @@ void MicroSvoPass::setGlbMeshes(const std::vector<GlbUpload>& meshes)
             face[g.world * kFaceRows + 8] = glm::vec4(0.f);
             face[g.world * kFaceRows + 9] = glm::vec4(0.f); // no own-shadow tile
             face[g.world * kFaceRows + 10] = glm::vec4(0.f); // no hair swing
+            face[g.world * kFaceRows + 11] = g.faceLids[0];
+            face[g.world * kFaceRows + 12] = g.faceLids[1];
         }
     }
 }
