@@ -1832,6 +1832,7 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             g.within = float(number(o, "within", g.within));
             g.self = flagOf(o, "self", false);
             g.quick = flagOf(o, "quick", false);
+            g.notOver = strings(o, "notOver");
             const bool twice = std::any_of(d.sophiaGestures.begin(), d.sophiaGestures.end(),
                                            [&](const SophGestureDef& q) { return q.id == g.id; });
             if (g.id.empty() || twice || !sophiaGestureKnown(g.when) || !(g.seconds > 0.f) || g.again < 0.f ||

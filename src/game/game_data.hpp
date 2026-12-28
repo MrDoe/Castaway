@@ -849,6 +849,7 @@ struct SophGestureDef {
     float within = 0.f;     // she touches him: he is no further away than this (m)
     bool self = false;      // she touches herself
     bool quick = false;     // at double speed
+    std::vector<std::string> notOver; // the clips whose arms are not to be moved by it (hands round her knees)
 };
 bool sophiaGestureKnown(const std::string& when);
 

@@ -69,6 +69,7 @@ struct HandScene {
     bool aboutHim = false;  // this one is about him ("you")
     bool back = false;      // he was away for long
     bool flirting = false;
+    std::string pose;       // the clip she is in, "" = none
 };
 
 struct HandNow {

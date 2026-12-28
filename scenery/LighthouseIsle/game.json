@@ -1107,6 +1107,7 @@
     // something), back (he was away for long), seated, laughs, tender, closed (he has hurt
     // her). "from": the flag it begins with; "within": he stands so near (m).
     // "clip": tools/sophia_gestures; without one her right hand reaches there itself.
+    // "notOver": poses in which her arms stay as they are (on the ground: round her knees).
     // "soft" of sophia.gaze makes them all smaller and slower; "near": how close she comes.
     "gestures": [
       { "id": "palm", "when": "explains", "seconds": 1.8 },
@@ -1115,11 +1116,11 @@
       { "id": "hair_quick", "when": "worried", "clip": "hair", "seconds": 2.4, "self": true, "again": 40, "quick": true },
       { "id": "hair_shy", "when": "shy", "clip": "hair", "seconds": 2.4, "self": true, "again": 40 },
       { "id": "collar", "when": "asked", "from": "love:warm", "clip": "collar", "seconds": 2.4, "self": true, "again": 40 },
-      { "id": "smooth", "when": "back", "from": "love:warm", "clip": "smooth", "seconds": 1.6, "self": true, "again": 40 },
+      { "id": "smooth", "when": "back", "from": "love:warm", "clip": "smooth", "seconds": 1.6, "self": true, "again": 40, "notOver": ["sit"] },
       { "id": "wrists", "when": "seated", "from": "love:warm", "clip": "wrists", "seconds": 4 },
       { "id": "touch", "when": "laughs", "from": "love:close", "seconds": 1.6, "within": 1.1, "again": 180 },
       { "id": "rest", "when": "tender", "from": "love:inlove", "seconds": 5, "within": 1.1, "again": 180 },
-      { "id": "crossed", "when": "closed", "clip": "crossed", "seconds": 4 }
+      { "id": "crossed", "when": "closed", "clip": "crossed", "seconds": 4, "notOver": ["sit"] }
     ],
     // What has happened between them, in sentences, for the model: each from the moment its flag holds.
     "story": [

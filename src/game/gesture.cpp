@@ -225,6 +225,9 @@ HandNow Hands::step(const std::vector<SophGestureDef>& all, const GameState& sta
     }
     m_since += dt;
 
+    const auto free = [&](const SophGestureDef& g) { // her arms, in the pose she has
+        return std::find(g.notOver.begin(), g.notOver.end(), s.pose) == g.notOver.end();
+    };
     const bool angry = s.feel == "angry";
     const bool closed = !s.full && (s.cool || angry || s.feel == "hurt") &&
                         (s.attention != Attention::None || m_loops);
@@ -247,14 +250,15 @@ HandNow Hands::step(const std::vector<SophGestureDef>& all, const GameState& sta
         m_now.t += dt * m_now.speed;
         // closed arms stay as long as there is reason for them, and a breath longer
         const bool over = m_loops ? m_openFor > 1.5f || s.full : m_now.t >= m_lasts;
-        if (over || s.full || (!m_loops && s.attention == Attention::None)) {
+        const bool sat = std::any_of(all.begin(), all.end(), [&](const SophGestureDef& g) { return g.id == m_now.id && !free(g); });
+        if (over || sat || s.full || (!m_loops && s.attention == Attention::None)) {
             m_now = {};
             m_loops = false;
         }
     }
     if (closed && !m_loops)
         for (const SophGestureDef& g : all)
-            if (g.when == "closed" && (g.from.empty() || state.has(g.from))) {
+            if (g.when == "closed" && free(g) && (g.from.empty() || state.has(g.from))) {
                 begin(g);
                 break;
             }
@@ -271,7 +275,7 @@ HandNow Hands::step(const std::vector<SophGestureDef>& all, const GameState& sta
     const bool hand = flirtBegins && gaze.flirtHand && m_flirts % 2 == 1;
     const bool worried = s.feel == "worried";
     const auto fits = [&](const SophGestureDef& g) {
-        if (g.id == m_last || (!g.from.empty() && !state.has(g.from)) || (g.self && m_selfIn > 0.f) ||
+        if (g.id == m_last || !free(g) || (!g.from.empty() && !state.has(g.from)) || (g.self && m_selfIn > 0.f) ||
             (g.within > 0.f && (m_away || m_himIn > 0.f || s.apart > g.within)))
             return false;
         const std::string& w = g.when;

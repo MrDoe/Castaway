@@ -143,6 +143,7 @@ void App::sophiaHands(vf::voxel::MicroBehaviour& b, float loudness, float dt)
     s.rhythm = vf::game::talkRhythm(m.hisPauses, !gaze.flag.empty());
     s.cool = sophiaCool();
     s.seated = g.sophiaFireSit;
+    s.pose = b.clip && b.clipActive ? b.clip->name : "";
     s.full = m.fist > 0.f || m.armLoad > 0.f || g.sophiaBrings() || !m.holds.empty() ||
              (b.command == vf::voxel::MicroBehaviour::Command::Walk && m.nearer <= 0.f);
     s.asked = asks(m.saying);
@@ -157,7 +158,9 @@ void App::sophiaHands(vf::voxel::MicroBehaviour& b, float loudness, float dt)
         for (const vf::game::SophGestureDef& d : g.data.sophiaGestures)
             if (d.id == m.gestureOnly) {
                 const float t = d.when == "closed" ? m.gestureClock : std::fmod(m.gestureClock, d.seconds + 0.8f);
-                now = { t < d.seconds || d.when == "closed" ? d.id : "", t, gaze.soft, 1.f };
+                const bool shows = (t < d.seconds || d.when == "closed") &&
+                                   std::find(d.notOver.begin(), d.notOver.end(), s.pose) == d.notOver.end();
+                now = { shows ? d.id : "", t, gaze.soft, 1.f };
             }
     }
 
