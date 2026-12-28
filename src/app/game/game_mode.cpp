@@ -167,6 +167,8 @@ bool App::gameRefreshProps()
         l.rotDeg = p.yawDeg;
         l.rotX = p.tiltDeg;
         l.scale = p.scale;
+        if (p.decor)
+            l.behaviour = "decor";
         layers.push_back(std::move(l));
     }
     for (const vf::game::ItemDef& item : g.data.items) {
@@ -273,7 +275,7 @@ bool App::gameRefreshProps()
         l.behaviour = "grazer 2.2 1.2 1.0";
         // player_work.cpp, HandsLook
         l.looks = { "left_open+right_open", "left_grip+right_grip", "left_open+right_grip",
-                    "left_hold+right_hold" };
+                    "left_hold+right_hold", "left_lace+right_open", "left_lace+right_grip" };
         l.enabled = true;
         layers.push_back(std::move(l));
     }
@@ -613,19 +615,23 @@ void App::gameDig()
     const glm::vec3 ro = m_camera.pos, rd = m_camera.forward();
     const vf::voxel::PickHit hit = vf::voxel::rayPickStore(m_layers.store(), ro, rd, g.data.reach);
     const bool inReach = hit.hit && hit.dist <= g.data.reach;
+    // A tool is never used on an animal, nor on her: he says so and does not strike.
+    const float upTo = inReach ? hit.dist : g.data.reach;
+    const float her = figureOnRay(m_sophiaFile, ro, rd);
+    const bool atHer = her >= 0.f && her <= upTo;
+    if (atHer || animalOnRay(ro, rd, upTo)) {
+        const char* const no = atHer ? "refuse_her" : "refuse";
+        if (!g.data.audio.say.count(no))
+            gameMessage(g.data.animalRefusal);
+        gameSay(no, 25.f);
+        return;
+    }
     if (g.swing > 0.8f * kStrokeSeconds) {
         g.swing = 0.f; // the tool in the hand swings
         std::vector<vf::game::Effect> warnings;
         g.state.tireStroke(g.data.needs, warnings);
         for (const vf::game::Effect& e : warnings)
             gameMessage(e.arg);
-    }
-    // A tool is never used on an animal.
-    if (animalOnRay(ro, rd, inReach ? hit.dist : g.data.reach)) {
-        if (!g.data.audio.say.count("refuse"))
-            gameMessage(g.data.animalRefusal);
-        gameSay("refuse", 25.f);
-        return;
     }
     const std::string tool = g.state.heldTool(g.data);
     if (tool.empty()) {
@@ -711,7 +717,7 @@ void App::gameDrink()
         sophiaWitness("he drank from his bottle", g.player.pos);
         gameSave();
     } else if (g.state.has("item:bottle")) {
-        gameMessage("The bottle is empty. Fill it at the well.");
+        gameMessage(g.state.bottleHers() ? "Sophia has the bottle. Ask her for it." : g.state.emptyBottle(g.data));
     }
 }
 

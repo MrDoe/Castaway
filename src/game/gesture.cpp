@@ -35,7 +35,7 @@ const SophGazeDef& sophiaGazeNow(const GameData& data, const GameState& state)
     if (data.sophiaGaze.empty())
         return plain;
     const SophGazeDef* now = &data.sophiaGaze.front();
-    if (!regardCool(data.sophiaChat.regard, state.regard))
+    if (!regardCool(data.sophiaChat.regard, state.regard) && state.quarrel.stage == SophQuarrel::None)
         for (const SophGazeDef& g : data.sophiaGaze)
             if (g.flag.empty() || state.has(g.flag))
                 now = &g;
@@ -181,7 +181,7 @@ glm::vec2 faceHim(glm::vec2 off, float aside)
 bool sophiaGestureKnown(const std::string& when)
 {
     static const char* const known[] = { "explains", "you", "seated", "listens", "asked",
-                                         "worried", "back", "laughs", "tender", "closed" };
+                                         "worried", "back", "laughs", "tender", "shy", "closed" };
     return std::find(std::begin(known), std::end(known), when) != std::end(known);
 }
 
@@ -285,6 +285,8 @@ HandNow Hands::step(const std::vector<SophGestureDef>& all, const GameState& sta
             return speaks && s.feel == "tender";
         if (w == "worried")
             return worried;
+        if (w == "shy")
+            return s.feel == "shy";
         if (w == "back")
             return s.back;
         if (w == "seated")

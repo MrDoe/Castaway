@@ -71,12 +71,37 @@ GoalHelp goalHelp(Guidance level, const GuideDef& guide, float searched);
 // any alphabet, digits, spaces, - and ', at most 24 of them.
 std::string cleanName(const std::string& typed);
 
+// What she means to do on one day (day_plan.hpp).
+struct SophPlan {
+    int day = -1;                        // GameState::nights when she made it
+    bool told = false;                   // he knows of it
+    std::vector<std::string> todo, done; // actions
+};
+
+// A quarrel between them (own_will.hpp): it is over when they have talked it out.
+struct SophQuarrel {
+    enum Stage { None, Open, Sorry }; // Open: he has not made up for it; Sorry: he has, but it lingers
+    int stage = None;
+    int day = 0;                      // GameState::nights when it began, or he said he was sorry
+    bool raised = false;              // she has told him what hurt her
+    std::string words;                // his
+};
+
+// What he asked her for and she put off (own_will.hpp).
+struct SophLater {
+    std::string action;
+    float at = -1.f; // GameState::hoursLived
+};
+
 struct GameState {
     std::set<std::string> flags;
     std::string playerName; // "" = he has not said it
     SophiaBody her;
     SophiaRegard regard;
     std::vector<std::string> inventory;
+    SophPlan sophiaPlan;                // hers for today (day_plan.hpp)
+    SophQuarrel quarrel;
+    SophLater sophiaLater;
     std::vector<SophFact> sophiaMemory; // what she remembers across sessions
     // Who said what since she last made facts of it: kept until that is done.
     std::vector<std::pair<std::string, std::string>> sophiaUnread;
@@ -125,13 +150,17 @@ struct GameState {
     bool has(const std::string& flag) const { return flags.count(flag) != 0; }
     bool can(const std::string& ability) const { return abilities.count(ability) != 0; }
     bool won() const { return has("won"); }
+    // Hours since midnight of the first day: when something happened to them.
+    float hoursLived() const { return 24.f * float(nights) + clock; }
+    bool stepDone(const ObjectiveDef& o) const { return has(o.until) || (!o.orElse.empty() && has(o.orElse)); }
 
     // Pick an item up. False when unknown or already carried.
     bool collect(const GameData& d, const std::string& itemId, std::vector<Effect>& out);
     InteractResult interact(const GameData& d, const std::string& id,
                             std::vector<Effect>& out);
     // Let `seconds` of real time pass on the day clock. Once the night has
-    // been called it arrives within a few seconds; the time holds at the stop.
+    // been called it arrives within a few seconds; the time holds at the stop
+    // until he has won: from then on every evening turns into night by itself.
     void advanceClock(const ClockDef& day, float seconds);
     // The day has all but reached its stop. Without a clock it is always dusk.
     bool isDusk(const ClockDef& day) const
@@ -207,8 +236,8 @@ struct GameState {
     bool reachMoments(const GameData& d, const glm::vec3& feet, std::vector<Effect>& out);
     // Is the item gone from its place: carried, used, or eaten and not back yet?
     bool taken(const ItemDef& item) const;
-    // Give a carried thing to Sophia: food is gone and grows again, the bottle is
-    // emptied. False when it is not carried or the bottle is empty.
+    // Give a carried thing to Sophia: food is gone and grows again, the bottle, full or
+    // empty, is with her from then on. False when it is not carried.
     bool giveAway(const GameData& d, const std::string& id);
     // Eat the first meal carried that can be eaten now: a coconut is broken
     // open with the pickaxe (ability "pick"), a "cook" meal is grilled when the
@@ -238,8 +267,18 @@ struct GameState {
     void addStones(const GameData& d, int n); // brought to him, up to what the well needs
     // At the barrel: pour a full bottle in, or fill an empty one from it.
     BarrelUse useBarrel();
-    // Drink the bottle empty; false when there is nothing in it.
+    // Drink the bottle empty; false when there is nothing in it, or she has it.
     bool drinkBottle();
+    // There is one bottle for the two of them, and one of them has it: he, once it is
+    // found, or she while the flag "bottle:hers" holds.
+    bool bottleHers() const { return has("bottle:hers"); }
+    bool hasBottle() const { return has("item:bottle") && !bottleHers(); }
+    bool lendBottle();  // out of his bag into her hands; false when he has none
+    bool returnBottle(); // and back to him, as it is; false when she has none
+    // She drinks from the bottle in her hands. False when it is his, or empty.
+    bool sheDrinks();
+    // What an empty bottle calls for just now, said to him.
+    const char* emptyBottle(const GameData& d) const;
     void drink() { thirst = 1.f; watered = true; }
     void eat() { hunger = 1.f; fed = true; }
     bool dead() const { return thirst <= 0.f || hunger <= 0.f; }

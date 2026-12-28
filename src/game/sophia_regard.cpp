@@ -83,6 +83,12 @@ bool madeUp(const SophRegardDef& def, const SophiaRegard& regard, const std::str
     return false;
 }
 
+// A kind that is nothing to her any more (SophRegardKind::until).
+bool past(const SophRegardKind& k, const std::set<std::string>* flags)
+{
+    return flags && !k.until.empty() && flags->count(k.until) != 0;
+}
+
 } // namespace
 
 std::string regardFromWords(const SophRegardDef& def, const std::string& text)
@@ -100,14 +106,19 @@ std::string regardFromWords(const SophRegardDef& def, const std::string& text)
     return {};
 }
 
-std::string regardKind(const SophRegardDef& def, const std::string& verdict, const std::string& text)
+std::string regardKind(const SophRegardDef& def, const std::string& verdict, const std::string& text,
+                       const std::set<std::string>* flags)
 {
     const std::string plain = regardFromWords(def, text), said = lower(verdict);
+    const auto counts = [&](const std::string& id) {
+        const SophRegardKind* k = def.kind(id);
+        return k && past(*k, flags) ? std::string("neutral") : id;
+    };
     if (const SophRegardKind* k = def.kind(plain); k && k->sure)
-        return plain;
+        return counts(plain);
     const SophRegardKind* k = def.kind(said);
     // ("I smoked today": a small model takes a confession for an offence)
-    return k && !(k->toHer && !speaksOfHer(lower(text), def.her)) ? said : plain;
+    return counts(k && !(k->toHer && !speaksOfHer(lower(text), def.her)) ? said : plain);
 }
 
 bool regardLetsHerGo(const GameData& d, const SophiaRegard& regard, const std::string& deed,
@@ -227,7 +238,7 @@ float regardNote(const SophRegardDef& def, SophiaRegard& regard, const std::stri
     return worth;
 }
 
-std::string regardWords(const SophRegardDef& def, const SophiaRegard& regard)
+std::string regardWords(const SophRegardDef& def, const SophiaRegard& regard, const std::set<std::string>* flags)
 {
     std::string s, percent;
     for (const SophMeasureDef& m : def.measures)
@@ -235,7 +246,7 @@ std::string regardWords(const SophRegardDef& def, const SophiaRegard& regard)
                    std::to_string(int(regardLevel(def, regard, m.id) + 0.5f));
     for (const SophRegardKind& k : def.kinds) {
         const auto n = regard.counts.find(k.id);
-        if (n == regard.counts.end() || n->second < 1 || k.noticed.empty())
+        if (n == regard.counts.end() || n->second < 1 || k.noticed.empty() || past(k, flags))
             continue;
         s += (s.empty() ? "" : "; ") + k.noticed + (n->second > 2 ? " (often)" : "");
     }
@@ -247,7 +258,9 @@ std::string regardWords(const SophRegardDef& def, const SophiaRegard& regard)
         s += " " + def.coolYou;
     // the last time a kind that wears on her did so
     for (const SophRegardKind& k : def.kinds)
-        if (!k.tired.empty() && regardWorth(def, regard, k.id) < 0.f && lately(regard, k.id) > 0)
+        if (past(k, flags))
+            s += k.then.empty() || regardCool(def, regard) ? "" : " " + k.then;
+        else if (!k.tired.empty() && regardWorth(def, regard, k.id) < 0.f && lately(regard, k.id) > 0)
             s += " " + k.tired;
     return s;
 }

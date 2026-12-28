@@ -30,6 +30,8 @@
 #include "core/camera.hpp"
 #include "game/dig.hpp"
 #include "game/gesture.hpp"
+#include "game/hand_in_hand.hpp"
+#include "game/sunbathe.hpp"
 #include "game/walk_path.hpp"
 #include "core/log.hpp"
 #include "platform/window.hpp"
@@ -339,6 +341,7 @@ private:
     void sophiaTurnHead(vf::voxel::MicroBehaviour& b, const glm::vec3& degrees); // down, aside, tilt
     void sophiaBend(vf::voxel::MicroBehaviour& b, const std::map<std::string, glm::vec3>& bones);
     void sophiaTalkBody(vf::voxel::MicroBehaviour& b, float dt);
+    void sophiaTraceTwitch(const vf::voxel::MicroBehaviour& b, bool cleared, float dt);
     glm::vec2 sophiaFaceOff() const;
     void sophiaLieInBed(vf::voxel::MicroBehaviour& b, bool toHim = true);
     void sophiaCurlUp(vf::voxel::MicroBehaviour& b);
@@ -1668,6 +1671,7 @@ public:
         std::string plain, plainAction = "none"; // what she says and does without a model
         std::string must;                     // the deed that follows whatever she says ("" = as she likes)
         std::map<std::string, std::string> noes; // action -> what she says instead: she will not do it now
+        std::map<std::string, std::string> firsts; // ... or: she will, but something else comes first
         std::string he;                       // how his words came across, where that is certain
         std::map<std::string, vf::game::SophFeelDef> feelings; // that she may name
         bool silenceOk = false;               // it is no failure if she says nothing
@@ -1726,7 +1730,7 @@ public:
     // Only an event she could have witnessed (near, roughly her level)
     // reaches her awareness; it also turns her head toward the moment.
     void sophiaWitness(const std::string& text, const glm::vec3& worldPos);
-    void sophiaSharedMeal();
+    bool sophiaSharedMeal();
     void sophiaOrder(const std::string& action);
     bool sophiaMindSteer(size_t micro, vf::voxel::MicroBehaviour& b, float dt, bool dialogue);
     void sophiaThink(const std::string& system, const std::string& user,
@@ -1749,6 +1753,41 @@ public:
     void sophiaMemorySummarise();
     vf::ai::LlmChoice sophiaLlm() const; // Options -> Chat; for a worker, taken on the main thread
     void sophiaRemember(const std::string& modelText);
+    void sophiaMoment(const vf::game::SophMomentDef& moment, const std::string& what);
+    void sophiaPromiseKept(int index);
+    void sophiaNoticeTick(const glm::vec3& her, float dist, float dt); // what she sees of him (sophia_notice.cpp)
+    void sophiaRemarks(const std::string& id);
+    void sophiaPlanTick(const glm::vec3& her, float dist, bool own); // her day (sophia_plan.cpp)
+    void sophiaDidWork(const vf::game::SophActionDef& action);
+    std::string sophiaTellsPlan();
+    // Her own will (sophia_will.cpp).
+    void sophiaWillTick(float dist, float dt, bool own);
+    std::string sophiaFirstLine(const vf::game::SophActionDef& asked) const; // she does something else first, and says so
+    void sophiaAsked(const std::string& deed); // he has asked for it in the talk, and she does it
+    void sophiaKeepsWord();                    // she has seen to herself: now for what he asked
+    void sophiaQuarrelHears(const std::string& kind, const std::string& his);
+    bool sophiaSore() const;                   // something stands between them
+    std::string sophiaWillWords() const;
+    std::string sophiaWantWords() const;
+    const std::string& sophiaOneOf(const std::vector<std::string>& lines) const; // in turn
+    // The time she takes (sophia_timing.cpp).
+    void sophiaTimingTick(float dist, bool together, float dt);
+    void sophiaStartleTick(float dt);
+    bool sophiaPaced() const;
+    float sophiaRoll(); // 0..1
+    bool sophiaMaySpeak() const;               // of her own accord, and not too much
+    bool sophiaTakesTime(SophiaTalk::Sentence& s, float dt);
+    bool sophiaBreaksOff(const std::string& line, const std::string& why, bool leaves);
+    bool sophiaInterrupted(const std::string& reaction);
+    bool sophiaFallsSilent();
+    float sophiaPicksUp() const;
+    std::string sophiaBrokeOffWords();
+    std::string sophiaSlipWords();
+    void sophiaSawHimFail(const std::string& why);
+    void sophiaLearns(const std::string& his);
+    bool sophiaBesideHim(float metres) const;
+    std::string sophiaStoryWords() const;
+    void sophiaPromiseTick(const glm::vec3& her); // moments that stay with her; his word kept or broken
     std::string sophiaKnows(); // for every prompt: who she is, what she knows, how things stand
     std::string sophiaRecentChatText() const;
     void sophiaMindTick(float dt);
@@ -1829,7 +1868,33 @@ public:
     // Changing for a swim: the towel from his backpack, held up by him while
     // she changes (and back again ashore). True while she is at it.
     bool sophiaDressSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt);
+    // The towels on the beach (game/sunbathe.cpp): she spreads hers, dries on it
+    // in the sun after the swim, and he may lie down on his beside her.
+    struct BeachPlace {
+        bool on = false;
+        glm::vec3 pos { 0.f }; // the towel's middle, on the sand
+        glm::vec2 feet { 0.f, 1.f }; // level, of length 1: where the feet lie
+        float slope = 0.f;     // degrees the head lies higher than level
+    };
+    BeachPlace beachPlace(const std::string& prop, glm::vec2 sea);
+    const vf::game::SophActionDef* sunAction() const; // the swim that dries in the sun
+    bool sophiaSunning() const;   // on her towel, or on the way down to it or up
+    bool sophiaMindsHim() const;  // she cares for his company (else she talks with her eyes shut)
+    bool sophiaSunSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt); // dress stages 4 to 7
+    void sophiaBeachCleared();    // nothing of hers lies there any more
+    void sophiaSunPose(vf::voxel::MicroBehaviour& b);
+    void sophiaSunPlace(vf::voxel::MicroBehaviour& b);
+    void sophiaSunFace(vf::voxel::MicroBehaviour& b, float dt); // her head to him in a talk
+    void posedLying(vf::voxel::MicroBehaviour& b, const vf::game::LiePose& p) const;
+    void placedLying(vf::voxel::MicroBehaviour& b, float faces, float pitch, const glm::vec3& hips) const;
+    bool gameLies() const;        // he is on his towel
+    void gameLieDown();
+    void gameLieTick(float dt);   // on the way down, lying, and up again
+    void gameLieView(float dt);   // his eyes there
+    void gameLieBody(vf::voxel::MicroBehaviour& b, bool placed);
     void sophiaSwimFinish(const std::string& swum); // ashore and dressed: the swim's tail
+    void sophiaSunAsked(vf::voxel::MicroBehaviour& b); // asked on to her towel, in her bikini already
+    std::string sophiaSunWords() const; // how she lies there, for the model
     // Splitting firewood, and the one axe (sophia_chop.cpp).
     bool gameItemGone(const vf::game::ItemDef& item) const;
     std::string gameChopItem() const; // what he carries that chops ("": nothing)
@@ -1837,6 +1902,7 @@ public:
     void sophiaErrandStart(const vf::game::SophActionDef& a);
     void sophiaTakeTool(const vf::game::SophActionDef& a);
     void sophiaToolBack();
+    bool gameTowels(); // the towels in the bag: spread on the beach, or taken up again
     void sophiaAxeHands(vf::voxel::MicroBehaviour& b, float dt); // both on the haft
     void sophiaAimBlow(const vf::game::SophActionDef& a, glm::vec3& hand, glm::vec3& haft,
                        glm::vec3& side) const;
@@ -1845,6 +1911,11 @@ public:
     void sophiaArms(vf::voxel::MicroBehaviour& b, const vf::game::HandNow& now, float dt);
     bool sophiaComesNearer(size_t i, vf::voxel::MicroBehaviour& b, float dt);
     bool sophiaComesAlong(size_t i, vf::voxel::MicroBehaviour& b, float dt);
+    // Hand in hand with him (sophia_handhold.cpp).
+    vf::game::HandWay sophiaHandWay(size_t i, const vf::voxel::MicroBehaviour& b, float dt);
+    bool sophiaWalksHand(size_t i, vf::voxel::MicroBehaviour& b, float dt);
+    glm::vec3 sophiaHandsMeet(const vf::voxel::MicroBehaviour& b) const;
+    void sophiaHandPose(vf::voxel::MicroBehaviour& b);
     bool sophiaFaceAt(glm::vec3& face) const;
     bool sophiaMouthAt(glm::vec3& mouth) const;
     bool gameCanOffer() const;
@@ -1878,6 +1949,13 @@ public:
     void sophiaBodyTick(float dt, float dist, bool fire, bool night, bool agency);
     void sophiaBodyEase(const vf::game::SophActionDef& action);
     bool sophiaSharedDrink();
+    // the one bottle they share (sophia_bottle.cpp)
+    void sophiaDoesNow(const std::string& action);
+    bool sophiaThirsty(float dist, bool tells, bool& wait);
+    void sophiaAsksForBottle();
+    void sophiaDrinksThere();
+    void gameGiveBottle(const vf::game::SophGiveDef& v);
+    void gameAskBottle();
     std::string sophiaBodyWords(bool you) const;
     bool sophiaNear(float metres) const; // of the player
     void sophiaFadePose(vf::voxel::MicroBehaviour& b, float dt); // no jump from one clip into the next
@@ -1893,6 +1971,7 @@ public:
     // event's lines in turn, and keeps quiet if it spoke the same event in the last
     // `cooldown` seconds or is speaking now.
     void gameSay(const std::string& event, float cooldown = 90.f);
+    vf::game::SophNeedInput sophiaAsked() const; // ... as he asks her for something
     // The breath below the surface, and what he says about the water (game.json "dive").
     void gameAdvanceBreath(float dt);
     bool gameEmitterPlace(size_t i, vf::audio::Place& out);

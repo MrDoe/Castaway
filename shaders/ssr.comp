@@ -125,6 +125,9 @@ void main()
     float fresnel = pow(1.0 - max(dot(viewDir, n), 0.0), 3.0);
     float amt = (hitType > 1.5) ? max(fresnel * kReflStrength, kReflWaterFloor)
                                 : fresnel * kReflStrength;
+    // Dry sand and soil are matte: no mirror image in them, however flat one looks along them.
+    if (hitType < 1.5)
+        amt *= 1.0 - smoothstep(0.75, 0.88, imageLoad(uGAlb, pix).a);
     // Wet-surface reflections (render-flag bit 12): use the guidance lane's
     // roughness (a = 150/55 for wet soil -> ~0.22; dry soil ~0.88).
     if ((gRenderFlags & 4096) != 0 && hitType < 1.5) {

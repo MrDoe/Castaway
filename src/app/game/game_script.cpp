@@ -2,9 +2,11 @@
 // drives the same per-frame input the keyboard does, with a fixed 60 Hz step,
 // so a headless run (--game --smoke N) can prove a quest is completable on
 // foot. The run ends with "game script: PASS" or "game script: FAIL line N"
-// and the exit status follows.
+// and the exit status follows. With VF_GAME_SCRIPT_GO_ON=1 it goes on after a
+// failed step, to show all that is wrong in one run (it still fails).
 //
 //   walk X Z [TIMEOUT]     steer there on foot (jumps when stuck)
+//   stroll X Z [TIMEOUT]   the same at a walk, never at a run
 //   teleport X Y Z         move the feet (set-up only)
 //   place X Y Z            put Sophia there (set-up only)
 //   lookat X Y Z | NAME    aim the view at a point, or at a person's face (her layer)
@@ -14,7 +16,8 @@
 //   stance CLIP | none     how she stands (expect stance CLIP|any|none)
 //   gesture ID | none      her hands do this one again and again (expect gesture ID|none,
 //                          expect face DEGREES: her face is turned to his,
-//                          expect view DEGREES: his view rests near her face)
+//                          expect view DEGREES: his view rests near her face,
+//                          expect eyes open | shut: as she lies in the sun)
 //   screenshot             what F12 does (VF_SCREENSHOT_DIR)
 //   snaplater N            the same, N frames on (mid-walk pictures)
 //   order ACTION           ask Sophia to do it (expect log lines / wood N)
@@ -26,7 +29,7 @@
 //   stroke SHARE           hold the tool at this share of a blow (-1: let go)
 //   stage SHARE            hold a staged scene at this share of its time (-1: let go)
 //   lap SHARE              hold her at this share of the way onto his lap (-1: let go)
-//   clock HH:MM            set the time of day (expect clock FROM TO)
+//   clock HH:MM [NIGHTS]   set the time of day, that many nights on (expect clock FROM TO)
 //   searched SECONDS       he has been at this step for so long
 //                          (expect help metres|way|none: what the compass shows)
 //   menu ACTION            press a menu button (expect setting NAME on|off,
@@ -44,6 +47,10 @@
 //   say TEXT               he says it to Sophia, panel or not (VF_TEST_CHAT="")
 //   reply JSON             what the model answers next; until then she thinks
 //   voicelag SECONDS       her recordings are ready this much later
+//   pauses on | off        she takes her time as in a real game (else a script goes without)
+//                          (expect hush on|off: a silence at the fire)
+//   sore SECONDS           a quarrel has stood between them for so long
+//                          (expect quarrel none|open|sorry)
 //   heard SECONDS TEXT     wait until she has said it, at most so long
 //                          (expect chat|nochat TEXT, expect asked N, expect told TEXT:
 //                          what the last request told the model; a reply that is no JSON
@@ -62,6 +69,7 @@
 //          light X Y Z R | nolight X Y Z R   (a lamp shining within R) |
 //          sophia sitting|standing|lying|up|faces X Z DEGREES|near M|at X Z R|moved M  (stance, distance, place, wander)
 #include "app/app.hpp"
+#include "app/game/player_work.hpp"
 
 #include "app/ui/sun_time.hpp"
 #include "game/dig.hpp"
@@ -107,11 +115,13 @@ struct ConsoleHelp {
 constexpr ConsoleHelp kConsoleHelp[] = {
     { "Him", "teleport X Y Z", "put him there" },
     { "Him", "walk X Z [SECONDS]", "he walks there" },
+    { "Him", "stroll X Z [SECONDS]", "the same, never at a run" },
     { "Him", "lookat X Y Z | NAME", "look at a point, or at a person's face (lookat sophia)" },
     { "Him", "needs WATER FOOD [TIREDNESS]", "his levels, 0 to 1" },
     { "Him", "climb up|down SECONDS", "at a trunk" },
     { "Him", "dive SECONDS", "under water" },
     { "Him", "rise SECONDS", "back up" },
+    { "Him", "jump", "the space key" },
     { "Him", "charge ANIMAL SECONDS", "run straight at an animal" },
     { "Him", "faceanimal ANIMAL", "stand a step before an animal" },
     { "Things", "carry ITEM", "have it in the bag at once ('help carry' lists them)" },
@@ -128,7 +138,7 @@ constexpr ConsoleHelp kConsoleHelp[] = {
     { "Things", "roast", "the cob over the fire is brown at once" },
     { "Things", "torch", "the torch key" },
     { "Things", "call", "the key that calls Sophia" },
-    { "Sophia", "order ACTION", "ask her to do it ('help order' lists them)" },
+    { "Sophia", "order ACTION", "ask her to do it ('help order' lists them); 'order none' ends it" },
     { "Sophia", "chat say WORDS", "say it to her in the chat; *Hug her* is done, not said" },
     { "Sophia", "chat on|off", "as if the AI chat were there, or not" },
     { "Sophia", "chat mock JSON", "what the model answers from now on; without JSON it is asked again" },
@@ -291,7 +301,10 @@ GameKeys App::gameScriptKeys(float dt)
     if (s.at >= s.steps.size()) {
         s.finished = s.passed = true;
         g.quit = true;
-        spdlog::info("game script: PASS ({} steps)", s.steps.size());
+        if (g.exitStatus != 0)
+            spdlog::error("game script: FAIL, see above ({} steps)", s.steps.size());
+        else
+            spdlog::info("game script: PASS ({} steps)", s.steps.size());
         return keys;
     }
     const GameScript::Step step = s.steps[s.at];
@@ -304,12 +317,12 @@ GameKeys App::gameScriptKeys(float dt)
     bool done = false;
     std::string failure;
 
-    if (cmd == "walk") {
+    if (cmd == "walk" || cmd == "stroll") { // stroll: never at a run
         glm::vec2 target(0.f);
         float timeout = 30.f;
         is >> target.x >> target.y;
         if (!is)
-            failure = "walk needs X Z";
+            failure = cmd + " needs X Z";
         is >> timeout;
         const glm::vec2 d = target - glm::vec2(feet.x, feet.z);
         if (failure.empty() && glm::length(d) < 0.3f) {
@@ -320,7 +333,7 @@ GameKeys App::gameScriptKeys(float dt)
             m_camera.yaw = std::atan2(d.y, d.x);
             m_camera.pitch = 0.f;
             keys.move = { 0.f, 1.f };
-            keys.run = glm::length(d) > 2.5f;
+            keys.run = cmd == "walk" && glm::length(d) > 2.5f;
             if (s.tick == 0)
                 s.lastPos = { feet.x, feet.z };
             s.stuckFor += dt;
@@ -404,6 +417,12 @@ GameKeys App::gameScriptKeys(float dt)
                                           0.5f * (o.aabbMin.z + o.aabbMax.z));
                             if (k < m_microBehaviours.size() && m_microBehaviours[k].active)
                                 p += m_microBehaviours[k].renderOffset();
+                            if (k < m_microBehaviours.size()) { // (lying, her head is not where it is as she stands)
+                                const vf::voxel::MicroBehaviour& b = m_microBehaviours[k];
+                                for (size_t j = 0; j < b.rig.bones.size() && j < b.boneRot.size() && j < b.boneXform.size(); ++j)
+                                    if (b.rig.bones[j].name == "head")
+                                        p = b.toWorld(b.boneRot[j] * (b.rig.bones[j].a + glm::vec3(0.f, 0.06f, 0.f)) + b.boneXform[j]);
+                            }
                             named = true;
                         }
             if (!named)
@@ -415,7 +434,7 @@ GameKeys App::gameScriptKeys(float dt)
             if (!again)
                 failure = "lookat needs X Y Z or a name";
         }
-        const glm::vec3 d = p - g.player.eyePos(g.data.player);
+        const glm::vec3 d = p - (g.sitting ? m_camera.pos : g.player.eyePos(g.data.player));
         m_camera.yaw = std::atan2(d.z, d.x);
         m_camera.pitch = std::clamp(
             std::atan2(d.y, std::sqrt(d.x * d.x + d.z * d.z)), -1.55f, 1.55f);
@@ -440,6 +459,9 @@ GameKeys App::gameScriptKeys(float dt)
         }
     } else if (cmd == "use") {
         keys.use = s.tick == 1;
+        done = s.tick >= 2;
+    } else if (cmd == "jump") {
+        keys.jump = s.tick == 1;
         done = s.tick >= 2;
     } else if (cmd == "call") {
         keys.call = s.tick == 1;
@@ -681,6 +703,18 @@ GameKeys App::gameScriptKeys(float dt)
         done = bool(is);
         if (!done)
             failure = "voicelag needs SECONDS";
+    } else if (cmd == "pauses") { // she takes her time as in a real game: on | off
+        std::string arg;
+        is >> arg;
+        g.paced = arg == "on";
+        done = arg == "on" || arg == "off";
+        if (!done)
+            failure = "pauses needs on or off";
+    } else if (cmd == "sore") { // their quarrel has stood between them for so long, with him near her
+        is >> g.mind.quarrelFor;
+        done = bool(is);
+        if (!done)
+            failure = "sore wants seconds";
     } else if (cmd == "heard") {
         float within = 0.f;
         std::string words;
@@ -701,6 +735,8 @@ GameKeys App::gameScriptKeys(float dt)
             g.state.clock = hours;
             if (hours < g.data.clock.start && g.data.clock.morning >= 0.f)
                 g.state.nights = std::max(g.state.nights, 1); // a morning is a later day's
+            if (int nights = 0; is >> nights)
+                g.state.nights = nights;
             gameApplyClock();
         } else {
             failure = "clock needs HH:MM";
@@ -777,7 +813,10 @@ GameKeys App::gameScriptKeys(float dt)
         // what she would be asked to do (game.json sophia.actions)
         std::string id;
         is >> id;
-        sophiaOrder(id);
+        if (id == "none") // whatever she was asked: she has her own way again
+            g.mind.order = id;
+        else
+            sophiaOrder(id);
         done = !id.empty();
         if (!done)
             failure = "order needs an action id";
@@ -954,6 +993,7 @@ GameKeys App::gameScriptKeys(float dt)
             // remembers WORD | nothing [SECONDS]: what she has kept of their talks
             is >> arg;
             const auto& memory = g.state.sophiaMemory;
+            std::replace(arg.begin(), arg.end(), '.', ' '); // (several words: kept.his.word)
             ok = arg == "nothing" ? memory.empty()
                                   : std::any_of(memory.begin(), memory.end(), [&](const vf::game::SophFact& f) {
                                         return f.text.find(arg) != std::string::npos;
@@ -988,9 +1028,24 @@ GameKeys App::gameScriptKeys(float dt)
             ok = off <= most;
             if (!ok)
                 spdlog::info("game script: her face is {:.0f} degrees off the middle of his view", off);
+        } else if (what == "eyes") { // eyes open | shut: hers, as she lies in the sun
+            is >> arg;
+            ok = (arg == "shut") == (g.mind.sunShut > 0.8f) && (arg == "shut" || g.mind.sunShut < 0.2f);
+            if (!ok)
+                spdlog::info("game script: her eyes are {:.2f} shut", g.mind.sunShut);
         } else if (what == "talkline") {
             is >> arg;
             ok = arg == (g.talkLine ? "on" : "off");
+        } else if (what == "hush") { // she is silent beside him at the fire, and likes it: on | off
+            is >> arg;
+            ok = arg == (g.mind.hush > 0.f ? "on" : "off");
+        } else if (what == "quarrel") { // what stands between them: none | open | sorry
+            is >> arg;
+            const char* const stages[] = { "none", "open", "sorry" };
+            const std::string now = stages[int(g.state.quarrel.stage)];
+            ok = arg == now;
+            if (!ok)
+                spdlog::info("game script: the quarrel is {}", now);
         } else if (what == "order") { // what she is about: order ID | none
             is >> arg;
             ok = arg == g.mind.order;
@@ -1027,8 +1082,12 @@ GameKeys App::gameScriptKeys(float dt)
             ok = g.state.equipped == arg;
             if (!ok)
                 spdlog::info("game script: '{}' in hand", g.state.equipped);
-        } else if (what == "hands") { // "expect hands free"
-            ok = g.state.heldTool(g.data).empty();
+        } else if (what == "swing") { // "expect swing on | off": the tool strikes just now
+            is >> arg;
+            ok = (arg == "on" || arg == "off") && (g.swing < kWorkStroke) == (arg == "on");
+        } else if (what == "hands") { // free (no tool in his); held | apart: his and hers
+            is >> arg;
+            ok = arg == "free" ? g.state.heldTool(g.data).empty() : g.mind.hands.held() == (arg == "held");
         } else if (what == "tool") {
             is >> arg;
             ok = g.state.heldTool(g.data) == arg;
@@ -1077,7 +1136,7 @@ GameKeys App::gameScriptKeys(float dt)
                 else if (arg == "standing")
                     ok = !(b.clip && b.clipActive);
                 else if (arg == "lying" || arg == "up") // in the bed, or not
-                    ok = sophiaLying() == (arg == "lying");
+                    ok = (sophiaLying() || sophiaSunning()) == (arg == "lying");
                 else if (arg == "leaning") // on his shoulder,
                     ok = m_game.staging && m_game.armHold && m_game.shot.lean > 0.9f * vf::game::kArmLean;
                 else if (arg == "lap") // or with her head on his lap
@@ -1264,14 +1323,17 @@ GameKeys App::gameScriptKeys(float dt)
                       "prompt \"{}\", screen {})",
                       step.line, step.text, failure, feet.x, feet.y, feet.z, g.prompt,
                       screenName(g.screen));
-        s.finished = true;
+        const bool goesOn = !s.console && std::getenv("VF_GAME_SCRIPT_GO_ON"); // all that is wrong in one run
+        s.finished = !goesOn;
         if (s.console) {
             g.consoleSay("failed: " + step.text + " - " + failure);
             return {};
         }
-        g.quit = true;
+        g.quit = !goesOn;
         g.exitStatus = 1;
-        return {};
+        if (!goesOn)
+            return {};
+        done = true;
     }
     s.elapsed += dt;
     ++s.tick;

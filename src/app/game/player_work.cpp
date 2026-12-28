@@ -9,6 +9,7 @@
 
 #include <glm/gtc/quaternion.hpp>
 
+#include "game/lace.hpp"
 #include "voxel/arm_reach.hpp"
 #include "voxel/micro_clip.hpp"
 
@@ -108,8 +109,8 @@ const Grip kRoastBite { { 0.17f, -0.22f, 0.33f }, { -0.52f, 0.72f, 0.40f }, 0.70
 constexpr glm::vec2 kFist { 0.0859f, 0.0319f };
 constexpr float kHaftLean = 0.105f;
 // the looks of the body (game_mode.cpp): both hands open, both closed, only the
-// right, both round a head
-enum HandsLook { kHandsOpen = 0, kHandsClosed = 1, kRightClosed = 2, kHandsHold = 3 };
+// right, both round a head, the left one laced with hers (the right open or closed)
+enum HandsLook { kHandsOpen = 0, kHandsClosed = 1, kRightClosed = 2, kHandsHold = 3, kLeftLaced = 4, kLeftLacedRightClosed = 5 };
 
 // The kiss: where his wrist is from the middle between her eyes, the way his
 // fingers go and the way his palm looks - as (out to that side of her head, up,
@@ -240,7 +241,8 @@ void App::playerHands(float dt)
     const bool hasBody = body < m_microBehaviours.size();
     const bool free = (toolWorld < 0 || (kiss && g.carry <= 0.f)) &&
                       (torchWorld < 0 || (kiss && g.torchUp <= 0.f));
-    if (!shows || !hasBody || (free && !kiss && g.sitRest <= 0.f)) {
+    const float inHers = shows && !kiss ? ease(g.mind.hands.up()) : 0.f; // hand in hand with her
+    if (!shows || !hasBody || (free && !kiss && g.sitRest <= 0.f && inHers <= 0.f)) {
         putAway(toolWorld);
         putAway(torchWorld);
         if (hasBody)
@@ -251,10 +253,13 @@ void App::playerHands(float dt)
         putAway(toolWorld);
         putAway(torchWorld);
     }
-    m_microSvoPass.setGlbLook(body, kiss && free ? kHandsHold
+    const bool laced = !lit && g.mind.handSide < 0.f && inHers > 0.5f; // her fingers are between his
+    const bool rightClosed = nut || (roast && !lit) || (tool && !lit && g.work < 0.02f);
+    m_microSvoPass.setGlbLook(body, laced && (free || rightClosed) ? (free ? kLeftLaced : kLeftLacedRightClosed)
+                                    : kiss && free ? kHandsHold
                                     : free ? kHandsOpen
-                                    : nut || (roast && !lit) || (tool && !lit && g.work < 0.02f) ? kRightClosed
-                                                                           : kHandsClosed);
+                                    : rightClosed ? kRightClosed
+                                                  : kHandsClosed);
     vf::voxel::MicroBehaviour& b = m_microBehaviours[body];
     // the arm bones, right side first (-x of a body facing +z)
     int upper[2] = { -1, -1 }, fore[2] = { -1, -1 }, palm[2] = { -1, -1 }, chest = -1;
@@ -416,7 +421,7 @@ void App::playerHands(float dt)
     // bring one hand's wrist to `at`, its fingers along `fingers` and its palm
     // looking along `facing` (both in the world), as far as `much` says
     const auto place = [&](int k, const glm::vec3& at, const glm::vec3& fingers,
-                           const glm::vec3& facing, float much, const glm::vec3& pole) {
+                           const glm::vec3& facing, float much, const glm::vec3& pole, float foreTurns = 0.f) {
         const float out = k == 0 ? 1.f : -1.f;
         const size_t u = size_t(upper[k]), f = size_t(fore[k]), h = size_t(palm[k]);
         const size_t ids[3] = { u, f, h };
@@ -440,6 +445,14 @@ void App::playerHands(float dt)
         const glm::mat3 from = frame(along, glm::cross(thumb, along) * out);
         const glm::mat3 to = frame(glm::normalize(b.dirToLocal(fingers)), b.dirToLocal(facing));
         local[h] = glm::transpose(rot[f]) * to * glm::transpose(from);
+        if (foreTurns > 0.f) { // the forearm turns along with the hand, that far
+            const glm::quat t = glm::normalize(glm::quat_cast(local[h]));
+            const float turn =
+                std::remainder(2.f * std::atan2(glm::dot(glm::vec3(t.x, t.y, t.z), along), t.w), 6.28318531f);
+            const glm::mat3 share = glm::mat3_cast(glm::angleAxis(foreTurns * turn, along));
+            local[f] = local[f] * share;
+            local[h] = glm::transpose(share) * local[h];
+        }
         for (int q = 0; q < 3; ++q)
             local[ids[q]] = glm::mat3_cast(glm::slerp(
                 glm::normalize(glm::quat_cast(rest[q])),
@@ -521,6 +534,32 @@ void App::playerHands(float dt)
                   kind == vf::game::StageKind::Arm ? g.kissHead * glm::vec3(0.f, 0.45f, -1.f)
                                                    : right * (0.55f * out) - up);
         }
+    // hand in hand: the one at her side goes to where the two meet (sophia_handhold.cpp)
+    if (inHers > 0.f && m_sophiaMicro >= 0 && size_t(m_sophiaMicro) < m_microBehaviours.size()) {
+        const vf::voxel::MicroBehaviour& her = m_microBehaviours[size_t(m_sophiaMicro)];
+        glm::vec3 toHer = her.toWorld(her.rig.center) - g.player.pos;
+        toHer.y = 0.f;
+        toHer /= std::max(glm::length(toHer), 1e-3f);
+        const glm::vec3 way(g.mind.handDir.x, 0.f, g.mind.handDir.y);
+        const glm::vec3 fingers = glm::normalize(glm::vec3(0.f, -1.f, 0.f) + 0.35f * way + 0.2f * toHer);
+        const int hand = g.mind.handSide < 0.f ? 1 : 0;
+        glm::vec3 to = sophiaHandsMeet(her) - 0.085f * fingers - 0.018f * toHer;
+        if (hand == 1) { // his left: laced with her fingers
+            const vf::game::HandLay his = vf::game::laceHands(sophiaHandsMeet(her), toHer, way).his;
+            to = his.wrist;
+            place(1, to, his.fingers, his.palm, inHers, -way, 0.5f);
+        } else {
+            place(0, to, fingers,
+                  glm::normalize(toHer + 0.25f * way), inHers, -way);
+        }
+        glm::vec3& give = g.mind.handGive;
+        if (inHers > 0.98f) // where his arm ends short of it she comes that far
+            give += std::min(1.f, 10.f * dt) *
+                    (b.toWorld(rot[size_t(palm[hand])] * wrist[hand] + xform[size_t(palm[hand])]) - to);
+        give *= std::max(0.f, 1.f - 0.5f * dt);
+        if (const float l = glm::length(give); l > 0.2f)
+            give *= 0.2f / l;
+    }
     // seated, a hand with nothing to do rests on its knee
     if (sit > 0.f)
         for (int k = 0; k < 2; ++k) {

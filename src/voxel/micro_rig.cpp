@@ -549,6 +549,8 @@ bool deriveMicroRig(const MicroField& field, MicroRig& out)
 void placeMicroRig(MicroRig& rig, glm::vec3 offset)
 {
     rig.center += offset;
+    rig.neck.neck += offset;
+    rig.neck.head += offset;
     for (MicroBone& b : rig.bones) {
         b.a += offset;
         b.b += offset;
@@ -924,7 +926,10 @@ void composeBoneChain(const MicroRig& rig,
         const glm::mat3 R = (i < localRot.size()) ? localRot[i] : glm::mat3(1.f);
         // The local transform turns the bone about its OWN joint, so the
         // point `a` is a fixed point: R*a + t = a.
-        const glm::vec3 t = b.a - R * b.a;
+        glm::vec3 a = b.a;
+        if (rig.neck.ok && rig.neck.share > 0.f && (b.role == BoneRole::Head || b.name == "neck"))
+            a = glm::mix(a, b.role == BoneRole::Head ? rig.neck.head : rig.neck.neck, rig.neck.share);
+        const glm::vec3 t = a - R * a;
         const int parent = b.parent;
         if (parent >= 0 && size_t(parent) < n) {
             const glm::mat3 Rp = rot[size_t(parent)];

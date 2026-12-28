@@ -49,6 +49,7 @@ struct PropDef {
     std::string showWhen; // a flag: out of sight until it holds
     std::string hideWhen; // a flag: gone once it holds
     bool held = false;    // out of sight but while somebody holds it up (SophActionDef::dressShow)
+    bool decor = false;   // seen but not felt: a towel on the sand stops nobody
 };
 
 // A micro layer of the scenery that is broken until the player repairs it:
@@ -100,6 +101,10 @@ struct NeedsDef {
     float thirstMinutes = 18.f; // real minutes from the start until empty
     float hungerMinutes = 25.f;
     float refillMinutes = 20.f; // how long a drink or a meal lasts after that
+    // How often between morning and night he gets thirsty or hungry (0: the minutes above
+    // count). With a day clock they set all of its minutes, so a longer day has no more meals.
+    float drinksPerDay = 0.f, mealsPerDay = 0.f;
+    float drinkLasts = 0.f, mealLasts = 0.f; // minutes, worked out from these (0: refillMinutes)
     float tireMinutes = 45.f;   // real minutes of standing and walking about until worn out
     float sitMinutes = 5.f;     // ... of sitting until rested again
     float tireStroke = 0.004f;  // what one stroke of a tool adds
@@ -428,6 +433,8 @@ struct SophActionDef {
     std::string gripLeft;             // and her left one, where both are on it ("left")
     bool here = false;                // done where she stands: no spot, no way there
     std::string sets;                 // flag that holds once the work is done
+    std::string plan;                 // the work as she names it when she tells of her day
+    bool withHim = false;             // work he can help her with by being there (sophia_plan.cpp)
     std::string then;                 // the action she takes up when she is back with him
     std::string instead;              // taken up in its place while its needs are missing
     float againMinutes = 0.f;         // real minutes before she takes it up herself again
@@ -469,10 +476,25 @@ struct SophActionDef {
     // bikini at the spot (the app's "sophia:bikini" flag, game.json
     // "variants"), and the like again coming ashore. `dressAsk` she says
     // taking it, `dressMissing` when his pack holds none (no swim then).
-    std::string dressItem, dressAsk, dressMissing;
+    // `dressFinds`: said at the spot, her bag set down there, her bikini out of it.
+    std::string dressItem, dressAsk, dressMissing, dressFinds;
     std::string dressShow; // the prop (`held`) he holds up; "" = the item's own
-    // The reasons of `refuse` he can talk her out of, once these flags hold
-    // ("persuade"), and what she says giving in.
+    // Without `swim` she only changes and lies down there, for `minutes`, when he asks.
+    // Drying in the sun after the swim (needs dressItem): her clothes lie on the
+    // sand while she is in her bikini, she spreads her towel there and, ashore
+    // again by day, lies on it on her back until her hair is dry. These name
+    // props (shown by the flags beach:clothes, beach:towel, beach:his_towel);
+    // where a towel lies, and which way, is where one lies on it.
+    struct Sun {
+        std::string towel, hisTowel, clothes;
+        float minutes = 3.f;    // real ones, until her hair is dry there
+        std::string lies, dry;  // what she says lying down, and getting up again
+        std::string away;       // shown when he would spread the towels too far from there
+    } sun;
+    std::string asked;                // said when she takes it up because he wanted it earlier (sophia.will.later)
+    std::vector<std::string> mishaps; // now and then, done with it: what went wrong, and she laughs at herself
+    // The reasons of `refuse` he can talk her out of, once these flags hold or he has
+    // a good reason of his own (sophia.will), and what she says giving in.
     std::vector<std::string> persuade, persuadeNeeds, persuadeWords;
     std::string persuaded;
     std::string stage;                // a moment close with him: kiss, hug, arm (StageKind)
@@ -575,6 +597,8 @@ struct SophRegardKind {
     bool sure = false;              // the words settle it, whatever the model says
     bool toHer = false;             // the model's word for it counts only where he speaks to her, or of her
     bool once = false;              // it makes up for things only once, until he hurts her again
+    // From this flag on it is nothing to her any more, and `then` is told to the model.
+    std::string until, then;
 };
 // What she measures him by, in percent (affection is always there).
 struct SophMeasureDef {
@@ -620,6 +644,13 @@ struct SophGiveDef {
     std::string unready;            // ... when it cannot be had like this (raw, shut, empty)
 };
 
+// What she says about the one bottle the two of them share (game.json sophia.bottle).
+struct SophBottleDef {
+    std::vector<std::string> asks; // thirsty, while he has it, in turn
+    std::string gives;             // when he asks her for it
+    std::string filled;            // the message as she brings it to him full
+};
+
 // How she keeps up a talk (game.json sophia.talk).
 struct SophTalkDef {
     float followLo = 8.f, followHi = 14.f;             // s of silence until she may add something
@@ -630,6 +661,83 @@ struct SophTalkDef {
     float feelSeconds = 40.f;                          // s over which a feeling fades from her face
     std::string chatty, quiet;                         // told to the model, in a good mood and in a low one
     std::vector<std::string> himWords;                 // one of them: the sentence is about him
+};
+
+// What she thinks about something (game.json sophia.will.tastes): told to the model
+// when the talk turns to it (`about`, lower case), so that she says the same today
+// and tomorrow. Only what happens changes her mind: once `until` holds, she thinks `then`.
+struct SophTasteDef {
+    std::string id, text;
+    std::vector<std::string> about;
+    std::string until, then;
+};
+
+// Asked for something while she is in want herself (`state` of sophia.body, at
+// least `at` far in it), she sees to that first and then does what he asked.
+struct SophFirstDef {
+    std::string state;
+    float at = 0.15f;
+    std::vector<std::string> go, work; // what she says: he wants to go somewhere; he wants something done
+};
+
+// A quarrel lasts until they have talked it out (game.json sophia.will.quarrel).
+struct SophQuarrelDef {
+    std::vector<std::string> settles; // what his words must be for that (sophia.chat.regard)
+    std::string made;                 // the regard kind that counts once it is over
+    std::string tell;                 // told to the model when she has to say what hurt her ({what}: his words)
+    std::string sore;                 // ... and until it is over
+    std::vector<std::string> raises;  // what she says when she brings it up: he has not said he is sorry,
+    std::vector<std::string> after;   // or he has, but it still stands between them
+    float raiseMinutes = 4.f;         // of being with him before she does
+};
+
+// Her own will (game.json sophia.will; src/game/own_will.hpp).
+struct SophWillDef {
+    bool enabled = false;
+    std::string you;                    // told to the model, always
+    std::vector<SophTasteDef> tastes;
+    std::vector<SophFirstDef> first;
+    std::vector<std::string> stands;    // he asks again and gives no reason: she stays with it
+    std::vector<std::string> yields;    // he gives her a good one
+    std::vector<std::string> now;       // she has seen to herself: now for what he asked
+    std::vector<std::string> reasons;   // words a reason begins with ("because"), lower case,
+    std::vector<std::string> noReasons; // what follows them and is none ("i say so"),
+    std::vector<std::string> urgent;    // and what is reason enough by itself ("a ship")
+    std::vector<std::string> later;     // reasons of `refuse` that pass: what she said no to then
+                                        // she takes up by herself another time (SophActionDef::asked)
+    SophQuarrelDef quarrel;
+};
+
+// A little slip she makes now and then (game.json sophia.timing.slips.kinds).
+struct SophSlipDef {
+    std::string id, from, you; // `from`: the flag it begins with; `you`: told to the model
+};
+
+// The time she takes (game.json sophia.timing; src/game/timing.hpp). Spans in seconds.
+struct SophTimingDef {
+    bool enabled = false;
+    glm::vec2 brief { 0.3f, 0.7f }, plain { 0.6f, 1.4f }, deep { 1.6f, 3.f }; // before she answers
+    std::vector<std::string> deepWords;    // in what he says: she has to think about it
+    glm::vec2 between { 0.15f, 0.45f };    // from one sentence to the next
+    glm::vec2 hesitate { 0.9f, 1.8f };     // before something personal: a sentence about herself
+    std::vector<std::string> personal;     // with one of these words, or
+    std::vector<std::string> personalFeels; // said with one of these feelings
+    // Side by side at the fire she sometimes says nothing for a while, and likes it so.
+    float silenceChance = 0.f;
+    glm::vec2 silence { 35.f, 80.f };
+    std::vector<std::string> silenceNeeds;
+    std::string silenceYou;                // told to the model after it
+    // She breaks off in the middle of a sentence (SophReactionDef::breaks), and
+    // when he walks away from her while she speaks, further than `leaves` (m).
+    float leaves = 0.f;
+    std::vector<std::string> left;
+    float slipChance = 0.f, slipMinutes = 6.f;
+    std::vector<SophSlipDef> slips;
+    // How much she says without being spoken to: at most `ownMost` things in a row,
+    // then one every `ownSeconds` (`ownSeated`: at the fire beside him).
+    int ownMost = 3;
+    float ownSeconds = 70.f, ownSeated = 35.f;
+    std::string ignored;                   // told to the model when he has not taken up the last ones
 };
 
 // How a feeling sounds and shows (game.json sophia.feelings, by id). Every answer
@@ -675,6 +783,26 @@ bool sophiaGestureKnown(const std::string& when);
 // What has happened, told to the model once `flag` holds.
 struct SophStoryDef {
     std::string flag, text;
+    // What she makes of it when she was not there, until he speaks of it (words
+    // of `about`). "" = she knows it anyway.
+    std::string unseen;
+    std::vector<std::string> about; // lower case
+};
+
+// Something that happens between them and stays with her (game.json sophia.moments):
+// when `flag` is set for the first time, or on a deed of this kind (sophia.chat.regard).
+struct SophMomentDef {
+    std::string flag, regard;
+    std::string text; // of him as He, of her as She; {what}: the thing he gave her
+    std::string feel; // an id of sophia.feelings
+};
+
+// Something of her own that goes on for days (game.json sophia.projects): one step
+// a day, each an action that `sets` a flag of its own; the rules are in day_plan.hpp.
+struct SophProjectDef {
+    std::string id, what;           // told to the model: what it is and what it is for
+    std::string parts;              // what the steps are: "letters"
+    std::vector<std::string> steps; // actions, in order
 };
 
 struct SophTopicDef {
@@ -706,6 +834,7 @@ struct SophReactionDef {
     bool leans = false;             // she leans on him with it (sophia.leans)
     std::string feel;               // optional: how she feels about it (sophia.feelings)
     std::string he;                 // optional: what his words count as (sophia.chat.regard)
+    std::string breaks;             // optional: said at once, in the middle of what she is saying
 };
 
 // A kiss she leans in for herself once: when the moments named by `needs` hold
@@ -795,7 +924,9 @@ struct RecipeDef {
     float simmer = 20.f;              // ... for so many seconds
     std::string start, ready;         // said as it goes on, and when it is done
     std::string flag = "cooked";      // cooking it sets "done:<flag>"
+    std::string leaves;               // holds while her share of it is still there
     std::string message;              // shown when it is cooked and eaten
+    std::string shared;               // ... and she eats with him
     std::string voice;
 };
 
@@ -824,6 +955,7 @@ struct RainDef {
 struct ObjectiveDef {
     std::string text;
     std::string until;          // flag that completes it
+    std::string orElse;         // or this one ("or"): another way made it needless
     std::string mission = "main"; // the mission it is a step of
     bool hasMarker = false;
     glm::vec3 marker { 0.f };   // compass target
@@ -874,10 +1006,15 @@ struct GameData {
     std::vector<SophAffinityDef> sophiaAffinity;
     std::vector<SophReactionDef> sophiaReactions; // game.json sophia.reactions
     std::vector<SophTopicDef> sophiaTopics;
+    std::vector<SophProjectDef> sophiaProjects; // game.json sophia.projects
+    std::vector<SophMomentDef> sophiaMoments; // game.json sophia.moments
     std::vector<SophStoryDef> sophiaStory; // game.json sophia.story, in the order it happens
     std::vector<SophGiveDef> sophiaGive;     // game.json sophia.give
+    SophBottleDef sophiaBottle;              // game.json sophia.bottle
     std::string sophiaCoolMessage;           // affinity.coolMessage: a tier is lost again
     SophTalkDef sophiaTalk;
+    SophWillDef sophiaWill;                  // game.json sophia.will
+    SophTimingDef sophiaTiming;              // game.json sophia.timing
     std::vector<SophGestureDef> sophiaGestures;
     std::vector<SophGazeDef> sophiaGaze; // "" first; empty = her eyes wander as they always did
     std::map<std::string, SophFeelDef> sophiaFeelings; // game.json sophia.feelings

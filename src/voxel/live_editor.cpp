@@ -2,6 +2,7 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <numeric>
+#include <set>
 #include <utility>
 #include <unordered_map>
 #include <vector>
@@ -39,6 +40,14 @@ uint64_t keyFromSurfel(const Surfel& s)
     const int y = int(std::lround((c.y + 0.5f * WORLD) / VOXEL - 0.5f));
     const int z = int(std::lround((c.z + 0.5f * WORLD) / VOXEL - 0.5f));
     return (uint64_t(uint32_t(x)) << 20) | (uint32_t(y) << 10) | uint32_t(z);
+}
+
+// Ground whose material changes keeps its splats: only foliage and what glows
+// have splats of another shape (surfelize.cpp), and objects their edges.
+bool onlyPaint(bool object, uint8_t was, uint8_t now)
+{
+    const auto plain = [](uint8_t mat) { return mat < 8 || mat > 15; };
+    return !object && plain(was) && plain(now);
 }
 
 } // namespace
@@ -165,6 +174,72 @@ bool LiveEditor::refreshRegion(int chunk, glm::ivec3 lo, glm::ivec3 hi,
     return true;
 }
 
+void LiveEditor::repaint(int chunk, glm::ivec3 lo, glm::ivec3 hi)
+{
+    auto it = m_cache.find(chunk);
+    if (!m_store || it == m_cache.end())
+        return;
+    Cache& c = it->second;
+    for (size_t i = 0; i < c.keys.size(); ++i) {
+        if (!keyInside(c.keys[i], lo, hi))
+            continue;
+        const StoreCell cell = m_store->drawnAt(int((c.keys[i] >> 20) & 0x3FFu), int((c.keys[i] >> 10) & 0x3FFu),
+                                                int(c.keys[i] & 0x3FFu));
+        Surfel& s = c.surfels[i];
+        if (!cell.solid || !onlyPaint(cell.obj, uint8_t(s.mat_ao.x + 0.5f), cell.mat))
+            continue;
+        const glm::vec2 look = kMaterialReflection[std::min(int(cell.mat), kPaletteN - 1)];
+        // (both fractions carry more than the material: see common_surfel.glsl)
+        s.mat_ao = glm::vec4(float(cell.mat) + glm::fract(s.mat_ao.x), look.x, look.y, s.mat_ao.w);
+        s.tan_aspect.w = float(cell.tags) + glm::fract(s.tan_aspect.w);
+    }
+    c.runDirty = true;
+}
+
+std::vector<int> LiveEditor::restore(const std::vector<int>& edited, const VoxelField& baked,
+                                     const SurfelParams& params)
+{
+    std::set<int> changed;
+    for (const int chunk : m_store ? edited : std::vector<int> {}) {
+        int b0[3], b1[3];
+        if (!m_store->chunkEditBounds(chunk, b0, b1)) {
+            seedFromStore(chunk, params);
+            changed.insert(chunk);
+            continue;
+        }
+        const glm::ivec3 lo(b0[0], b0[1] - 1, b0[2]), hi(b1[0], b1[1], b1[2]); // (drawnAt: a cell lower)
+        glm::ivec3 newLo(1 << 30), newHi(-(1 << 30)); // the cells with another shape
+        for (int z = lo.z; z <= hi.z; ++z)
+            for (int y = lo.y; y <= hi.y; ++y)
+                for (int x = lo.x; x <= hi.x; ++x) {
+                    const StoreCell now = m_store->drawnAt(x, y, z);
+                    const VoxelField::Sample was = baked.sample(x, y, z);
+                    if (now.solid == (was.d <= 0.f) &&
+                        (!now.solid || (now.obj == was.obj && ((now.mat == was.mat && now.tags == was.tex) ||
+                                                               onlyPaint(now.obj, was.mat, now.mat)))))
+                        continue;
+                    newLo = glm::min(newLo, glm::ivec3(x, y, z));
+                    newHi = glm::max(newHi, glm::ivec3(x, y, z));
+                }
+        // every chunk with a splat of these cells or of their neighbours: not
+        // all of them are in the save, which has those with an edited cell
+        const glm::ivec3 from = glm::max(lo - 1, glm::ivec3(0)) / CHUNK_N;
+        const glm::ivec3 to = glm::min(hi + 1, glm::ivec3(m_store->latN() - 1)) / CHUNK_N;
+        for (int cz = from.z; cz <= to.z; ++cz)
+            for (int cy = from.y; cy <= to.y; ++cy)
+                for (int cx = from.x; cx <= to.x; ++cx) {
+                    const int c = chunkIndexOf(cx, cy, cz);
+                    if (!hasChunk(c))
+                        seed(c, params);
+                    if (newLo.x <= newHi.x)
+                        refreshRegion(c, newLo - kExactStampMargin, newHi + kExactStampMargin + 1, params);
+                    repaint(c, lo, hi + 1);
+                    changed.insert(c);
+                }
+    }
+    return { changed.begin(), changed.end() };
+}
+
 std::vector<int> LiveEditor::rebakeRegion(glm::ivec3 lo, glm::ivec3 hi,
                                           const SurfelParams& params)
 {
@@ -209,6 +284,10 @@ std::vector<int> LiveEditor::stamp(const std::vector<StoreEdit>& edits,
         lox = std::min(lox, e.x); loy = std::min(loy, e.y); loz = std::min(loz, e.z);
         hix = std::max(hix, e.x); hiy = std::max(hiy, e.y); hiz = std::max(hiz, e.z);
     }
+    const bool paint = std::all_of(edits.begin(), edits.end(), [&](const StoreEdit& e) {
+        const StoreCell was = m_store->cellAt(e.x, e.y, e.z);
+        return e.mode == StoreEdit::Mode::Paint && onlyPaint(was.obj, was.mat, e.mat);
+    });
     m_store->apply(edits);
     std::vector<int> dirty = m_store->dirtyChunks();
     m_store->rebuildDirty();
@@ -225,7 +304,10 @@ std::vector<int> LiveEditor::stamp(const std::vector<StoreEdit>& edits,
         // the old surface back and looks like a no-op in the splat backend.
         if (!hasChunk(ci))
             seed(ci, params);
-        refreshRegion(ci, slo, shi, params);
+        if (paint)
+            repaint(ci, { lox, loy - 1, loz }, { hix + 1, hiy + 1, hiz + 1 }); // (drawnAt: a cell lower)
+        else
+            refreshRegion(ci, slo, shi, params);
         changed.push_back(ci);
     }
     return changed;

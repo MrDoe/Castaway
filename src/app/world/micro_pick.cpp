@@ -105,6 +105,10 @@ bool App::animalOnRay(glm::vec3 ro, glm::vec3 rd, float maxDist) const
         // (same exclusion gameSolid makes).
         if (o.layerFile == "../../assets/models/player_body.glb")
             continue;
+        // Sophia is no animal, and her field is one solid box about her: a click
+        // beside her would count (her figure: figureOnRay).
+        if (int(i) == m_sophiaMicro)
+            continue;
         const glm::vec3 lro = b.toLocal(ro), lrd = b.dirToLocal(rd);
         const glm::vec3 inv = glm::vec3(1.0f) / lrd;
         const glm::vec3 t0 = (o.aabbMin - lro) * inv, t1 = (o.aabbMax - lro) * inv;

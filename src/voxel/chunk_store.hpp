@@ -112,6 +112,12 @@ public:
 
     // --- queries ------------------------------------------------------------
     StoreCell cellAt(int x, int y, int z) const;
+    // The cell as it is DRAWN. The bake rounds the half cell of air on the
+    // ground to a distance of 0, which reads as solid: the store's ground (what
+    // one walks on, picks and digs) is one cell higher than the baked splats and
+    // the height texture show it. Here that top cell is air, and the one under it
+    // has its look, so what is drawn anew after an edit meets the ground around it.
+    StoreCell drawnAt(int x, int y, int z) const;
     // The collision probe's question and nothing else: is this cell a SOLID
     // OBJECT cell? cellAt answers the same thing but also decodes the brick's
     // colour and runs paletteOf for the render path, which the probe discards.
@@ -282,6 +288,7 @@ private:
     bool m_loaded = false;
     std::vector<Chunk> m_chunks;
     std::vector<int16_t> m_colTop;
+    std::vector<uint8_t> m_raised; // per column: its ground is a cell too high (drawnAt)
     std::vector<uint8_t> m_colMat;
     const VoxelField* m_layerSource = nullptr; // borrowed; never serialized
     std::vector<int> m_dirty; // chunk indices, stable order

@@ -78,7 +78,8 @@ void App::drawGameHud()
 
     if (drawGameFadeIn())
         return;
-    if ((g.staging && !g.talkLine) || g.shotCam.on) // the kiss has the screen to itself (and a script's picture)
+    // the kiss has the screen to itself (and a script's picture); leaning on each other they may talk
+    if ((g.staging && !g.armHold && !g.chatting && !g.talkLine) || g.shotCam.on)
         return;
     if (g.console)
         drawGameConsole();
@@ -191,12 +192,12 @@ void App::drawGameHud()
     if (playing) {
         // ---- the crosshair and what it points at ----------------------------
         const ImVec2 mid(screen.x * 0.5f, screen.y * 0.5f);
-        const bool target = !g.prompt.empty() && !g.chatting; // chat owns the keyboard
+        const bool target = !g.prompt.empty() && !g.chatting && !g.console; // they own the keyboard
         dl->AddCircleFilled(mid, (target ? 4.5f : 3.f) * u, IM_COL32(0, 0, 0, 170));
         dl->AddCircleFilled(mid, (target ? 3.2f : 1.8f) * u, target ? ui::kGold : ui::kInk);
         if (target)
             dl->AddCircle(mid, 10.f * u, ImColor(236, 190, 92, 150), 0, 1.8f * u);
-        if (target || !g.hint.empty()) {
+        if (target || (!g.hint.empty() && !g.console)) {
             const std::string s = target ? g.prompt : g.hint;
             const float size = fs * 1.05f;
             const ImVec2 m = ui::measure(body, size, s);
@@ -213,8 +214,8 @@ void App::drawGameHud()
         }
 
         for (const glm::vec3& at : gameVisibleItems()) {
-            if (glm::dot(at - m_camera.pos, m_camera.forward()) < 0.2f)
-                continue; // behind the view
+            if (g.console || glm::dot(at - m_camera.pos, m_camera.forward()) < 0.2f)
+                continue; // (over the console,) behind the view
             const glm::vec2 px = projectScreen(at + glm::vec3(0.f, 0.18f, 0.f), m_camera,
                                                viewTanHalfFov(), screenSize);
             if (px.x < 0.f || px.y < 0.f || px.x > screen.x || px.y > screen.y)
@@ -228,6 +229,7 @@ void App::drawGameHud()
 
         // ---- top left: the quest, on a scroll --------------------------------
         const int step = g.state.objectiveIndex(g.data);
+        g.consoleTop = margin;
         if (step < int(g.data.objectives.size())) {
             const vf::game::ObjectiveDef& ob = g.data.objectives[size_t(step)];
             const std::string followed = g.state.trackedMission(g.data);
@@ -246,6 +248,7 @@ void App::drawGameHud()
             const float h = pad * 2.f + mHead.y + 14.f * u + mText.y + (other >= 0 ? 12.f * u + mAlso.y : 0.f) +
                             textSize * 1.3f;
             const ImVec2 a(margin, margin), b(margin + w, margin + h);
+            g.consoleTop = b.y + 12.f * u;
             ui::panel(dl, a, b, u, ui::Surface::Parchment);
             float y = a.y + pad;
             ui::text(dl, bold, titleSize, ImVec2(a.x + pad, y), IM_COL32(110, 30, 26, 255), head, wrap, false);
@@ -342,7 +345,7 @@ void App::drawGameHud()
         if (!g.chatting && !g.talkLine) {
             const std::vector<std::string> tools = g.state.tools(g.data);
             const bool torch = g.state.can("torch");
-            const bool bottle = g.state.has("item:bottle");
+            const bool bottle = g.state.hasBottle();
             const float sz = 66.f * u, gap = 10.f * u;
             const size_t n = tools.size() + (torch ? 1 : 0) + (bottle ? 1 : 0);
             if (n > 0) {
@@ -405,6 +408,8 @@ void App::drawGameHud()
                 }
             if (g.player.onTrunk)
                 keys = "W up   S down   Space let go   E pick";
+            if (g.staging)
+                keys = std::string(gameMayChat() ? "E talk   T say one line   " : "") + "WASD get up";
             keys += "   Esc menu";
             const float size = fs * 0.72f;
             const ImVec2 m = ui::measure(body, size, keys, screen.x * 0.5f);
@@ -666,7 +671,8 @@ void App::drawGameHud()
         break;
     case GameScreen::GameOver:
         ui::beginMenu("##game-over", screen, narrow, g.state.thirst <= 0.f ? "You died of thirst" : "You died of hunger", u);
-        ImGui::TextWrapped("The ship will pass, and nobody will light the lamp.");
+        ImGui::TextWrapped("%s", g.state.won() ? "The great lamp burns, and the ship is on its way. It will come too late for you."
+                                            : "The ship will pass, and nobody will light the lamp.");
         ImGui::Spacing();
         ui::focusOnOpen();
         press("Try again", "retry", ui::Icon::Compass, true);
@@ -737,12 +743,17 @@ void App::drawGameConsole()
     GameRuntime& g = m_game;
     const ImVec2 screen = ImGui::GetIO().DisplaySize;
     const float u = ui::unit(screen);
-    const float w = std::min(screen.x * 0.6f, 1000.f * u), h = std::min(screen.y * 0.42f, 460.f * u);
-    ImGui::SetNextWindowPos(ImVec2(24.f * u, screen.y - h - 24.f * u));
+    // on the left, from below the quest down to the messages: clear of the crosshair,
+    // the tool bar and what he carries, which are drawn over every window
+    const float top = std::max(g.consoleTop, 24.f * u);
+    const float w = std::min(screen.x * 0.46f, 1000.f * u), h = std::max(screen.y * 0.64f - top, 240.f * u);
+    ImGui::SetNextWindowPos(ImVec2(24.f * u, top));
     ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::SetNextWindowScroll(ImVec2(0.f, 0.f)); // (only the log in it scrolls)
     ImGui::SetNextWindowBgAlpha(0.82f);
     if (ImGui::Begin("##game-console", nullptr,
-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings)) {
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoScrollWithMouse |
+                         ImGuiWindowFlags_NoSavedSettings)) {
         ImGui::TextDisabled("Test console - script commands, ';' between them; 'help' lists them. F1 or ^ closes.");
         ImGui::BeginChild("##console-log", ImVec2(0.f, -ImGui::GetFrameHeightWithSpacing() - 4.f));
         const bool atEnd = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4.f;
@@ -941,6 +952,7 @@ void App::drawGameInventory()
     }
 
     section("In the satchel");
+    const vf::game::SophActionDef* beach = sunAction(); // its towels can be spread there
     int perRow = std::max(1, int((inner + 10.f * u) / (sz + 10.f * u)));
     int shown = 0;
     const auto next = [&]() {
@@ -964,6 +976,8 @@ void App::drawGameInventory()
             tip += ": click to eat";
         } else if (isTorch) {
             tip += g.state.torchOn ? ": click to put out" : ": click to light";
+        } else if (beach && id == beach->dressItem) {
+            tip += g.towelsSpread ? ": click to take them up" : ": click to spread them on the beach";
         } else if (!item->note.empty()) {
             tip += ": click to read";
         }
@@ -979,6 +993,8 @@ void App::drawGameInventory()
                 gameMenu("eat");
             else if (isTorch)
                 gameMenu("torch");
+            else if (beach && id == beach->dressItem)
+                gameMenu("towels");
             else if (!item->note.empty())
                 gameMenu("read " + id);
         }
@@ -1013,7 +1029,7 @@ void App::drawGameInventory()
             meal = true;
     const float third = (inner - 2.f * 10.f * u) / 3.f;
     ui::focusOnOpen();
-    if (ui::button("Drink", u, ui::Icon::Droplet, third, g.state.bottleFull)) {
+    if (ui::button("Drink", u, ui::Icon::Droplet, third, g.state.bottleFull && g.state.hasBottle())) {
         g.audio.play("click");
         gameMenu("drink");
     }
@@ -1133,7 +1149,7 @@ void App::drawGameMissions()
             const vf::game::ObjectiveDef& o = g.data.objectives[i];
             if (o.mission != chosen->id || int(i) > now)
                 continue; // the steps still to come are not known yet
-            const bool stepDone = g.state.has(o.until);
+            const bool stepDone = g.state.stepDone(o);
             const ImVec2 p = ImGui::GetCursorScreenPos();
             const float box = 22.f * u;
             pl->AddRectFilled(ImVec2(p.x, p.y + 4.f * u), ImVec2(p.x + box, p.y + 4.f * u + box), IM_COL32(246, 236, 206, 255), 4.f * u);
@@ -1376,8 +1392,8 @@ void App::drawGameOptions()
         }
         if (ImGui::IsItemDeactivatedAfterEdit())
             vf::game::saveSettings(g.settingsFile, g.settings);
-        ImGui::TextWrapped("Changes how the island looks. The story's own evening "
-                           "goes on as before.");
+        ImGui::TextWrapped("The day goes on from there. The story's own evening "
+                           "comes as before.");
         ImGui::EndDisabled();
         ImGui::Spacing();
         ImGui::EndTabItem();

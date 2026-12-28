@@ -626,7 +626,7 @@ void MicroBehaviour::update(float dt)
     // proportional to the angle left, so the body speeds up into the turn and
     // slows into its end. A sheep turns about 60 degrees a second, not 115 as
     // the old fixed rate said, and a small crab twice as fast.
-    const float hurry = fleeLeft > 0.f ? 2.5f : 1.f; // startled: quicker in everything
+    const float hurry = fleeLeft > 0.f ? 2.5f : turnHaste; // startled: quicker in everything
     // Two legs turn far quicker than four: a person faces about in a second
     // and a half, a sheep takes its time.
     // (only a turn towards something: idle weaving stays unhurried, or the
@@ -905,8 +905,25 @@ void MicroBehaviour::pinPose(glm::vec3 offsetIn, float headingDeg,
     footDrop = 0.f;
 }
 
+namespace {
+// How much of a look aside this link of the chain up to the head takes. The links share
+// it; a person's back and chest hardly turn, or the shirt twists on the shoulders.
+float neckShare(const MicroRig& rig, size_t bone)
+{
+    const MicroBone& b = rig.bones[bone];
+    int links = 0;
+    for (const MicroBone& o : rig.bones)
+        links += o.role == BoneRole::Neck || o.role == BoneRole::Head;
+    if (!rig.neck.ok || links < 3)
+        return 1.f / float(std::max(1, links));
+    constexpr float kHead = 0.40f, kNeck = 0.35f;
+    return b.role == BoneRole::Head ? kHead : b.name == "neck" ? kNeck : (1.f - kHead - kNeck) / float(links - 2);
+}
+} // namespace
+
 void MicroBehaviour::animateBones()
 {
+    rig.neck.share = clip && clipActive && clip->trueNeck ? 1.f : 0.f;
     if (rig.bones.empty())
         return;
 
@@ -950,12 +967,6 @@ void MicroBehaviour::animateBones()
             if (glm::length(side) < 1e-5f)
                 side = glm::vec3(1.f, 0.f, 0.f);
             side = glm::normalize(side);
-            int neckLinks = 0;
-            for (size_t i = 0; i < n; ++i)
-                if (rig.bones[i].role == BoneRole::Neck ||
-                    rig.bones[i].role == BoneRole::Head)
-                    ++neckLinks;
-            neckLinks = std::max(1, neckLinks);
             float eyePitch = 0.f;
             for (size_t i = 0; i < n; ++i) {
                 if (rig.bones[i].role != BoneRole::Head)
@@ -968,16 +979,18 @@ void MicroBehaviour::animateBones()
                 eyePitch = hasLook ? std::clamp(-std::atan2(dd.y, hd), -up, 0.40f) : 0.f;
                 break;
             }
-            int links = 0;
+            float turnedBefore = 0.f;
             for (size_t i = 0; i < n; ++i) {
                 if (rig.bones[i].role != BoneRole::Neck &&
                     rig.bones[i].role != BoneRole::Head)
                     continue;
-                const float yaw = headTurnCur / float(neckLinks);
-                const float pitch = eyePitch / float(neckLinks);
+                const float share = neckShare(rig, i);
+                const float yaw = headTurnCur * share;
+                const float pitch = eyePitch * share;
                 // (raised about her ears as they stand once the whole turn is done, or a
                 // face turned aside would tip over instead of looking up)
-                const glm::vec3 ears = axisRotation(up, headTurnCur - yaw * float(links++)) * side;
+                const glm::vec3 ears = axisRotation(up, headTurnCur - turnedBefore) * side;
+                turnedBefore += yaw;
                 clipLocalRot[i] = axisRotation(ears, pitch) *
                                   axisRotation(up, yaw) *
                                   clipLocalRot[i];
@@ -1343,7 +1356,7 @@ void MicroBehaviour::animateBones()
         // rest frame.
         glm::mat3 R = isNeckHead
             ? axisRotation(side, angle) *
-              axisRotation(up, headTurnCur / float(std::max(1, neckLinks)))
+              axisRotation(up, headTurnCur * neckShare(rig, i))
             : axisRotation(axis, angle);
         if (extraRoll != 0.f || extraYaw != 0.f)
             R = axisRotation(up, extraYaw) * axisRotation(fwd, extraRoll) * R;

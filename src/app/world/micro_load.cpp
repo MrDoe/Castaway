@@ -192,6 +192,13 @@ void App::loadMicroObjects()
         std::vector<glm::vec4> verts;
         std::shared_ptr<vf::voxel::GlbActor> glb; // a glTF model, not voxels
         std::vector<std::shared_ptr<vf::voxel::GlbActor>> looks; // and its looks 1..
+        // its clothes with a shape of their own, by outfit bit: variant name and figure
+        struct Outfit {
+            std::vector<std::string> variants; // it is worn with these
+            std::string file;
+            std::shared_ptr<vf::voxel::GlbActor> worn;
+        };
+        std::vector<Outfit> outfits;
         // The load transform inverted: REST world position -> the source
         // file's own frame (Z up, metres), where reference cameras and
         // silhouettes are authored (tools/sophia_face/fit.json). Identity for
@@ -229,7 +236,8 @@ void App::loadMicroObjects()
             // The manifest's rotation, turned into the model's own points: for a
             // still object (one with a behaviour turns by its heading instead).
             // About the middle of its foot, as a voxel object turns.
-            if ((l.rotDeg != 0.0f || l.rotX != 0.0f || l.rotZ != 0.0f) && l.behaviour.empty() &&
+            const bool still = l.behaviour.empty() || l.behaviour == "decor";
+            if ((l.rotDeg != 0.0f || l.rotX != 0.0f || l.rotZ != 0.0f) && still &&
                 model.joints.empty() && !model.verts.empty()) {
                 const glm::mat3 R = vf::voxel::worldfile::placementRotation(l.rotDeg, l.rotX, l.rotZ);
                 const glm::vec3 c(0.5f * (model.lo.x + model.hi.x), model.lo.y, 0.5f * (model.lo.z + model.hi.z));
@@ -249,6 +257,27 @@ void App::loadMicroObjects()
                 lo.y = model.lo.y;
                 model.lo = lo;
                 model.hi = hi;
+            }
+            // clothes with a shape of their own: what of the model they cover
+            std::vector<vf::voxel::GlbModel> clothes;
+            for (const auto& [variant, file] : l.outfits) {
+                vf::voxel::GlbModel worn;
+                // the same clothes in another colour: one shape for both
+                if (const auto same = std::find_if(p.outfits.begin(), p.outfits.end(),
+                                                   [&](const auto& o) { return o.file == file; });
+                    same != p.outfits.end()) {
+                    same->variants.push_back(variant);
+                    continue;
+                }
+                if (clothes.size() >= 8 || !vf::voxel::loadGlb(dir + "/" + file, worn, gerr)) {
+                    spdlog::error("micro: layer '{}': outfit '{}': {}", l.file, variant,
+                                  clothes.size() >= 8 ? std::string("one too many") : gerr);
+                    continue;
+                }
+                const size_t covered = vf::voxel::glbCover(model, worn.covered, int(clothes.size()));
+                spdlog::info("micro: '{}' has an outfit '{}' ({} points of its own covered)", l.file, variant, covered);
+                p.outfits.push_back({ { variant }, file, nullptr });
+                clothes.push_back(std::move(worn));
             }
             // its looks: each the model without the parts that other looks name
             std::vector<vf::voxel::GlbModel> looks;
@@ -278,7 +307,16 @@ void App::loadMicroObjects()
                 }
                 p.looks.push_back(std::move(other));
             }
-            if ((l.rotDeg != 0.0f || l.rotX != 0.0f || l.rotZ != 0.0f) && !l.behaviour.empty())
+            for (size_t k = 0; k < clothes.size(); ++k) {
+                auto worn = std::make_shared<vf::voxel::GlbActor>();
+                if (!vf::voxel::makeGlbClothes(std::move(clothes[k]), grow, *actor, *worn)) {
+                    spdlog::error("micro: layer '{}': outfit '{}' has another skeleton - not used", l.file,
+                                  p.outfits[k].variants.front());
+                    continue;
+                }
+                p.outfits[k].worn = std::move(worn);
+            }
+            if ((l.rotDeg != 0.0f || l.rotX != 0.0f || l.rotZ != 0.0f) && !still)
                 spdlog::warn("micro: '{}': a moving glTF model turns by its heading; the "
                              "manifest rotation is not applied", l.file);
             const glm::vec3 size = actor->model.hi;
@@ -289,7 +327,8 @@ void App::loadMicroObjects()
             // pick it, to stand it on the ground and turn it about its middle:
             // a coarse box, or its surfaces where one can get into it. Never drawn.
             // (a large one, a group of rocks, in coarser cells: over the budget it would be left out)
-            float cell = 0.05f;
+            // (nobody walks into or aims at decor; one as wide as a stretch of beach would cost tens of megabytes)
+            float cell = l.behaviour == "decor" && std::max(size.x, size.z) > 4.f ? 0.2f : 0.05f;
             const auto cells = [&](float c) {
                 const glm::vec3 d = glm::ceil(size / c) + 2.f * float(vf::voxel::kMicroMarginCells);
                 return double(d.x) * double(d.y) * double(d.z);
@@ -666,7 +705,7 @@ void App::loadMicroObjects()
                 pendingGlb.back().mirrorIndices = toEnd(p.glb->model, ix, "mirror_");
             }
             // the other textures it can wear, and which one the manifest asks for
-            if (const auto& kinds = p.glb->model.variants; !kinds.empty()) {
+            if (const auto& kinds = p.glb->model.variants; !kinds.empty() || !p.outfits.empty()) {
                 MicroVariants mv;
                 mv.world = size_t(microWorldCount);
                 mv.layer = l.name;
@@ -675,8 +714,37 @@ void App::loadMicroObjects()
                     pendingGlb.back().variants.push_back(
                         kind.albedo >= 0 ? p.glb->model.textures[size_t(kind.albedo)] : nullptr);
                 }
+                // clothes with a shape of their own go over the standard texture
+                for (size_t k = 0; k < p.outfits.size(); ++k) {
+                    const auto& worn = p.outfits[k].worn;
+                    if (!worn)
+                        continue;
+                    vf::MicroSvoPass::GlbUpload::Outfit o;
+                    for (const std::string& name : p.outfits[k].variants) {
+                        size_t at = size_t(std::find(mv.names.begin(), mv.names.end(), name) - mv.names.begin());
+                        if (at == mv.names.size()) {
+                            mv.names.push_back(name);
+                            pendingGlb.back().variants.push_back(nullptr);
+                        }
+                        pendingGlb.back().variants[at] = nullptr;
+                        // its colour of that name, else its standard one
+                        const int own = vf::voxel::glbVariantIndex(worn->model, name);
+                        const int pic = own < 0 ? -1 : worn->model.variants[size_t(own)].albedo;
+                        o.shows.emplace_back(int(at), pic >= 0 ? worn->model.textures[size_t(pic)]
+                                                               : vf::voxel::glbAlbedoTexture(worn->model));
+                    }
+                    o.verts = vf::voxel::glbGpuVertices(*worn, offset, p.looks.empty() ? l.weathered : l.weathered * 0.2f);
+                    o.indices = worn->model.indices;
+                    o.normal = vf::voxel::glbNormalTexture(worn->model);
+                    o.orm = vf::voxel::glbOrmTexture(worn->model);
+                    o.left.push_back(vf::voxel::glbUncovered(p.glb->model, p.glb->model.indices, int(k)));
+                    for (const auto& look : p.looks)
+                        o.left.push_back(vf::voxel::glbUncovered(look->model, look->model.indices, int(k)));
+                    pendingGlb.back().outfits.push_back(std::move(o));
+                }
                 if (!l.variant.empty()) {
-                    mv.standing = vf::voxel::glbVariantIndex(p.glb->model, l.variant);
+                    const auto named = std::find(mv.names.begin(), mv.names.end(), l.variant);
+                    mv.standing = named == mv.names.end() ? -1 : int(named - mv.names.begin());
                     if (mv.standing < 0)
                         spdlog::warn("micro: '{}' has no texture '{}' - its standard one is shown",
                                      l.file, l.variant);
@@ -691,8 +759,8 @@ void App::loadMicroObjects()
                     char lay[64] = {}, var[64] = {};
                     if (std::sscanf(testVariant, "%63[^:]:%63s", lay, var) == 2 &&
                         mv.layer == lay) {
-                        const int w = vf::voxel::glbVariantIndex(p.glb->model, var);
-                        if (w >= 0)
+                        const int w = int(std::find(mv.names.begin(), mv.names.end(), var) - mv.names.begin());
+                        if (w < int(mv.names.size()))
                             mv.shown = pendingGlb.back().variant = w;
                         else
                             spdlog::warn("VF_TEST_VARIANT: '{}' has no texture '{}'",
@@ -926,7 +994,7 @@ void App::loadMicroObjects()
         // a glTF model's box is for the game, not a shape that casts a shadow
         if (oc.layerFile.ends_with(".glb"))
             m_microOccluders.back().castsBaked = false;
-        m_microOccluders.back().closes = i < hollowLayers.size() && hollowLayers[i];
+        m_microOccluders.back().closes = i < hollowLayers.size() && hollowLayers[i] && !m_microOccluders.back().decor;
         // sunlight in the sea is scattered: what lies wholly under it casts no shadow
         // (the reef's walls turned the sand between them black at a low sun)
         if (oc.aabbMax.y < -0.9f) // kWaterLevel in the shaders

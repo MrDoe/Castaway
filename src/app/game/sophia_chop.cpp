@@ -6,6 +6,7 @@
 #include "app/app.hpp"
 
 #include "app/game/player_work.hpp"
+#include "game/sophia_intent.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -85,7 +86,8 @@ bool App::sophiaAtBlock(int block) const
 void App::sophiaErrandStart(const vf::game::SophActionDef& a)
 {
     SophiaMind& m = m_game.mind;
-    const bool his = !a.uses.empty() && m.holds != a.uses && m_game.state.has("item:" + a.uses);
+    const bool his = a.uses.empty() ? m_game.state.hasBottle() && vf::game::sophiaNeedsBottle(a, m_game.data, m_game.state)
+                                    : m.holds != a.uses && m_game.state.has("item:" + a.uses);
     m.phase = his ? Phase::Asking : a.logs > 0 ? Phase::Fetching : Phase::Going;
     m.t = 0.f;
     m.best = 1e9f;
@@ -99,6 +101,16 @@ void App::sophiaErrandStart(const vf::game::SophActionDef& a)
 void App::sophiaTakeTool(const vf::game::SophActionDef& a)
 {
     GameRuntime& g = m_game;
+    if (a.uses.empty()) { // the bottle, for water: hers until she brings it back
+        if (!g.state.lendBottle())
+            return;
+        g.audio.play("pickup");
+        gameMessage("You hand Sophia the bottle.");
+        spdlog::info("game: sophia takes the bottle");
+        gameSyncProps();
+        gameSave();
+        return;
+    }
     if (!g.state.putBack(g.data, a.uses))
         return;
     g.mind.holds = a.uses;
@@ -117,7 +129,7 @@ void App::sophiaToolBack()
 {
     GameRuntime& g = m_game;
     SophiaMind& m = g.mind;
-    if (m.holds.empty())
+    if (m.holds.empty() || m.dressStage >= 3) // (the towel: hers until she is dressed again)
         return;
     if (const vf::game::SophActionDef* a = orderDef(g.data, m.order);
         a && ((a->uses == m.holds && m.phase != Phase::Idle &&

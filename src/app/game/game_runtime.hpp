@@ -9,10 +9,15 @@
 //   game_film.cpp    the film that opens a new game
 #include "ai/ollama_client.hpp"
 #include "audio/audio_engine.hpp"
+#include "game/attention.hpp"
+#include "game/game_keys.hpp"
 #include "game/game_state.hpp"
+#include "game/gamepad.hpp"
+#include "game/hand_in_hand.hpp"
 #include "game/present_watch.hpp"
 #include "game/settings.hpp"
 #include "game/sophia_intent.hpp"
+#include "game/timing.hpp"
 #include "voxel/prop_track.hpp"
 #include "voxel/micro_clip.hpp"
 
@@ -43,23 +48,7 @@ struct GameFilmDelete {
     void operator()(GameFilm* film) const;
 };
 
-// What the player is asking for this frame. Movement is held state; the
-// actions are edges the update consumes once.
-struct GameKeys {
-    glm::vec2 move { 0.f };
-    bool run = false, jump = false, dive = false;
-    bool use = false, dig = false, torch = false, pause = false, drink = false, meal = false;
-    bool call = false; // call Sophia over (the data's come order)
-    bool talk = false; // a line to say to her on the way
-    bool arrowUp = false, arrowDown = false; // his legs while he types it
-    bool fullscreen = false;
-    bool book = false;  // the mission book opens or closes
-    bool console = false; // the test console (F1, ^) opens or closes
-    bool bag = false;   // the bag (inventory) opens or closes
-    int slot = 0;       // a tool slot asked for, 1 = the first tool; 0 = none
-    int wheel = 0;      // +1 / -1: the next or previous tool
-    glm::vec2 look { 0.f }; // a gamepad's right stick, -1..1
-};
+using vf::game::GameKeys;
 
 // Her bag and its strap, bone by bone, and what she is doing with it.
 struct SophiaBag {
@@ -87,7 +76,20 @@ struct SophiaBag {
 };
 
 // Sophia's standing order and the mailbox of her own thoughts.
+// What she has seen of him so far (sophia_notice.cpp).
+struct SophiaNotice {
+    bool known = false;          // the rest is that of this game (not just after loading one)
+    std::set<std::string> story; // the flags of sophia.story that hold
+    std::string inHand;
+    float heldFor = 0.f;
+    bool fire = false;
+    int rings = 0, wood = 0;
+    std::map<std::string, float> remarked; // reaction id -> when she last made it
+    vf::game::GazeWatch gaze;
+};
+
 struct SophiaMind {
+    SophiaNotice notice;
     // (Asking: she comes for the tool he has; Fetching: at the pile and on her way there)
     enum class Phase { Idle, Asking, Fetching, Going, Working, Returning };
     enum class ThinkMode { None, Initiative, React };
@@ -132,6 +134,13 @@ struct SophiaMind {
     bool leanNext = false;      // she has just said or done something that goes with it
     float together = 0.f;       // s they have sat side by side in silence
     bool along = false;         // she comes along while they talk (no order of his)
+    vf::game::HandInHand hands; // his hand in hers as they walk (sophia_handhold.cpp):
+    glm::vec2 handDir { 0.f, 1.f }; // the way they go, the side of him she is at
+    glm::vec3 handGive { 0.f };     // how far his arm falls short: the hands meet that much nearer
+    float handSide = -1.f;          // (-1 his left, 1 his right), and at which there
+    bool handLed = false;           // she walks at his side without an order
+    float handLook = 0.f;           // is room for her, left and right (looked at again in so many s)
+    bool handRoomAt[2] = { false, false };
     float nearer = 0.f;         // m from him that she is stepping to (0: she is not)
     float nearerDue = 0.f;      // s left in which she may still set out
     float nearerFor = 0.f;
@@ -214,6 +223,9 @@ struct SophiaMind {
     std::map<std::string, float> careAgain; // s until the same need may move her once more
     std::string careThen;
     std::set<std::string> toldWithout; // what she has told him about, until it is over
+    float askedAgo = 1e9f;      // s since she asked him for the bottle, how often she has,
+    size_t askedCount = 0;
+    bool asksBottle = false;    // and that she is on her way to him to ask
     float showIn = 12.f, showFor = 0.f;
     const void* showClip = nullptr;
     float showEyes = 0.f; // where her eyes are meanwhile (SophStateDef::eyes)
@@ -226,6 +238,9 @@ struct SophiaMind {
     std::string memoryText;
     uint64_t memoryGen = 0;     // bumped with another game
     std::string bringsUp;       // the fact her own thought in flight is about
+    float recallIn = 0.f;       // s until she comes back to something from earlier again
+    std::string placeBoth;      // the place the two of them are at (an action's id)
+    std::string gives;          // what he has just given her, for the moment that makes
     bool restored = false;      // saved order already resumed this game
     // Agency (sophia-agency-roadmap): what she witnessed, what she takes up
     // herself, and the moments she notices the first time they change.
@@ -250,6 +265,17 @@ struct SophiaMind {
     std::string refused;        // what she last said no to and may be talked into,
     float refusedAt = -1e9f;    // when (GameRuntime::time),
     std::string givesIn;        // and once he goes on asking: she no longer minds this
+    // Her own will (sophia_will.cpp): what he asked for (`first`) while she sees to
+    // herself, the action that does and the want it is for.
+    std::string first, firstDoing, firstNeed;
+    size_t linesSaid = 0;       // the lines for it take turns
+    float quarrelFor = 0.f;     // s with him while it stands between them
+    std::string mishap;         // went wrong at her work: she will tell him
+    // The time she takes (sophia_timing.cpp).
+    vf::game::OwnVoice ownVoice;
+    float hush = 0.f;           // s left of a silence by the fire that she likes
+    bool hushed = false;        // there was one, and she has said nothing since
+    float slipAgo = 0.f, leftAt = -1e9f;
     // Her swim (sophia_swim.cpp): the way as a smooth line, the metres to each
     // of its points, and how far along she is (< 0: not swimming).
     std::string swim;            // the action it belongs to
@@ -263,11 +289,22 @@ struct SophiaMind {
     float dryIn = 0.f;           // seconds until her hair has dried after it
     // Changing for a swim (sophia_swim.cpp sophiaDressSteer): -1 not dressing,
     // 0 fetch the dressItem from his backpack, 1 to the spot, 2 changing
-    // behind the towel he holds up, 3 changing back ashore the same way.
+    // behind the towel he holds up, 3 changing back ashore the same way; with
+    // `sun` (sunbathe.cpp) also 4 spreading her towel before the swim, 5 to
+    // it after the swim, 6 lying on it, 7 up again and to the spot.
     int dressStage = -1;
     float dressT = 0.f;          // seconds in the current stage
     float dressHeld = 0.f;       // seconds of it with the towel held up for her
     bool towelUp = false;        // he is holding the towel screen for her now
+    // Lying on her towel in the sun (game/sunbathe.hpp LieAt; < 0 = not now).
+    float sunFloor = 0.f; // height of the ground under her head
+    float sunAt = -1.f, sunGoal = 0.f;
+    float sunFor = 0.f;          // seconds she has lain
+    glm::vec3 sunFrom { 0.f };   // where her hips were when it began,
+    float sunYaw = 0.f;          // which way she stood,
+    float sunStand = 0.9f;       // and how high her hips are, standing
+    float sunShut = 0.f;         // her eyes: 0 open .. 1 shut
+    float sunLook = 0.f;         // her head: 0 as she lies .. 1 turned to him
     SophiaBag bag;               // her shoulder bag (sophia_bag.cpp)
     // Out of one pose into the next: where her joints were when the clip changed.
     std::vector<glm::quat> poseLast, poseFrom;
@@ -311,6 +348,13 @@ struct SophiaTalk {
         float comesIn = -1.f;    // a canned one: s until its voice is there
         bool shown = false;      // its text is on screen
         size_t line = 0;         // where, in chatLog
+        float pause = -1.f;      // s until she says it (< 0: not thought about yet; sophia_timing.cpp)
+    };
+    // Something has happened while she spoke: what she says instead, after a breath.
+    struct Startle {
+        std::string line;
+        float in = 0.f;
+        bool leaves = false;     // he walked away from her: the talk is over
     };
     // What the worker has ready (under chatMtx).
     struct Mail {
@@ -335,11 +379,20 @@ struct SophiaTalk {
     std::string his, he;         // the words of his it answers, and how they came across ("" = not said)
     bool unjudged = false;       // ... and that has not been counted yet
     size_t judgesTo = 0, judgedTo = 0; // lines of chatLog: up to where this answer counts, and what has been counted
-    std::map<std::string, std::string> noes; // canned: what she says instead of a deed she will not do
+    std::map<std::string, std::string> noes, firsts; // canned: what she says instead of a deed she will not do, or not yet
     std::string feel;            // how she felt with her last words (sophia.feelings; "" = they carried none)
     float feltAgo = 0.f;         // s since they ended
     bool woken = false;          // his words woke her: she is cross in her next answer
     std::string cutOff;          // her sentence he cut short, for the next prompt
+    std::string brokeOff, brokeWhy; // the one she broke off herself, and because of what
+    std::optional<Startle> startled;
+    bool resumes = false;        // ... and takes up again when it is quiet
+    float thinks = 0.f;          // s from his last word to her first
+    float sinceHis = 1e9f;       // s since that word
+    bool holds = false;          // she has the words and takes her time
+    bool hesitated = false;      // once in an answer
+    float apartAt = 0.f;         // m between them when she began to speak
+    bool tellsHurt = false;      // in this answer she says what has hurt her
     std::string problem;         // why no answer or no voice came (shown in the panel)
     std::deque<Sentence> sentences; // still to be said
     std::string sounding;        // the voice line (without "voice:") she is saying now
@@ -464,6 +517,7 @@ struct GameRuntime {
     std::vector<std::string> consoleLog;
     int consoleShow = -1; // scroll this line to the top once (an answer longer than the box)
     bool consoleToEnd = false;
+    float consoleTop = 0.f;       // where it begins: below the quest (px)
     void consoleSay(const std::string& s)
     {
         consoleLog.push_back(s);
@@ -477,6 +531,12 @@ struct GameRuntime {
     bool sitting = false;    // seated by the fire (spot 5); movement/jump stands
     glm::vec3 sitPos { 0.f }; // feet position while seated
     float sitYaw = 0.f;      // facing while seated (toward the fire)
+    // On his own towel beside her (sunbathe.cpp): `sitting` too, and how far
+    // down he is (game/sunbathe.hpp LieAt; < 0 = not on it).
+    float lieAt = -1.f, lieGoal = 0.f;
+    bool towelsSpread = false; // he has laid both towels on the beach himself (gameTowels)
+    glm::vec3 lieFrom { 0.f }; // his eyes when it began
+    float lieYaw = 0.f;        // the way he faced then (the body's heading)
     float sitSide = 1.f;     // on the log: which of its two places (App::fireSeat)
     float work = 0.f;       // 0 the tool carried .. 1 at work with it
     float carry = 0.f;      // 0 arms hanging .. 1 the tool held in view
@@ -512,6 +572,7 @@ struct GameRuntime {
     bool naming = false;          // he is typing his name (menu)
     std::vector<std::pair<std::string, std::string>> chatLog; // speaker, text
     SophiaTalk talk;
+    bool paced = false;           // script `pauses on`: she takes her time in this run, too
     uint64_t chatGen = 0;         // bumped when an answer is no longer wanted: its worker stops (chatMtx)
     bool chatWorkerAlive = false; // worker thread still running (chatMtx); never joined while it is
     std::thread chatThread;
@@ -559,6 +620,7 @@ struct GameRuntime {
     bool prevUse = false, prevDig = false, prevTorch = false, prevPause = false;
     bool prevDrink = false, prevMeal = false, prevBag = false, prevBook = false;
     bool prevCall = false, prevTalk = false;
+    vf::game::ToolButton toolButton;
     int prevSlot = 0;
     int prevPadWheel = 0; // a bumper changes the tool once per press
     // the tool in the hand: seconds since the last blow, and the held models
@@ -622,7 +684,6 @@ struct GameRuntime {
     float armLookYaw = 0.f, armLookPitch = 0.f;
     float sitRest = 0.f;             // the free hands on the knees, seated
     float soleY = 0.f;    // where the soles of his body are (m)
-    float bodyDrop = 0.f; // m from his collision's feet down to the ground one sees
     bool splitHinted = false;        // "no log to split" said for this hold
     float stagingWait = 0.f;         // how long he has waited for her to turn to him
     float heldKiss = -1.f;           // a script holds the shot at this share of it

@@ -13,6 +13,7 @@ constexpr float kUpperArm = 0.022f, kForearm = 0.026f, kWrist = 0.02f, kHand = 0
 constexpr float kPi = 3.14159265f;
 constexpr float kElbowRoom = 1.4f;    // rad, how far an elbow turns from where it points by itself
 constexpr float kTouch = 0.006f;      // m, this deep is only touching
+constexpr float kSoon = 0.022f;       // m, this deep for a moment, while the arm eases out, nobody sees
 constexpr float kFreeUpper = 0.45f; // this share of the upper arm belongs to the shoulder
 
 glm::mat3 turnOnto(const glm::vec3& from, const glm::vec3& to)
@@ -221,6 +222,8 @@ bool clearArm(const MicroRig& rig, std::vector<glm::mat3>& rot, std::vector<glm:
     float swingTo = 0.f;
     glm::vec3 pushTo(0.f);
     const glm::vec3 line = now.wrist - now.shoulder;
+    // (one that hangs straighter than that stays so: shortened, it bent all at once)
+    const float reach = std::max(0.985f * (upper + fore), glm::length(line));
     glm::vec3 side = now.elbow - now.shoulder;
     side -= line * (glm::dot(side, line) / std::max(glm::dot(line, line), 1e-6f));
     if (state.before > 0.f) {
@@ -229,7 +232,6 @@ bool clearArm(const MicroRig& rig, std::vector<glm::mat3>& rot, std::vector<glm:
         const float outward = bones[u].a.x > bones[0].a.x ? 1.f : -1.f;
         const float across = glm::clamp(-outward * (glm::transpose(trunk) * line).x / 0.15f, 0.f, 1.f);
         const glm::vec3 own = trunk * glm::vec3(0.5f * outward, -0.8f, glm::mix(-0.3f, 0.5f, across));
-        const float reach = 0.985f * (upper + fore);
         for (int round = 0; round < 12; ++round) {
             Joints to = now;
             to.wrist = now.wrist + pushTo;
@@ -259,27 +261,62 @@ bool clearArm(const MicroRig& rig, std::vector<glm::mat3>& rot, std::vector<glm:
                     swingTo = a;
                 }
             }
-            if (least <= 0.002f)
+            if (least <= 0.002f) {
+                // no further than it takes: in whole steps of the search an arm that only breathing
+                // brings to the body swung out and back a step at a time, a twitch at rest
+                const auto clears = [&](float a) {
+                    to.elbow = elbowAt(to.shoulder, to.wrist, side, upper, fore, a);
+                    return armDepth(bodies, to, nullptr) <= 0.002f;
+                };
+                float in = 0.f;
+                for (float a = swingTo; std::abs(a) > 1e-3f;) {
+                    a = std::abs(a) < kPi / 17.f ? 0.f : a - std::copysign(kPi / 18.f, a);
+                    if (!clears(a)) {
+                        in = a;
+                        for (int half = 0; half < 7; ++half) {
+                            const float mid = 0.5f * (in + swingTo);
+                            (clears(mid) ? swingTo : in) = mid;
+                        }
+                        break;
+                    }
+                    swingTo = a;
+                }
                 break;
-            pushTo += way * (least + 0.004f);
+            }
+            pushTo += way * (least - 0.0015f); // (as little as it takes: it grows from nothing)
         }
     }
     state.swingTo = swingTo;
-    const float step = dt > 0.f ? 9.f * dt : 1e9f, share = dt > 0.f ? 1.f - std::exp(-14.f * dt) : 1.f;
-    state.swing += std::clamp(std::remainder(swingTo - state.swing, 2.f * kPi), -step, step);
-    state.push += (pushTo - state.push) * share;
-    if (std::abs(state.swing) < 1e-4f && glm::length(state.push) < 1e-4f)
+    // like a damped spring it starts and ends softly, out sooner than back: a pose that
+    // comes and goes keeps it out
+    const float turn = std::remainder(swingTo - state.swing, 2.f * kPi);
+    if (dt > 0.f) {
+        const float h = std::min(dt, 1.f / 30.f);
+        const auto pull = [](bool back) { return back ? 6.f : 16.f; };
+        const float ws = pull(std::abs(swingTo) < std::abs(state.swing)),
+                    wp = pull(glm::length(pushTo) < glm::length(state.push));
+        state.swingRate = (state.swingRate + h * ws * ws * turn) / ((1.f + h * ws) * (1.f + h * ws));
+        state.pushRate = (state.pushRate + h * wp * wp * (pushTo - state.push)) / ((1.f + h * wp) * (1.f + h * wp));
+        state.swing += h * state.swingRate;
+        state.push += h * state.pushRate;
+    } else {
+        state.swing += turn;
+        state.push = pushTo;
+        state.swingRate = 0.f;
+        state.pushRate = glm::vec3(0.f);
+    }
+    if (std::abs(state.swing) < 1e-4f && glm::length(state.push) < 1e-4f && std::abs(state.swingRate) < 1e-3f)
         return false;
 
     // it moves over softly, but not through the body: then as far at once as it takes
     Joints to = now;
     for (int hurry = 0;; ++hurry) {
         to.wrist = now.wrist + state.push;
-        if (const float far = glm::distance(to.shoulder, to.wrist); far > 0.985f * (upper + fore))
-            to.wrist = to.shoulder + (to.wrist - to.shoulder) * (0.985f * (upper + fore) / far);
+        if (const float far = glm::distance(to.shoulder, to.wrist); far > reach)
+            to.wrist = to.shoulder + (to.wrist - to.shoulder) * (reach / far);
         to.elbow = elbowAt(to.shoulder, to.wrist, side, upper, fore, state.swing);
         state.after = armDepth(bodies, to, nullptr);
-        if (state.after <= kTouch || hurry == 5)
+        if (state.after <= (dt > 0.f ? kSoon : kTouch) || hurry == 5)
             break;
         const float part = hurry == 4 ? 1.f : 0.4f;
         state.swing += std::remainder(swingTo - state.swing, 2.f * kPi) * part;

@@ -167,7 +167,7 @@ inline const std::array<glm::vec2, kPaletteN> kMaterialReflection {
     glm::vec2 { 35.f, 235.f },  // 0 grass dark
     glm::vec2 { 40.f, 230.f },  // 1 grass light
     glm::vec2 { 55.f, 225.f },  // 2 soil
-    glm::vec2 { 130.f, 190.f }, // 3 sand
+    glm::vec2 { 45.f, 230.f },  // 3 sand - dry grains: matte
     glm::vec2 { 95.f, 150.f },  // 4 rock
     glm::vec2 { 115.f, 135.f }, // 5 light rock
     glm::vec2 { 70.f, 160.f },  // 6 wood

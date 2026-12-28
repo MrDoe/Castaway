@@ -474,6 +474,114 @@ bool parseFire(const Json& f, const char* name, FireDef& fire, std::string& err)
     return true;
 }
 
+// [LEAST, MOST] seconds; an absent key keeps what is there.
+bool spanOf(const Json& o, const char* key, glm::vec2& out)
+{
+    const Json* v = o.find(key);
+    if (!v)
+        return true;
+    if (v->type != Json::Type::Array || v->arr.size() != 2)
+        return false;
+    out = { float(v->arr[0].num(-1)), float(v->arr[1].num(-1)) };
+    return out.x >= 0.f && out.x <= out.y;
+}
+
+// Sophia's own will (game.json sophia.will).
+bool parseWill(const Json& o, SophWillDef& will, std::string& err)
+{
+    will.enabled = true;
+    will.you = text(o, "you");
+    for (const Json& t : list(o, "tastes")) {
+        SophTasteDef d { text(t, "id"), text(t, "text"), strings(t, "about"), text(t, "until"), text(t, "then") };
+        if (d.id.empty() || d.text.empty() || d.about.empty() || d.until.empty() != d.then.empty()) {
+            err = "sophia will: taste '" + d.id + "' needs text and about, and `then` goes with `until`";
+            return false;
+        }
+        will.tastes.push_back(std::move(d));
+    }
+    for (const Json& f : list(o, "first")) {
+        SophFirstDef d { text(f, "state"), number(f, "at", 0.15f), strings(f, "go"), strings(f, "work") };
+        if (d.state.empty() || d.at <= 0.f || d.at > 1.f || d.go.empty() || d.work.empty()) {
+            err = "sophia will: first '" + d.state + "' needs at (over 0, at most 1), go and work";
+            return false;
+        }
+        will.first.push_back(std::move(d));
+    }
+    will.stands = strings(o, "stands");
+    will.yields = strings(o, "yields");
+    will.now = strings(o, "now");
+    if (!will.first.empty() && (will.stands.empty() || will.yields.empty() || will.now.empty())) {
+        err = "sophia will: first needs stands, yields and now";
+        return false;
+    }
+    will.reasons = strings(o, "reasons");
+    will.noReasons = strings(o, "noReasons");
+    will.urgent = strings(o, "urgent");
+    will.later = strings(o, "later");
+    if (const Json* q = o.find("quarrel")) {
+        SophQuarrelDef& d = will.quarrel;
+        d.settles = strings(*q, "settles");
+        d.made = text(*q, "made");
+        d.tell = text(*q, "tell");
+        d.sore = text(*q, "sore");
+        d.raises = strings(*q, "raises");
+        d.after = strings(*q, "after");
+        d.raiseMinutes = number(*q, "raiseMinutes", d.raiseMinutes);
+        if (d.settles.empty() || d.raises.empty() || d.after.empty() || d.raiseMinutes <= 0.f) {
+            err = "sophia will: quarrel needs settles, raises, after and raiseMinutes above 0";
+            return false;
+        }
+    }
+    return true;
+}
+
+// The time she takes (game.json sophia.timing).
+bool parseTiming(const Json& o, SophTimingDef& t, std::string& err)
+{
+    t.enabled = true;
+    bool good = spanOf(o, "between", t.between);
+    if (const Json* think = o.find("think")) {
+        good = good && spanOf(*think, "brief", t.brief) && spanOf(*think, "plain", t.plain) && spanOf(*think, "deep", t.deep);
+        t.deepWords = strings(*think, "deepWords");
+    }
+    if (const Json* h = o.find("hesitate")) {
+        good = good && spanOf(*h, "seconds", t.hesitate);
+        t.personal = strings(*h, "words");
+        t.personalFeels = strings(*h, "feels");
+    }
+    if (const Json* s = o.find("silence")) {
+        good = good && spanOf(*s, "seconds", t.silence);
+        t.silenceChance = number(*s, "chance", 0.f);
+        t.silenceNeeds = strings(*s, "needs");
+        t.silenceYou = text(*s, "you");
+    }
+    if (const Json* b = o.find("breaks")) {
+        t.leaves = number(*b, "leaves", 0.f);
+        t.left = strings(*b, "left");
+        good = good && t.leaves > 2.f && !t.left.empty();
+    }
+    if (const Json* s = o.find("slips")) {
+        t.slipChance = number(*s, "chance", 0.f);
+        t.slipMinutes = number(*s, "againMinutes", t.slipMinutes);
+        for (const Json& k : list(*s, "kinds")) {
+            t.slips.push_back({ text(k, "id"), text(k, "from"), text(k, "you") });
+            good = good && !t.slips.back().id.empty() && !t.slips.back().you.empty();
+        }
+    }
+    if (const Json* w = o.find("own")) {
+        t.ownMost = int(number(*w, "most", float(t.ownMost)));
+        t.ownSeconds = number(*w, "seconds", t.ownSeconds);
+        t.ownSeated = number(*w, "seated", t.ownSeated);
+        t.ignored = text(*w, "ignored");
+    }
+    good = good && t.ownMost >= 1 && t.ownSeconds > 0.f && t.ownSeated > 0.f && t.slipMinutes >= 0.f &&
+           std::min(t.silenceChance, t.slipChance) >= 0.f && std::max(t.silenceChance, t.slipChance) <= 1.f;
+    if (!good)
+        err = "sophia timing: spans are [LEAST, MOST] seconds, a chance is from 0 to 1, breaks need leaves (over 2 m) "
+              "and left, a slip an id and what it is (you), and own at least 1 thing and more than 0 seconds";
+    return good;
+}
+
 bool crossCheck(const GameData& d, std::string& err)
 {
     if (d.clock.enabled && (d.clock.start < 0.f || d.clock.stop < d.clock.start ||
@@ -589,11 +697,20 @@ bool crossCheck(const GameData& d, std::string& err)
             err = "sophia action '" + a.id + "': fetched logs are split at a block of \"chop\": face must be one";
             return false;
         }
-        if (!a.dressItem.empty() && (a.swim.empty() || !d.item(a.dressItem))) {
+        if (!a.dressItem.empty() && ((a.swim.empty() && a.sun.towel.empty()) || !d.item(a.dressItem))) {
             err = "sophia action '" + a.id + "': dressItem '" + a.dressItem +
-                  "' needs a swim and an item of the game";
+                  "' needs a swim or a sun, and an item of the game";
             return false;
         }
+        if (!a.sun.towel.empty() && (a.dressItem.empty() || !a.hasSpot || !(a.sun.minutes > 0.f))) {
+            err = "sophia action '" + a.id + "': sun needs a spot, a dressItem and minutes";
+            return false;
+        }
+        for (const std::string& p : { a.sun.towel, a.sun.hisTowel, a.sun.clothes })
+            if (!p.empty() && !d.prop(p)) {
+                err = "sophia action '" + a.id + "': sun '" + p + "' is no prop of the game";
+                return false;
+            }
         if (!a.dressShow.empty() && !d.prop(a.dressShow)) {
             err = "sophia action '" + a.id + "': dressShow '" + a.dressShow + "' is no prop of the game";
             return false;
@@ -646,8 +763,11 @@ bool crossCheck(const GameData& d, std::string& err)
     for (const ItemDef& i : d.items)
         if (!i.ingredient.empty())
             flags.insert("have:" + i.ingredient);
-    for (const RecipeDef& r : d.recipes)
+    for (const RecipeDef& r : d.recipes) {
         flags.insert("done:" + r.flag);
+        if (!r.leaves.empty())
+            flags.insert(r.leaves);
+    }
     for (const RecipeDef& r : d.recipes) {
         for (const auto& [kind, n] : r.needs) {
             const bool known = std::any_of(d.items.begin(), d.items.end(), [&](const ItemDef& i) {
@@ -700,7 +820,11 @@ bool crossCheck(const GameData& d, std::string& err)
         flags.insert({ "sophia:desperate", "love:hug", "together:fire", "trust:high",
                        "bed:together", // set by the app while she lies in the loft bed
                        "bed:naked", // ... and with him, while the two are in love
-                       "sophia:bikini" }); // and while she wears her bikini for a swim
+                       "bottle:hers", "sophia:asks_bottle", // who has the one bottle, and does she want it
+                       "done:sophia_kiss", // for the first time
+                       "sophia:beside", "love:beside", "clock:dusk", // is she with him, in love, is it evening
+                       "sophia:bikini", // and while she wears her bikini for a swim
+                       "beach:clothes", "beach:towel", "beach:his_towel" }); // what lies on the beach then
     for (const SophGiveDef& v : d.sophiaGive)
         if (!v.flag.empty())
             flags.insert(v.flag);
@@ -917,6 +1041,72 @@ bool crossCheck(const GameData& d, std::string& err)
             err = "sophia story: nothing is told of '" + s.flag + "'";
             return false;
         }
+        if (s.unseen.empty() != s.about.empty()) {
+            err = "sophia story '" + s.flag + "': `unseen` and `about` go together";
+            return false;
+        }
+    }
+    for (const SophProjectDef& p : d.sophiaProjects) {
+        bool good = !p.id.empty() && !p.what.empty() && !p.steps.empty();
+        for (const std::string& id : p.steps)
+            good = good && std::any_of(d.sophiaActions.begin(), d.sophiaActions.end(), [&](const SophActionDef& a) {
+                       return a.id == id && a.hasSpot && !a.gotoSpot && !a.sets.empty();
+                   });
+        if (!good) {
+            err = "sophia project '" + p.id + "': what it is, and steps that are jobs which set a flag";
+            return false;
+        }
+    }
+    for (const SophFirstDef& f : d.sophiaWill.first)
+        if (!d.sophiaBody.states.count(f.state)) {
+            err = "sophia will: first waits for the unknown state '" + f.state + "'";
+            return false;
+        }
+    for (const SophTasteDef& t : d.sophiaWill.tastes)
+        if (!t.until.empty() && !flags.count(t.until)) {
+            err = "sophia will: taste '" + t.id + "' waits for unknown flag '" + t.until + "'";
+            return false;
+        }
+    {
+        std::vector<std::string> kinds = d.sophiaWill.quarrel.settles;
+        if (!d.sophiaWill.quarrel.made.empty())
+            kinds.push_back(d.sophiaWill.quarrel.made);
+        for (const std::string& k : kinds)
+            if (!d.sophiaChat.regard.kind(k)) {
+                err = "sophia will: quarrel names the unknown kind of regard '" + k + "'";
+                return false;
+            }
+    }
+    for (const std::string& f : d.sophiaTiming.personalFeels)
+        if (!d.sophiaFeelings.count(f)) {
+            err = "sophia timing: unknown feeling '" + f + "'";
+            return false;
+        }
+    {
+        std::vector<std::string> needs = d.sophiaTiming.silenceNeeds;
+        for (const SophSlipDef& s : d.sophiaTiming.slips)
+            if (!s.from.empty())
+                needs.push_back(s.from);
+        for (const std::string& f : needs)
+            if (!flags.count(f)) {
+                err = "sophia timing waits for unknown flag '" + f + "'";
+                return false;
+            }
+    }
+    for (const SophMomentDef& m : d.sophiaMoments) {
+        const std::string what = m.flag.empty() ? m.regard : m.flag;
+        if (m.flag.empty() == m.regard.empty() || m.text.empty()) {
+            err = "sophia moment '" + what + "': a flag or a kind of regard, and a text";
+            return false;
+        }
+        if (!m.flag.empty() ? !flags.count(m.flag) : !d.sophiaChat.regard.kind(m.regard)) {
+            err = "sophia moment waits for unknown '" + what + "'";
+            return false;
+        }
+        if (!d.sophiaFeelings.count(m.feel)) {
+            err = "sophia moment '" + what + "' has the unknown feeling '" + m.feel + "'";
+            return false;
+        }
     }
     for (const SophTopicDef& t : d.sophiaTopics)
         if (!d.interactable(t.id)) {
@@ -954,8 +1144,9 @@ bool crossCheck(const GameData& d, std::string& err)
         }
     }
     for (const ObjectiveDef& o : d.objectives) {
-        if (!flags.count(o.until)) {
-            err = "objective '" + o.text + "' waits for unknown flag '" + o.until + "'";
+        const std::string& f = flags.count(o.until) ? o.orElse : o.until;
+        if (!flags.count(f) && !(f.empty() && flags.count(o.until))) {
+            err = "objective '" + o.text + "' waits for unknown flag '" + f + "'";
             return false;
         }
     }
@@ -1154,6 +1345,8 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
         d.needs.thirstMinutes = number(*n, "thirstMinutes", d.needs.thirstMinutes);
         d.needs.hungerMinutes = number(*n, "hungerMinutes", d.needs.hungerMinutes);
         d.needs.refillMinutes = number(*n, "refillMinutes", d.needs.refillMinutes);
+        d.needs.drinksPerDay = number(*n, "drinksPerDay", 0.f);
+        d.needs.mealsPerDay = number(*n, "mealsPerDay", 0.f);
         d.needs.tireMinutes = number(*n, "tireMinutes", d.needs.tireMinutes);
         d.needs.sitMinutes = number(*n, "sitMinutes", d.needs.sitMinutes);
         d.needs.tireStroke = number(*n, "tireStroke", d.needs.tireStroke);
@@ -1162,9 +1355,22 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
         d.needs.hungerVoice = text(*n, "hungerVoice");
         if (!(d.needs.thirstMinutes > 0.f && d.needs.hungerMinutes > 0.f &&
               d.needs.refillMinutes > 0.f && d.needs.tireMinutes > 0.f &&
-              d.needs.sitMinutes > 0.f)) {
+              d.needs.sitMinutes > 0.f && d.needs.drinksPerDay >= 0.f && d.needs.mealsPerDay >= 0.f)) {
             err = "\"needs\": the minutes must be more than zero";
             return false;
+        }
+        if (d.clock.enabled) {
+            const float from = d.clock.morning >= 0.f ? d.clock.morning : d.clock.start;
+            const float day = std::max(d.clock.nightAt, d.clock.stop) - from; // hours = minutes at 1 s a minute
+            const auto often = [&](float times, float& first) {
+                if (times > 0.f && day > 0.f) // (he is told at a third of the meter)
+                    first = 1.5f * day * d.clock.secondsPerMinute / times;
+                return times > 0.f && day > 0.f;
+            };
+            if (often(d.needs.drinksPerDay, d.needs.thirstMinutes))
+                d.needs.drinkLasts = d.needs.thirstMinutes;
+            if (often(d.needs.mealsPerDay, d.needs.hungerMinutes))
+                d.needs.mealLasts = d.needs.hungerMinutes;
         }
     }
     if (const Json* v = root.find("dive"); v && v->type == Json::Type::Object) {
@@ -1342,6 +1548,7 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
         p.showWhen = text(o, "showWhen");
         p.hideWhen = text(o, "hideWhen");
         p.held = flagOf(o, "held", false);
+        p.decor = flagOf(o, "decor", false);
         d.props.push_back(std::move(p));
     }
     for (const Json& o : list(root, "doorLocks")) {
@@ -1488,6 +1695,7 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             r.gesture = text(o, "gesture");
             r.feel = text(o, "feel");
             r.he = text(o, "he");
+            r.breaks = text(o, "breaks");
             d.sophiaReactions.push_back(std::move(r));
         }
         if (const Json* feelings = soph->find("feelings"); feelings && feelings->type == Json::Type::Object)
@@ -1568,7 +1776,15 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             d.sophiaGestures.push_back(std::move(g));
         }
         for (const Json& o : list(*soph, "story"))
-            d.sophiaStory.push_back({ text(o, "flag"), text(o, "text") });
+            d.sophiaStory.push_back({ text(o, "flag"), text(o, "text"), text(o, "unseen"), strings(o, "about") });
+        if (const Json* will = soph->find("will"); will && !parseWill(*will, d.sophiaWill, err))
+            return false;
+        if (const Json* timing = soph->find("timing"); timing && !parseTiming(*timing, d.sophiaTiming, err))
+            return false;
+        for (const Json& o : list(*soph, "projects"))
+            d.sophiaProjects.push_back({ text(o, "id"), text(o, "what"), text(o, "parts"), strings(o, "steps") });
+        for (const Json& o : list(*soph, "moments"))
+            d.sophiaMoments.push_back({ text(o, "flag"), text(o, "regard"), text(o, "text"), text(o, "feel") });
         for (const Json& o : list(*soph, "topics")) {
             SophTopicDef t;
             t.id = text(o, "id");
@@ -1592,6 +1808,8 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
                 k.sure = flagOf(o, "sure", false);
                 k.toHer = flagOf(o, "toHer", false);
                 k.once = flagOf(o, "once", false);
+                k.until = text(o, "until");
+                k.then = text(o, "then");
                 for (const Json& p : list(o, "points"))
                     k.points.push_back(float(p.num(0)));
                 if (const Json* m = o.find("moves"))
@@ -1658,6 +1876,15 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
                 return false;
             }
             d.sophiaGive.push_back(std::move(v));
+        }
+        if (const Json* o = soph->find("bottle")) {
+            d.sophiaBottle.asks = strings(*o, "asks");
+            d.sophiaBottle.gives = text(*o, "gives");
+            d.sophiaBottle.filled = text(*o, "filled");
+            if (d.sophiaBottle.asks.empty() || d.sophiaBottle.filled.empty()) {
+                err = "sophia bottle: needs asks and filled";
+                return false;
+            }
         }
         if (const Json* talk = soph->find("talk")) {
             SophTalkDef& t = d.sophiaTalk;
@@ -1747,6 +1974,8 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
                 a.gripLeft = text(*grip, "left");
             }
             a.sets = text(o, "sets");
+            a.plan = text(o, "plan");
+            a.withHim = flagOf(o, "withHim", false);
             a.then = text(o, "then");
             a.instead = text(o, "instead");
             a.againMinutes = float(number(o, "againMinutes", 0.f));
@@ -1778,6 +2007,8 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
                 for (size_t k = 0; k < no->keys.size(); ++k)
                     a.refuse[no->keys[k]] = no->arr[k].str();
             a.accept = text(o, "accept");
+            a.asked = text(o, "asked");
+            a.mishaps = strings(o, "mishaps");
             for (const Json& p : list(o, "swim"))
                 a.swim.emplace_back(p.arr.size() == 2 ? glm::vec2(p.arr[0].num(0), p.arr[1].num(0))
                                                       : glm::vec2(std::numeric_limits<float>::quiet_NaN()));
@@ -1786,6 +2017,16 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             a.dressShow = text(o, "dressShow");
             a.dressAsk = text(o, "dressAsk");
             a.dressMissing = text(o, "dressMissing");
+            a.dressFinds = text(o, "dressFinds");
+            if (const Json* s = o.find("sun")) {
+                a.sun.towel = text(*s, "towel");
+                a.sun.hisTowel = text(*s, "hisTowel");
+                a.sun.clothes = text(*s, "clothes");
+                a.sun.minutes = float(number(*s, "minutes", a.sun.minutes));
+                a.sun.lies = text(*s, "lies");
+                a.sun.dry = text(*s, "dry");
+                a.sun.away = text(*s, "away");
+            }
             a.stage = text(o, "stage");
             a.quiet = flagOf(o, "quiet", false);
             if (!a.stage.empty() && a.stage != "kiss" && a.stage != "hug" && a.stage != "arm" &&
@@ -2100,6 +2341,7 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
         ObjectiveDef ob;
         ob.text = text(o, "text");
         ob.until = text(o, "until");
+        ob.orElse = text(o, "or");
         ob.mission = text(o, "mission", "main");
         ob.hasMarker = vec3Of(o, "marker", ob.marker);
         d.objectives.push_back(std::move(ob));
@@ -2125,6 +2367,8 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
         r.ready = text(o, "ready");
         r.flag = text(o, "flag", r.flag);
         r.message = text(o, "message");
+        r.leaves = text(o, "leaves");
+        r.shared = text(o, "shared");
         r.voice = text(o, "voice");
         if (const Json* n = o.find("needs"); n && n->type == Json::Type::Object)
             for (size_t i = 0; i < n->keys.size(); ++i)

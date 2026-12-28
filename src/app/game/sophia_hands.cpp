@@ -132,7 +132,7 @@ void App::sophiaHands(vf::voxel::MicroBehaviour& b, float loudness, float dt)
     m.wasAway = m.wasAway || m.awayFor >= kBackFor;
 
     vf::game::HandScene s;
-    const bool own = g.staging || sophiaLying() || sophiaSwimming() || (b.clip && b.clipActive && b.clip->ownHead);
+    const bool own = g.staging || sophiaLying() || sophiaSwimming() || sophiaSunning() || (b.clip && b.clipActive && b.clip->ownHead);
     s.attention = own ? Attention::None : m_sophiaAttention;
     float strength = 0.f;
     sophiaFeeling(strength);
@@ -477,7 +477,7 @@ bool App::sophiaComesAlong(size_t i, vf::voxel::MicroBehaviour& b, float dt)
     GameRuntime& g = m_game;
     SophiaMind& m = g.mind;
     const bool may = takesPart(g) && g.talk.open && m.order == "none" && !g.staging && !g.sitting &&
-                     !g.sophiaFireSit && !g.sophiaSteering && !sophiaSeated() && !sophiaLying() && !sophiaCool();
+                     !g.sophiaFireSit && !g.sophiaSteering && !sophiaSeated() && !sophiaLying() && m.dressStage < 0 && !sophiaCool();
     const auto stop = [&](Command then) {
         sophiaForgetWay();
         b.command = then;

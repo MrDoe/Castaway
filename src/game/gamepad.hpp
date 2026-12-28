@@ -30,4 +30,18 @@ struct PadInput {
 // (up), a drink (down) and a meal (left).
 PadInput readPad(const PadState& pad, bool inMenu);
 
+// The mouse button that works the tool. A click in a menu may still be held when the
+// game has the pointer back: it is no blow until it has come up once.
+struct ToolButton {
+    // `down`: pressed now; `ours`: the pointer belongs to the game, not to a menu
+    bool works(bool down, bool ours)
+    {
+        menus = down && (menus || !ours);
+        return down && !menus;
+    }
+
+private:
+    bool menus = false; // pressed in a menu, and not up again yet
+};
+
 } // namespace vf::game

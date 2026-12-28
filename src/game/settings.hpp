@@ -2,6 +2,7 @@
 // The player's display settings: fullscreen and the live rendering options of
 // the Options menu. Kept next to the saves (never in the scenery's manifest),
 // so starting a new game keeps them.
+#include <cmath>
 #include <cstdint>
 #include <string>
 
@@ -40,13 +41,19 @@ inline constexpr int kSaveSlots = 3;
 struct Settings {
     int saveSlot = 1; // which saved game is played, 1..kSaveSlots
     float resolutionScale = kDefaultResolutionScale;
-    // A time of day (hours) the player picked for the look of the island;
-    // negative = follow the story's clock, which runs on underneath either way.
+    // The time of day (hours) on the island where the player picked one: the day goes on
+    // from there (runOn), with a night and a morning of its own. Negative = follow the
+    // story's clock, which runs on underneath either way.
     static constexpr float kLastTimeOfDay = 24.0f - 1.0f / 60.0f; // 23:59
     float timeOfDay = -1.0f;
     float shownTime(float storyClock) const
     {
         return timeOfDay >= 0.0f ? timeOfDay : storyClock;
+    }
+    void runOn(float seconds, float secondsPerMinute)
+    {
+        if (timeOfDay >= 0.0f && seconds > 0.0f && secondsPerMinute > 0.0f)
+            timeOfDay = std::fmod(timeOfDay + seconds / (60.0f * secondsPerMinute), 24.0f);
     }
     Renderer renderer = Renderer::Surfels;
     // size of the surfel disks (surfels, 3DGS and hybrid), the editor's "Splat radius"

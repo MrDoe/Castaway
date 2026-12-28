@@ -468,7 +468,7 @@ void App::patchHeightTexture(int x0, int z0, int x1, int z1, int riseCells)
             float topY = -1e30f;
             uint8_t mat = 0;
             for (; y >= 0; --y) {
-                const vf::voxel::StoreCell c = store.cellAt(x, y, z);
+                const vf::voxel::StoreCell c = store.drawnAt(x, y, z);
                 if (c.solid && !c.obj) {
                     topY = -half + (float(y) + 1.0f) * vf::voxel::VOXEL;
                     mat = c.mat;

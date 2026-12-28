@@ -10,7 +10,7 @@
  "speed": 1.0,
  "stride": 0.9,
  "blendIn": 0.25,
- "madeAt": 1.15,
+ "madeAt": 1.15,"trueNeck":true,
  "body": [
   {
    "t": 0.0,

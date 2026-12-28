@@ -141,6 +141,8 @@ void App::gameFindTargets()
         const vf::game::InteractDef& it = g.data.interactables[ii];
         if (!it.enabled)
             continue; // disabled in data (kept for later): never offered
+        if (it.id == "beach_lie" && (g.sitting || !(g.state.has("beach:towel") || g.towelsSpread)))
+            continue; // his towel beside hers: once hers lies there, or he has spread them
         if (it.id == "sophia_livechat")
             liveIdx = int(ii);
         if (g.scripted && it.id == "sophia_livechat" &&
@@ -256,8 +258,8 @@ void App::gameFindSpot(glm::vec3 ro, glm::vec3 rd)
     if (rain.enabled && spotInView(rain.pos, rain.radius, ro, rd, g.data.reach)) {
         if (g.state.rainLeft(g.data) < 1)
             g.hint = rain.empty;
-        else if (!g.state.has("item:bottle"))
-            g.hint = "You need a bottle to take the water with you.";
+        else if (!g.state.hasBottle())
+            g.hint = g.state.bottleHers() ? "Sophia has the bottle." : "You need a bottle to take the water with you.";
         else if (g.state.bottleFull)
             g.hint = "Rain water. Your bottle is full.";
         else {
@@ -265,9 +267,9 @@ void App::gameFindSpot(glm::vec3 ro, glm::vec3 rd)
             g.targetSpot = 10;
         }
     } else if (inView(g.data.barrel)) {
-        if (g.state.bottleFull && !g.state.barrelFull)
+        if (g.state.bottleFull && g.state.hasBottle() && !g.state.barrelFull)
             g.prompt = "Pour your bottle into the barrel";
-        else if (!g.state.bottleFull && g.state.barrelFull && g.state.has("item:bottle"))
+        else if (!g.state.bottleFull && g.state.barrelFull && g.state.hasBottle())
             g.prompt = "Fill your bottle from the barrel";
         else
             g.hint = g.state.barrelFull ? "The barrel holds a bottleful."
@@ -280,7 +282,7 @@ void App::gameFindSpot(glm::vec3 ro, glm::vec3 rd)
                 meal |= item->meal && !item->cook;
         if (meal && g.state.can("pick"))
             g.prompt = "Break open the coconut and eat";
-        else if (g.state.bottleFull)
+        else if (g.state.bottleFull && g.state.hasBottle())
             g.prompt = "Sit and drink";
         g.targetSpot = g.prompt.empty() ? 0 : 1;
     } else if (const vf::game::FireDef& fire = g.data.fire;
@@ -427,8 +429,8 @@ void App::gameUseSpot()
             g.state.flags.erase("pot:hung"); // he has carried it indoors
         }
         g.audio.playOr(dish->pot ? "eat" : "frying", "pickup");
-        gameMessage(dish->message.empty() ? "You cook " + dish->name + " and eat it." : dish->message);
-        sophiaSharedMeal();
+        const std::string alone = dish->message.empty() ? "You cook " + dish->name + " and eat it." : dish->message;
+        gameMessage(sophiaSharedMeal() && !dish->shared.empty() ? dish->shared : alone);
         if (!dish->voice.empty())
             gameSpeak(dish->voice);
     } else if (g.targetSpot == 8) { // a log out of the bag on the block
@@ -603,12 +605,12 @@ void App::gameFindWell(glm::vec3 ro, glm::vec3 rd)
     if (t <= 0.f || glm::length(to) > g.data.reach + 0.8f || glm::length(to - rd * t) > 0.8f)
         return;
     if (g.state.wellRings >= def.rings) { // finished: water to take
-        if (g.state.bottleFull)
-            return;
-        if (!g.state.has("item:bottle")) {
-            g.hint = "You need a bottle to take the water with you.";
+        if (!g.state.hasBottle()) {
+            g.hint = g.state.bottleHers() ? "Sophia has the bottle." : "You need a bottle to take the water with you.";
             return;
         }
+        if (g.state.bottleFull)
+            return;
         g.targetWell = true;
         g.prompt = "Fill the bottle";
         return;
@@ -633,6 +635,7 @@ void App::gameBuildWell()
         if (!g.state.wellReady(g.data)) { // the well asks for more (a rope)
             g.audio.play("click");
             gameMessage(def.missing);
+            sophiaSawHimFail(def.missing);
             if (!def.missingVoice.empty() && !g.audio.mixer()->queued("voice:" + def.missingVoice)) {
                 g.audio.mixer()->hush();
                 gameSpeak(def.missingVoice);
@@ -794,7 +797,7 @@ std::vector<std::string> App::gamePersonChoices(const std::string& layer) const
                 out.push_back(it.id);
             continue;
         }
-        if (online) { // all else goes by talking to her
+        if (online && !(it.withChat && !it.needs.empty())) { // all else goes by talking to her
             if (it.withChat || std::none_of(g.data.interactables.begin(), g.data.interactables.end(),
                                             [&](const vf::game::InteractDef& o) {
                                                 return o.layer == layer && o.withChat;
@@ -831,6 +834,7 @@ void App::gameUse()
         if (lock && doorLocked(g.targetDoor)) {
             g.audio.play("click");
             gameMessage(lock->missing);
+            sophiaSawHimFail(lock->missing);
             if (!lock->missingVoice.empty() &&
                 !g.audio.mixer()->queued("voice:" + lock->missingVoice)) {
                 g.audio.mixer()->hush();
@@ -938,9 +942,20 @@ void App::gameUse()
             gameSave();
             return;
         }
+        if (id == "beach_lie") { // engine-handled: on his towel beside her
+            gameLieDown();
+            return;
+        }
         if (id == "sophia_give") { // engine-handled: the bag, open for her
             g.giving = true;
             g.screen = GameScreen::Inventory;
+            return;
+        }
+        if (id == "sophia_bottle_give" || id == "sophia_bottle_ask") { // engine-handled: the one bottle
+            if (id == "sophia_bottle_ask")
+                gameAskBottle();
+            else
+                gameGive("bottle");
             return;
         }
         if (id == "sophia_livechat") { // engine-handled: live conversation
@@ -981,6 +996,7 @@ void App::gameUse()
                 gameMessage(text);
                 if (!line.empty())
                     gameSpeak(line);
+                sophiaSawHimFail(text);
             }
             break;
         }
@@ -1017,6 +1033,8 @@ void App::gameUse()
             gameApply(effects);
             if (const vf::game::InteractDef* scene = g.data.interactable(id); !scene->tells.facts.empty())
                 sophiaTells(scene->tells);
+            if (id == "sophia_share_meal")
+                sophiaSharedMeal(); // (out of the second bowl)
             // an authored beat may also speak in her own words (offline:
             // its `fallback` line; see game.json sophia.reactions)
             if (std::any_of(g.data.sophiaReactions.begin(), g.data.sophiaReactions.end(),

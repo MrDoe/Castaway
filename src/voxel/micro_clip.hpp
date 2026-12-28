@@ -56,6 +56,7 @@ struct MicroClip {
     float blendIn = 0.20f;
     float madeAt = 0.f;   // the scale of the figure the body's way is in metres for (0: any)
     bool ownHead = false; // a hand is at her head: she looks at nobody meanwhile
+    bool trueNeck = false; // neck and head turn where a neck does, not about the file's joints (NeckPivots)
 
     std::vector<BodyKey> body;
     std::vector<BoneTrack> tracks;

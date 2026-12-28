@@ -78,12 +78,15 @@ void GameState::advanceClock(const ClockDef& day, float seconds)
         return;
     const float rate = night ? kRushHoursPerSecond
                              : 1.f / (60.f * day.secondsPerMinute);
-    // the day holds at its stop, unless night falls by itself; a called one hurries
-    const float last = night || day.nightFalls ? std::max(day.nightAt, day.stop) : day.stop;
+    // the day holds at its stop, unless night falls by itself (as every evening once
+    // the great lamp burns); a called one hurries
+    const float late = std::max(day.nightAt, day.stop);
+    const bool falls = day.nightFalls || won();
+    const float last = night || falls ? late : day.stop;
     // (the first day begins late, the ones after it in the morning)
     const float first = nights > 0 && day.morning >= 0.f ? day.morning : day.start;
     clock = std::clamp(clock + std::max(seconds, 0.f) * rate, first, last);
-    night = night || (day.nightFalls && clock >= last);
+    night = night || (falls && clock >= late);
 }
 
 bool GameState::strikeRock(const QuarryDef& quarry, int mat)
@@ -243,12 +246,8 @@ bool GameState::giveAway(const GameData& d, const std::string& id)
     const ItemDef* item = d.item(id);
     if (it == inventory.end() || !item)
         return false;
-    if (id == "bottle") {
-        if (!bottleFull)
-            return false;
-        bottleFull = false;
-        return true;
-    }
+    if (id == "bottle")
+        return lendBottle();
     if (!item->meal && item->ingredient.empty()) {
         const bool present = std::any_of(d.sophiaGive.begin(), d.sophiaGive.end(),
                                          [&](const SophGiveDef& v) { return v.takes && v.item == id; });
@@ -302,7 +301,7 @@ bool GameState::wellReady(const GameData& d) const
 
 bool GameState::fillBottle(const GameData& d)
 {
-    if (bottleFull || !has("item:bottle") || !wellReady(d))
+    if (bottleFull || !hasBottle() || !wellReady(d))
         return false;
     bottleFull = true;
     return true;
@@ -333,7 +332,7 @@ bool GameState::drawWater(const GameData& d)
 
 bool GameState::fillAtRain(const GameData& d)
 {
-    if (bottleFull || !has("item:bottle") || rainLeft(d) < 1)
+    if (bottleFull || !hasBottle() || rainLeft(d) < 1)
         return false;
     return bottleFull = drawWater(d);
 }
@@ -363,12 +362,14 @@ void GameState::addStones(const GameData& d, int n)
 
 BarrelUse GameState::useBarrel()
 {
+    if (!hasBottle())
+        return BarrelUse::Nothing;
     if (bottleFull && !barrelFull) {
         bottleFull = false;
         barrelFull = true;
         return BarrelUse::Stored;
     }
-    if (!bottleFull && barrelFull && has("item:bottle")) {
+    if (!bottleFull && barrelFull) {
         barrelFull = false;
         bottleFull = true;
         return BarrelUse::Taken;
@@ -378,12 +379,49 @@ BarrelUse GameState::useBarrel()
 
 bool GameState::drinkBottle()
 {
-    if (!bottleFull)
+    if (!bottleFull || !hasBottle())
         return false;
     bottleFull = false;
     drink();
     flags.insert("done:drink");
     return true;
+}
+
+bool GameState::lendBottle()
+{
+    const auto it = std::find(inventory.begin(), inventory.end(), "bottle");
+    if (it == inventory.end() || !hasBottle())
+        return false;
+    inventory.erase(it);
+    flags.insert("bottle:hers");
+    return true;
+}
+
+bool GameState::returnBottle()
+{
+    if (flags.erase("bottle:hers") == 0)
+        return false;
+    inventory.push_back("bottle");
+    return true;
+}
+
+bool GameState::sheDrinks()
+{
+    if (!bottleHers() || !bottleFull)
+        return false;
+    bottleFull = false;
+    her.water = 1.f;
+    return true;
+}
+
+const char* GameState::emptyBottle(const GameData& d) const
+{
+    if (rainLeft(d) > 0)
+        return "The bottle is empty. Fill it at the rain barrel beside the cottage.";
+    if (wellReady(d))
+        return "The bottle is empty. Fill it at the well.";
+    return d.rain.enabled ? "The bottle is empty, and so is the rain barrel. It takes a well now."
+                          : "The bottle is empty. It takes a well to fill it.";
 }
 
 void GameState::advanceNeeds(const NeedsDef& needs, float seconds, std::vector<Effect>& out)
@@ -394,10 +432,10 @@ void GameState::advanceNeeds(const NeedsDef& needs, float seconds, std::vector<E
         it->second -= seconds;
         it = it->second <= 0.f ? regrow.erase(it) : std::next(it);
     }
-    const auto drain = [&](float& meter, bool had, float first, const char* low,
+    const auto drain = [&](float& meter, bool had, float first, float lasts, const char* low,
                            const char* critical, const std::string& voice) {
         const float before = meter;
-        meter = std::max(0.f, meter - seconds / (60.f * (had ? needs.refillMinutes : first)));
+        meter = std::max(0.f, meter - seconds / (60.f * (!had ? first : lasts > 0.f ? lasts : needs.refillMinutes)));
         const bool bad = before >= 0.1f && meter < 0.1f;
         if (!bad && !(before > 1.f / 3.f && meter <= 1.f / 3.f))
             return;
@@ -405,9 +443,9 @@ void GameState::advanceNeeds(const NeedsDef& needs, float seconds, std::vector<E
         if (!voice.empty())
             out.push_back({ Effect::Kind::Voice, voice });
     };
-    drain(thirst, watered, needs.thirstMinutes, "You are getting thirsty.",
+    drain(thirst, watered, needs.thirstMinutes, needs.drinkLasts, "You are getting thirsty.",
           "You badly need water. You can barely walk.", needs.thirstVoice);
-    drain(hunger, fed, needs.hungerMinutes, "You are getting hungry.",
+    drain(hunger, fed, needs.hungerMinutes, needs.mealLasts, "You are getting hungry.",
           "You badly need food. You can barely walk.", needs.hungerVoice);
 }
 
@@ -532,7 +570,7 @@ bool GameState::reachMoments(const GameData& d, const glm::vec3& feet, std::vect
 int GameState::missionStep(const GameData& d, const std::string& mission) const
 {
     for (size_t i = 0; i < d.objectives.size(); ++i)
-        if (d.objectives[i].mission == mission && !has(d.objectives[i].until))
+        if (d.objectives[i].mission == mission && !stepDone(d.objectives[i]))
             return int(i);
     return int(d.objectives.size());
 }
@@ -575,7 +613,7 @@ int GameState::objectiveIndex(const GameData& d) const
 {
     if (d.missions.empty()) {
         for (size_t i = 0; i < d.objectives.size(); ++i)
-            if (!has(d.objectives[i].until))
+            if (!stepDone(d.objectives[i]))
                 return int(i);
         return int(d.objectives.size());
     }
@@ -609,7 +647,7 @@ const RecipeDef* GameState::canCook(const GameData& d, bool burning, const Recip
     if (!burning)
         return nullptr;
     for (const RecipeDef& r : d.recipes) {
-        if ((r.water && !bottleFull) || std::any_of(r.needs.begin(), r.needs.end(), [&](const auto& need) {
+        if ((r.water && !(bottleFull && hasBottle())) || std::any_of(r.needs.begin(), r.needs.end(), [&](const auto& need) {
                 return carried(d, need.first) < need.second;
             }))
             continue;
@@ -651,6 +689,8 @@ void GameState::serve(const RecipeDef& recipe)
     eat();
     flags.insert("done:" + recipe.flag);
     flags.insert("done:eat");
+    if (!recipe.leaves.empty())
+        flags.insert(recipe.leaves);
 }
 
 const RecipeDef* GameState::cook(const GameData& d, bool burning)
@@ -674,12 +714,38 @@ std::string GameState::toJson() const
             o.set("kind", Json::makeString(f.kind));
             o.set("text", Json::makeString(f.text));
             o.set("told", Json::makeNumber(f.told));
+            if (!f.feel.empty())
+                o.set("feel", Json::makeString(f.feel));
+            if (f.at >= 0.f)
+                o.set("at", Json::makeNumber(f.at));
             facts.push(std::move(o));
         }
         for (const auto& [who, said] : sophiaUnread)
             lines.push(stringList(std::vector<std::string> { who, said }));
         root.set("sophiaMemory", std::move(facts));
         root.set("sophiaUnread", std::move(lines));
+    }
+    if (sophiaPlan.day >= 0) {
+        Json o = Json::makeObject();
+        o.set("day", Json::makeNumber(sophiaPlan.day));
+        o.set("told", Json::makeNumber(sophiaPlan.told));
+        o.set("todo", stringList(sophiaPlan.todo));
+        o.set("done", stringList(sophiaPlan.done));
+        root.set("sophiaPlan", std::move(o));
+    }
+    if (quarrel.stage != SophQuarrel::None) {
+        Json o = Json::makeObject();
+        o.set("stage", Json::makeNumber(quarrel.stage));
+        o.set("day", Json::makeNumber(quarrel.day));
+        o.set("raised", Json::makeNumber(quarrel.raised));
+        o.set("words", Json::makeString(quarrel.words));
+        root.set("quarrel", std::move(o));
+    }
+    if (!sophiaLater.action.empty()) {
+        Json o = Json::makeObject();
+        o.set("action", Json::makeString(sophiaLater.action));
+        o.set("at", Json::makeNumber(double(sophiaLater.at)));
+        root.set("sophiaLater", std::move(o));
     }
     root.set("playerName", Json::makeString(playerName));
     {
@@ -796,9 +862,30 @@ bool GameState::fromJson(const std::string& text)
             const Json* kind = e.find("kind");
             const Json* said = e.find("text");
             const Json* told = e.find("told");
+            const Json* feel = e.find("feel");
+            const Json* at = e.find("at");
             if (kind && said && factKindKnown(kind->s) && !said->s.empty())
-                s.sophiaMemory.push_back({ kind->s, said->s, told ? int(told->num(0)) : 0 });
+                s.sophiaMemory.push_back({ kind->s, said->s, told ? int(told->num(0)) : 0,
+                                           feel ? feel->s : std::string(), at ? float(at->num(-1)) : -1.f });
         }
+    if (const Json* p = root.find("sophiaPlan"); p && p->type == Json::Type::Object) {
+        const Json* day = p->find("day");
+        const Json* told = p->find("told");
+        s.sophiaPlan = { day ? int(day->num(-1)) : -1, told && told->num(0) > 0, readList(*p, "todo"), readList(*p, "done") };
+    }
+    if (const Json* q = root.find("quarrel"); q && q->type == Json::Type::Object) {
+        const Json* stage = q->find("stage");
+        const Json* day = q->find("day");
+        const Json* raised = q->find("raised");
+        const Json* words = q->find("words");
+        s.quarrel = { stage ? std::clamp(int(stage->num(0)), 0, 2) : 0, day ? int(day->num(0)) : 0,
+                      raised && raised->num(0) > 0, words ? words->s : std::string() };
+    }
+    if (const Json* l = root.find("sophiaLater"); l && l->type == Json::Type::Object) {
+        const Json* action = l->find("action");
+        const Json* at = l->find("at");
+        s.sophiaLater = { action ? action->s : std::string(), at ? float(at->num(-1)) : -1.f };
+    }
     if (const Json* m = root.find("sophiaUnread"); m && m->type == Json::Type::Array)
         for (const Json& e : m->arr)
             if (e.type == Json::Type::Array && e.arr.size() == 2 && !e.arr[1].s.empty())

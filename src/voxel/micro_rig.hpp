@@ -154,6 +154,14 @@ struct BoneInfluences {
     float weight[kMicroMaxInfluences] = {};
 };
 
+// Where a person's neck and head truly turn (neck.hpp): the file's joints stand higher.
+// A motion made with those joints, a hand at her mouth in it, keeps them (`share` 0).
+struct NeckPivots {
+    bool ok = false;
+    glm::vec3 neck { 0.f }, head { 0.f };
+    float share = 0.f; // 0: about the file's joints, 1: about these
+};
+
 struct MicroRig {
     std::vector<MicroBone> bones;
     // The frame the derivation found, so the animation can walk along the
@@ -166,6 +174,7 @@ struct MicroRig {
     // Bones that all stand by themselves, placed one by one by the program (a
     // bag and its strap): no gait, but the graphics card keeps its bones.
     bool loose = false;
+    NeckPivots neck;
 
     bool valid() const { return !bones.empty(); }
     // The bone influences of a point, by the kernel above. THE one skinning

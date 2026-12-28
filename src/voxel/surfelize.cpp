@@ -239,46 +239,61 @@ bool terrainSurface(const VoxelField& field, int x, int y, int z) {
     return false;
 }
 
-float heightAt(const VoxelField& field, float wx, float wz) {
-    const auto& ht = field.heightTexture();
-    const int sz = field.latN();
-    if (sz <= 0 || ht.size() < size_t(sz) * size_t(sz)) return -1e9f;
+constexpr float kNoGround = -1e8f; // no terrain at a sample
+
+// The ground's height at a world point, between the four columns around it.
+// `top(x, z)` is a column's top in metres. The bake and the live rebuild both
+// come through here: ground that is only repainted has to keep its slopes.
+template <typename Top>
+float groundHeightAt(Top&& top, int sz, float wx, float wz) {
     const glm::vec2 tc = glm::clamp(glm::vec2(wx, wz) / 102.4f + 0.5f,
                                         glm::vec2(0.0f), glm::vec2(1.0f))
                           * glm::vec2(sz - 1);
     const glm::ivec2 i0(glm::floor(tc)), i1(glm::min(i0 + 1, sz - 1));
     const glm::vec2 f = tc - glm::vec2(i0);
-    const float h00 = ht[size_t(i0.y) * sz + size_t(i0.x)].r;
-    const float h10 = ht[size_t(i0.y) * sz + size_t(i1.x)].r;
-    const float h01 = ht[size_t(i1.y) * sz + size_t(i0.x)].r;
-    const float h11 = ht[size_t(i1.y) * sz + size_t(i1.x)].r;
+    const float h00 = top(i0.x, i0.y), h10 = top(i1.x, i0.y);
+    const float h01 = top(i0.x, i1.y), h11 = top(i1.x, i1.y);
+    if (std::min({ h00, h10, h01, h11 }) <= kNoGround)
+        return kNoGround;
     return glm::mix(glm::mix(h00, h10, f.x), glm::mix(h01, h11, f.y), f.y);
 }
 
-glm::vec3 heightfieldNormal(const VoxelField& field, glm::vec3 p) {
-    const float e = 0.35f, e2 = 0.10f;
-    const glm::vec3 nWide = safeNormalize(glm::vec3(
-        heightAt(field, p.x - e, p.z) - heightAt(field, p.x + e, p.z),
-        2.0f * e,
-        heightAt(field, p.x, p.z - e) - heightAt(field, p.x, p.z + e)));
-    const glm::vec3 nFine = safeNormalize(glm::vec3(
-        heightAt(field, p.x - e2, p.z) - heightAt(field, p.x + e2, p.z),
-        2.0f * e2,
-        heightAt(field, p.x, p.z - e2) - heightAt(field, p.x, p.z + e2)));
+float heightAt(const VoxelField& field, float wx, float wz) {
+    const auto& ht = field.heightTexture();
+    const int sz = field.latN();
+    if (sz <= 0 || ht.size() < size_t(sz) * size_t(sz)) return kNoGround;
+    return groundHeightAt([&](int x, int z) { return ht[size_t(z) * sz + size_t(x)].r; }, sz, wx, wz);
+}
+
+// The ground's normal at `p` from the heights around it (`H(dx, dz)`); zero
+// where the ground ends, so the caller keeps the cell's own normal.
+template <typename Height>
+glm::vec3 heightfieldNormal(Height&& H) {
+    const auto normal = [&](float e) {
+        const float x0 = H(-e, 0.f), x1 = H(e, 0.f), z0 = H(0.f, -e), z1 = H(0.f, e);
+        if (std::min({ x0, x1, z0, z1 }) <= kNoGround)
+            return glm::vec3(0.0f);
+        return safeNormalize(glm::vec3(x0 - x1, 2.0f * e, z0 - z1));
+    };
+    const glm::vec3 nWide = normal(0.35f), nFine = normal(0.10f);
+    if (nWide == glm::vec3(0.0f) || nFine == glm::vec3(0.0f))
+        return glm::vec3(0.0f);
     glm::vec3 n = safeNormalize(glm::mix(nFine, nWide, 0.55f));
     // On a gentle, even slope the 10 cm lattice steps of the height texture
     // still reach the fine and the wide normal as faint terraces (a path on a
     // hillside showed them as waves). Where the surface is nearly straight over
     // a wider reach too, use that reach's normal: the same slope, no steps.
     // Curved or steep ground (rocks, banks) keeps the fine normal.
-    const float eFar = 1.6f;
-    const glm::vec3 nFar = safeNormalize(glm::vec3(
-        heightAt(field, p.x - eFar, p.z) - heightAt(field, p.x + eFar, p.z),
-        2.0f * eFar,
-        heightAt(field, p.x, p.z - eFar) - heightAt(field, p.x, p.z + eFar)));
+    const glm::vec3 nFar = normal(1.6f);
+    if (nFar == glm::vec3(0.0f))
+        return n;
     const float straight = glm::smoothstep(0.985f, 0.998f, glm::dot(nWide, nFar));
     const float gentle = 1.0f - glm::smoothstep(0.35f, 0.55f, glm::length(glm::vec2(nFar.x, nFar.z)));
     return safeNormalize(glm::mix(n, nFar, 0.95f * straight * gentle));
+}
+
+glm::vec3 heightfieldNormal(const VoxelField& field, glm::vec3 p) {
+    return heightfieldNormal([&](float dx, float dz) { return heightAt(field, p.x + dx, p.z + dz); });
 }
 
 // Mean outward direction over the 6 face neighbours that are air (field
@@ -2798,6 +2813,7 @@ struct SurfelCand {
     bool terrainTop = false;
     StoreCell cell;
     float aspect = 1.0f;  // 1 = isotropic; >1 stretches along `tan`
+    float bend = 1.0f;    // the ground's splats grow where it bends (the bake's rChaos)
     glm::vec3 tan { 0.0f };
     // Thin-structure footprint (see thinFootprintAt): explicit radii replace
     // the crease `aspect` rule when thinTall > 0.
@@ -2814,10 +2830,35 @@ struct SurfelCand {
     bool faceClip = false;
 };
 
+// The store as the surfels see it: its ground where the bake draws it
+// (ChunkStore::drawnAt). Everything below asks this one, never the store itself.
+class DrawnStore {
+public:
+    DrawnStore(const ChunkStore& store) : m_store(store) {} // (a view, made on the way)
+    int latN() const { return m_store.latN(); }
+    StoreCell cellAt(int x, int y, int z) const { return m_store.drawnAt(x, y, z); }
+    bool solidObjAt(int x, int y, int z) const { return m_store.solidObjAt(x, y, z); }
+    VoxelField::Sample sample(int x, int y, int z) const
+    {
+        VoxelField::Sample s = m_store.sample(x, y, z);
+        if (s.d <= 0.f && !s.obj)
+            s.d = float(cellAt(x, y, z).sdfRaw) * VOXEL;
+        return s;
+    }
+    VoxelField::Sample sampleWorld(glm::vec3 p) const
+    {
+        const glm::ivec3 c(glm::floor((p + 0.5f * WORLD) / VOXEL));
+        return sample(c.x, c.y, c.z);
+    }
+
+private:
+    const ChunkStore& m_store;
+};
+
 // Store-space twins of solidDepthCells/solidRunCells: same world-space probe
-// points, resolved through ChunkStore::cellAt (which is bounds-safe and
+// points, resolved through DrawnStore::cellAt (which is bounds-safe and
 // returns air outside the lattice).
-inline bool storeSolidAt(const ChunkStore& store, glm::vec3 p)
+inline bool storeSolidAt(const DrawnStore& store, glm::vec3 p)
 {
     const int cx = int(std::floor((p.x + 0.5f * WORLD) / VOXEL));
     const int cy = int(std::floor((p.y + 0.5f * WORLD) / VOXEL));
@@ -2827,7 +2868,7 @@ inline bool storeSolidAt(const ChunkStore& store, glm::vec3 p)
 
 // Is world point p inside a solid object cell? The store twin of the bake's
 // object predicate for the stick rule.
-inline bool storeObjectAt(const ChunkStore& store, glm::vec3 p)
+inline bool storeObjectAt(const DrawnStore& store, glm::vec3 p)
 {
     const int cx = int(std::floor((p.x + 0.5f * WORLD) / VOXEL));
     const int cy = int(std::floor((p.y + 0.5f * WORLD) / VOXEL));
@@ -2846,7 +2887,7 @@ inline bool storeObjectAt(const ChunkStore& store, glm::vec3 p)
 //   2. the optional anisotropy tangent, from that same raw-normal bend sum.
 //   3. the hard-edge mask, from the exposed faces recorded at enumeration.
 //   4. the thin-footprint probe, using the final normal.
-void computeCandidateAnisotropy(const ChunkStore& store,
+void computeCandidateAnisotropy(const DrawnStore& store,
                                 std::vector<SurfelCand>& cands,
                                 const SurfelParams& params)
 {
@@ -2866,7 +2907,7 @@ void computeCandidateAnisotropy(const ChunkStore& store,
         // derived from it.
         if (params.smoothNormals && !cd.faceEntry && !cd.faceClip) {
             glm::vec3 bendSum(0.0f);
-            glm::vec3 acc = cd.n;
+            glm::vec3 acc = cd.n, agr = cd.rawN;
             float wsum = 1.0f;
             for (const auto& d : dirs) {
                 const uint64_t nk = packKey(x + d[0], y + d[1], z + d[2]);
@@ -2876,9 +2917,12 @@ void computeCandidateAnisotropy(const ChunkStore& store,
                 if (it == cands.end() || it->key != nk || it->faceEntry)
                     continue; // as in the bake: expanded cells are skipped
                 acc += it->rawN;
+                agr += it->rawN;
                 ++wsum;
                 bendSum += it->rawN - cd.rawN;
             }
+            if (!cd.cell.obj)
+                cd.bend = 1.0f + 0.8f * (1.0f - glm::clamp(glm::length(agr) / wsum, 0.0f, 1.0f));
             const glm::vec3 avg = acc / wsum;
             // A cancellation this deep is a symmetric exposure, not a surface:
             // keep the cell's own mean normal rather than fabricate a
@@ -2942,65 +2986,40 @@ void computeCandidateAnisotropy(const ChunkStore& store,
 // stamp - whose whole purpose is to fair the surface - produced geometry the
 // normal estimator could not describe at all.
 //
-// The store has no height texture, so the top is found by walking DOWN from a
-// hint cell to the first solid, non-object cell. Bounded, because the two-scale
-// gradient only samples within +-0.35 m (4 cells) of the surfel, and the caller
-// passes the surfel's own cell as the hint.
-constexpr float kStoreTopMissing = -1e8f;
+// The store has no height texture, so a column's top is looked for from the
+// surfel's own height: up through solid ground, else down through the air.
+// Bounded: past kTopReach cells the ground is a cliff or a tunnel's wall.
+constexpr int kTopReach = 24;
 
-float storeTopAt(const ChunkStore& store, float wx, float wz, int hintY)
+float storeTopAt(const DrawnStore& store, int cx, int cz, int hintY)
 {
     const int n = store.latN();
-    if (n <= 0)
-        return kStoreTopMissing;
-    const int cx = std::clamp(int(std::floor((wx + 0.5f * WORLD) / VOXEL)), 0, n - 1);
-    const int cz = std::clamp(int(std::floor((wz + 0.5f * WORLD) / VOXEL)), 0, n - 1);
-    const int yHi = std::min(n - 1, hintY + 2);
-    const int yLo = std::max(0, hintY - 18);
-    for (int y = yHi; y >= yLo; --y) {
+    const auto ground = [&](int y) {
         const StoreCell c = store.cellAt(cx, y, cz);
-        if (c.solid && !c.obj)
-            return (float(y) + 0.5f) * VOXEL - 0.5f * WORLD;
-    }
-    return kStoreTopMissing; // no terrain in the window
-}
-
-// Exactly the bake's two-scale construction (e = 0.35 m wide, 0.10 m fine,
-// mixed 0.55), so the two paths agree on the same surface. Returns a zero
-// vector when any tap is missing, which tells the caller to keep the face
-// normal rather than blend toward a partial field.
-glm::vec3 storeHeightfieldNormal(const ChunkStore& store, glm::vec3 p, int hintY)
-{
-    const float e = 0.35f, e2 = 0.10f;
-    auto H = [&](float dx, float dz) {
-        return storeTopAt(store, p.x + dx, p.z + dz, hintY);
+        return c.solid && !c.obj;
     };
-    const float wx0 = H(-e, 0.f), wx1 = H(e, 0.f);
-    const float wz0 = H(0.f, -e), wz1 = H(0.f, e);
-    const float fx0 = H(-e2, 0.f), fx1 = H(e2, 0.f);
-    const float fz0 = H(0.f, -e2), fz1 = H(0.f, e2);
-    if (wx0 <= kStoreTopMissing || wx1 <= kStoreTopMissing ||
-        wz0 <= kStoreTopMissing || wz1 <= kStoreTopMissing ||
-        fx0 <= kStoreTopMissing || fx1 <= kStoreTopMissing ||
-        fz0 <= kStoreTopMissing || fz1 <= kStoreTopMissing)
-        return glm::vec3(0.0f);
-    const glm::vec3 nWide = safeNormalize(glm::vec3(wx0 - wx1, 2.0f * e, wz0 - wz1));
-    const glm::vec3 nFine = safeNormalize(glm::vec3(fx0 - fx1, 2.0f * e2, fz0 - fz1));
-    glm::vec3 n = safeNormalize(glm::mix(nFine, nWide, 0.55f));
-    // Same gentle-slope rule as the bake's heightfieldNormal(): where the
-    // ground is straight over a wider reach too, use that reach's normal.
-    const float eFar = 1.6f;
-    const float gx0 = H(-eFar, 0.f), gx1 = H(eFar, 0.f), gz0 = H(0.f, -eFar), gz1 = H(0.f, eFar);
-    if (gx0 <= kStoreTopMissing || gx1 <= kStoreTopMissing ||
-        gz0 <= kStoreTopMissing || gz1 <= kStoreTopMissing)
-        return n;
-    const glm::vec3 nFar = safeNormalize(glm::vec3(gx0 - gx1, 2.0f * eFar, gz0 - gz1));
-    const float straight = glm::smoothstep(0.985f, 0.998f, glm::dot(nWide, nFar));
-    const float gentle = 1.0f - glm::smoothstep(0.35f, 0.55f, glm::length(glm::vec2(nFar.x, nFar.z)));
-    return safeNormalize(glm::mix(n, nFar, 0.95f * straight * gentle));
+    const auto topOf = [](int y) { return (float(y) + 1.0f) * VOXEL - 0.5f * WORLD; };
+    if (ground(hintY)) {
+        for (int y = hintY + 1; y <= std::min(n - 1, hintY + kTopReach); ++y)
+            if (!ground(y))
+                return topOf(y - 1);
+        return kNoGround;
+    }
+    for (int y = hintY - 1; y >= std::max(0, hintY - kTopReach); --y)
+        if (ground(y))
+            return topOf(y);
+    return kNoGround;
 }
 
-std::vector<SurfelCand> collectChunkCandidates(const ChunkStore& store, int chunk,
+glm::vec3 storeHeightfieldNormal(const DrawnStore& store, glm::vec3 p, int hintY)
+{
+    const auto top = [&](int x, int z) { return storeTopAt(store, x, z, hintY); };
+    return heightfieldNormal([&](float dx, float dz) {
+        return groundHeightAt(top, store.latN(), p.x + dx, p.z + dz);
+    });
+}
+
+std::vector<SurfelCand> collectChunkCandidates(const DrawnStore& store, int chunk,
                                                glm::ivec3 lo, glm::ivec3 hi,
                                                const SurfelParams& params)
 {
@@ -3121,7 +3140,7 @@ std::vector<SurfelCand> collectChunkCandidates(const ChunkStore& store, int chun
     return cands;
 }
 
-void shadeCandidates(const ChunkStore& store, const std::vector<SurfelCand>& cands,
+void shadeCandidates(const DrawnStore& store, const std::vector<SurfelCand>& cands,
                      const SurfelParams& params, std::vector<Surfel>& out,
                      size_t begin, size_t end)
 {
@@ -3192,7 +3211,7 @@ void shadeCandidates(const ChunkStore& store, const std::vector<SurfelCand>& can
                                    : std::min(params.edgeShrink, kEdgeShrinkLimit);
         const float edgeFactor =
             hardEdge ? 1.0f - glm::clamp(shrink, 0.0f, 1.0f) : 1.0f;
-        const float r = baseR * foliageGrow * edgeFactor;
+        const float r = baseR * std::min(foliageGrow * cd.bend * edgeFactor, 2.2f);
         // Long-thin structures carry explicit radii (tall and narrow); the
         // crease rule only applies when they are absent. Hard-edge parents
         // stay isotropic; their separate bridges carry the elongation.

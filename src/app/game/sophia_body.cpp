@@ -29,17 +29,18 @@ void App::sophiaBodyTick(float dt, float dist, bool fire, bool night, bool agenc
     Behaviour& b = m_microBehaviours[size_t(m_sophiaMicro)];
     const bool clip = b.clip && b.clipActive;
     vf::game::SophAround at;
-    at.fire = fire;
+    at.fire = fire || sophiaSunning(); // (the sun warms her as well)
     at.night = night;
     at.wet = !g.state.has("sophia:dry");
     at.alone = dist > 8.f;
-    at.seated = sophiaLying() || g.sophiaFireSit || (clip && (b.clip->name == "sit" || b.clip->name == "bench"));
+    at.seated = sophiaLying() || sophiaSunning() || g.sophiaFireSit || (clip && (b.clip->name == "sit" || b.clip->name == "bench"));
     at.effort = b.state == Behaviour::State::Walk ? 1.f : 0.3f;
     vf::game::advanceSophiaBody(g.state.her, def, at, dt);
 
     const vf::game::SophNeedInput in = sophiaNeeds();
     m.careIn = std::max(0.f, m.careIn - dt);
     m.tellIn = std::max(0.f, m.tellIn - dt);
+    m.askedAgo += dt;
     for (auto& [id, wait] : m.careAgain)
         wait = std::max(0.f, wait - dt);
     // (over it by herself: should it come back, she says so again)
@@ -53,7 +54,7 @@ void App::sophiaBodyTick(float dt, float dist, bool fire, bool night, bool agenc
         return true;
     });
     const bool walking = b.state == Behaviour::State::Walk || std::abs(b.yawVel) > 0.25f;
-    const bool busy = g.inTalk() || g.staging || sophiaLying() || sophiaSwimming() || g.bedRise >= 0.f ||
+    const bool busy = g.inTalk() || g.staging || sophiaLying() || sophiaSwimming() || m.dressStage >= 3 || g.bedRise >= 0.f ||
                       m.bag.clip >= 0.f || g.sophiaBrings() || !g.worldReady ||
                       !g.state.has("done:sophia_talk") || !g.state.has("stood:" + m_sophiaFile);
     const bool stands = !busy && !walking && !m.working && !at.seated && !g.sitting &&
@@ -95,7 +96,13 @@ void App::sophiaBodyTick(float dt, float dist, bool fire, bool night, bool agenc
     std::sort(needs.begin(), needs.end());
     const bool tells = dist < kHears && g.audio.mixer()->speaking().empty();
     for (const auto& [bad, id] : needs) {
-        const vf::game::SophActionDef* a = vf::game::sophiaEase(g.data, g.state, in, id);
+        bool wait = false;
+        if (id == "thirsty" && sophiaThirsty(dist, tells, wait)) {
+            m.careIn = 5.f;
+            m.careAgain[id] = vf::game::kAskPatience;
+            return;
+        }
+        const vf::game::SophActionDef* a = wait ? nullptr : vf::game::sophiaEase(g.data, g.state, in, id);
         if (!a)
             continue;
         m.careIn = 5.f; // (another need may be worse by then; this one has had its turn)
@@ -112,6 +119,8 @@ void App::sophiaBodyTick(float dt, float dist, bool fire, bool night, bool agenc
     // then: despair or a cold night must not keep her from drinking.)
     for (const auto& [bad, id] : needs) {
         const std::string& without = def.states.at(id).without;
+        if (id == "thirsty" && vf::game::sophiaThirst(g.data, g.state, m.askedAgo) != vf::game::Thirst::Nothing)
+            continue; // (there is water, she only waits for the bottle)
         if (!tells || m.tellIn > 0.f || without.empty() || !m.toldWithout.insert(id).second)
             continue;
         m.tellIn = 20.f;
@@ -193,8 +202,8 @@ bool App::sophiaNear(float metres) const
 void App::sophiaBodyEase(const vf::game::SophActionDef& action)
 {
     vf::game::SophiaBody& her = m_game.state.her;
-    if (action.eases.count("thirsty") && m_game.state.drawWater(m_game.data))
-        her.water = 1.f;
+    if (action.eases.count("thirsty"))
+        sophiaDrinksThere();
     if (action.eases.count("hungry"))
         her.fed = 1.f;
 }
@@ -204,7 +213,7 @@ bool App::sophiaSharedDrink()
 {
     GameRuntime& g = m_game;
     if (!g.data.sophiaBody.enabled || m_sophiaMicro < 0 || size_t(m_sophiaMicro) >= m_microBehaviours.size() ||
-        !g.state.has("done:sophia_talk") || sophiaLying() || sophiaSwimming())
+        !g.state.has("done:sophia_talk") || sophiaLying() || sophiaSwimming() || sophiaSunning())
         return false;
     if (!sophiaNear(4.f) || g.state.her.water > 0.9f)
         return false;

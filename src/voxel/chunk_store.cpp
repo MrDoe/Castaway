@@ -86,6 +86,7 @@ void ChunkStore::clear()
 {
     m_chunks.clear();
     m_colTop.clear();
+    m_raised.clear();
     m_colMat.clear();
     m_dirty.clear();
     m_loaded = false;
@@ -145,6 +146,12 @@ void ChunkStore::adopt(const std::vector<std::unique_ptr<ChunkPool>>& pools,
         nBricks += c.bricks.size() / BRICK_WORDS;
         nBoxes += c.boxes.size();
     }
+    m_raised.assign(m_colTop.size(), 0);
+    for (size_t i = 0; i < m_colTop.size(); ++i)
+        if (m_colTop[i] >= 0) {
+            const StoreCell over = cellAt(int(i % size_t(m_latN)), m_colTop[i] + 1, int(i / size_t(m_latN)));
+            m_raised[i] = over.solid && !over.obj;
+        }
     m_loaded = true;
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)
@@ -276,6 +283,25 @@ StoreCell ChunkStore::cellAt(int x, int y, int z) const
         }
     }
     return out;
+}
+
+StoreCell ChunkStore::drawnAt(int x, int y, int z) const
+{
+    StoreCell c = cellAt(x, y, z);
+    if (!c.solid || c.obj || m_raised.empty() || !m_raised[size_t(z) * size_t(m_latN) + size_t(x)])
+        return c;
+    const StoreCell over = cellAt(x, y + 1, z);
+    if (!over.solid) {
+        if (cellAt(x, y - 1, z).solid) { // (one cell alone in the air stays)
+            c.solid = false;
+            c.sdfRaw = 1;
+        }
+    } else if (!over.obj && !cellAt(x, y + 2, z).solid) {
+        const int8_t raw = c.sdfRaw;
+        c = over;
+        c.sdfRaw = raw;
+    }
+    return c;
 }
 
 // Exact mirror of `cellAt(x,y,z).solid && cellAt(x,y,z).obj` for the live-edit

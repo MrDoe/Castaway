@@ -15,8 +15,10 @@ std::string regardFromWords(const SophRegardDef& def, const std::string& text);
 
 // The model's verdict and the plain reading together: unkind words and
 // compliments are what they are, whatever the model makes of them.
+// With `flags` (GameState::flags), a kind that no longer counts for her is plain talk
+// (SophRegardKind::until).
 std::string regardKind(const SophRegardDef& def, const std::string& verdict,
-                       const std::string& text);
+                       const std::string& text, const std::set<std::string>* flags = nullptr);
 
 // May she do this now? What answers unkindness (a reaction with a `he`: she walks
 // off) only when his words were that, or while she is cool towards him.
@@ -60,6 +62,7 @@ float regardNote(const SophRegardDef& def, SophiaRegard& regard, const std::stri
                  const std::string& words, float clock);
 
 // What she has noticed about him, for the model ("" before the first note).
-std::string regardWords(const SophRegardDef& def, const SophiaRegard& regard);
+std::string regardWords(const SophRegardDef& def, const SophiaRegard& regard,
+                        const std::set<std::string>* flags = nullptr);
 
 } // namespace vf::game

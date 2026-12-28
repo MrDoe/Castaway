@@ -1,5 +1,6 @@
 // glb_mesh.cpp - see glb_mesh.hpp.
 #include "voxel/glb_mesh.hpp"
+#include "voxel/neck.hpp"
 #include "voxel/parallel_for.hpp"
 
 #define CGLTF_IMPLEMENTATION
@@ -212,6 +213,14 @@ bool loadGlb(const std::string& path, GlbModel& out, std::string& err)
         for (cgltf_size pi = 0; pi < node.mesh->primitives_count; ++pi) {
             const cgltf_primitive& prim = node.mesh->primitives[pi];
             const cgltf_accessor* pos = attribute(prim, cgltf_attribute_type_position);
+            if (prim.type == cgltf_primitive_type_points && pos && part.name == "covered") {
+                for (cgltf_size v = 0; v < pos->count; ++v) {
+                    float p[3] = {};
+                    cgltf_accessor_read_float(pos, v, p, 3);
+                    out.covered.push_back(glm::vec3(placed * glm::vec4(p[0], p[1], p[2], 1.f)));
+                }
+                continue;
+            }
             if (prim.type != cgltf_primitive_type_triangles || !pos) {
                 out.warnings.push_back("a part that is not triangles was left out");
                 continue;
@@ -469,6 +478,36 @@ bool glbWithoutPart(const GlbModel& model, const std::string& part, GlbModel& ou
     }
     out = std::move(m);
     return true;
+}
+
+size_t glbCover(GlbModel& model, const std::vector<glm::vec3>& points, int bit)
+{
+    constexpr float near = 5e-5f; // m: the rounding of a file's skin matrices
+    std::vector<glm::vec3> sorted = points;
+    const auto byX = [](const glm::vec3& a, const glm::vec3& b) { return a.x < b.x; };
+    std::sort(sorted.begin(), sorted.end(), byX);
+    size_t found = 0;
+    for (GlbModel::Vertex& v : model.verts) {
+        auto it = std::lower_bound(sorted.begin(), sorted.end(), v.pos - glm::vec3(near), byX);
+        for (; it != sorted.end() && it->x <= v.pos.x + near; ++it)
+            if (glm::length(*it - v.pos) <= near) {
+                v.covered |= uint8_t(1u << bit);
+                ++found;
+                break;
+            }
+    }
+    return found;
+}
+
+std::vector<uint32_t> glbUncovered(const GlbModel& model, const std::vector<uint32_t>& indices, int bit)
+{
+    std::vector<uint32_t> out;
+    out.reserve(indices.size());
+    const auto covered = [&](uint32_t i) { return (model.verts[i].covered >> bit & 1u) != 0; };
+    for (size_t t = 0; t + 2 < indices.size(); t += 3)
+        if (!covered(indices[t]) && !covered(indices[t + 1]) && !covered(indices[t + 2]))
+            out.insert(out.end(), { indices[t], indices[t + 1], indices[t + 2] });
+    return out;
 }
 
 bool glbLooks(const GlbModel& model, const std::vector<std::string>& looks,
@@ -1013,6 +1052,53 @@ void bakeOcclusion(GlbModel& m)
 
 } // namespace
 
+bool makeGlbClothes(GlbModel model, float scale, const GlbActor& wearer, GlbActor& out)
+{
+    // Bone by bone, by name: she may have won some since the clothes were made
+    // (the fingers of her right hand did), and those move nothing of them.
+    const auto& hers = wearer.model.joints;
+    if (hers.empty() || model.joints.empty())
+        return false;
+    std::vector<uint16_t> to;
+    for (const GlbJoint& j : model.joints) {
+        const auto at = std::find_if(hers.begin(), hers.end(), [&](const GlbJoint& h) { return h.name == j.name; });
+        if (at == hers.end() || (at->parent < 0) != (j.parent < 0) ||
+            (j.parent >= 0 && (size_t(j.parent) >= model.joints.size() ||
+                               model.joints[size_t(j.parent)].name != hers[size_t(at->parent)].name)))
+            return false;
+        to.push_back(uint16_t(at - hers.begin()));
+    }
+    for (auto& v : model.verts)
+        for (size_t k = 0; k < v.joint.size(); ++k) {
+            if (v.joint[k] < to.size())
+                v.joint[k] = to[v.joint[k]];
+            else if (v.weight[k] > 0.f)
+                return false;
+            else
+                v.joint[k] = 0;
+        }
+    out = GlbActor {};
+    turn(model, glm::transpose(wearer.fileTurn) * glm::vec3(0.f, 0.f, 1.f));
+    model.lo = glm::vec3(std::numeric_limits<float>::max());
+    model.hi = -model.lo;
+    for (auto& v : model.verts) {
+        v.pos = (v.pos - wearer.origin) * scale;
+        v.smile *= scale;
+        model.lo = glm::min(model.lo, v.pos);
+        model.hi = glm::max(model.hi, v.pos);
+    }
+    model.joints = hers; // (already put down and turned with her)
+    if (wearer.rig.neck.ok)
+        evenNeck(model); // (the straps lie on skin that it moved)
+    bakeOcclusion(model);
+    out.model = std::move(model);
+    out.rig = wearer.rig;
+    out.boneOfJoint = wearer.boneOfJoint;
+    out.origin = wearer.origin;
+    out.fileTurn = wearer.fileTurn;
+    return true;
+}
+
 bool makeGlbActor(GlbModel model, float scale, GlbActor& out, std::string& err,
                   const glm::vec3* origin)
 {
@@ -1045,6 +1131,8 @@ bool makeGlbActor(GlbModel model, float scale, GlbActor& out, std::string& err,
         j.pos = (j.pos - corner) * scale;
     model.lo = (lo - corner) * scale;
     model.hi = (hi - corner) * scale;
+    if (chains.legs.size() == 2)
+        out.rig.neck = evenNeck(model);
     bakeOcclusion(model);
     out.model = std::move(model);
     const GlbModel& m = out.model;

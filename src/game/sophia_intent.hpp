@@ -86,6 +86,7 @@ struct SophNeedInput {
     glm::vec2 her { 0.f };     // where she stands now
     float idleSeconds = 0.f;   // how long she has had nothing to do
     bool cool = false;         // he hurt her and has not made up for it
+    bool willing = false;      // he asks her and she is in love with him: only a hurt holds her back
     std::vector<std::string> notYet; // done lately: she leaves these for now
 };
 
@@ -114,6 +115,18 @@ std::string sophiaWorst(const SophBodyDef& def, const SophNeedInput& in);
 const SophActionDef* sophiaEase(const GameData& data, const GameState& state,
                                 const SophNeedInput& in, const std::string& need);
 
+// Thirsty, with one bottle for the two of them: she drinks what is in the bottle she has
+// (Bottle), goes to the water and fills it there, or has it out of her hands (Barrel), asks
+// him for the bottle he has (Asks), waits for his answer (Waits), or cannot help it (Nothing).
+enum class Thirst { Nothing, Bottle, Barrel, Asks, Waits };
+constexpr float kAskPatience = 40.f; // s she waits for his answer,
+constexpr float kAskAgain = 180.f;   // and until she asks him once more
+Thirst sophiaThirst(const GameData& data, const GameState& state, float askedAgo);
+// She has the bottle and it is empty: she goes and fills it (the barrel's last she leaves to him).
+bool sophiaFillsBottle(const GameData& data, const GameState& state);
+// The action draws water and wants the bottle for it: the well is too deep for a hand.
+bool sophiaNeedsBottle(const SophActionDef& action, const GameData& data, const GameState& state);
+
 // Why she would rather not do this now, as a key of the action's `refuse`; ""
 // when she is willing (an action without `refuse` she always does).
 std::string sophiaUnwilling(const SophActionDef& action, const SophNeedInput& in);
@@ -121,8 +134,9 @@ std::string sophiaUnwilling(const SophActionDef& action, const SophNeedInput& in
 // What she says when one of its needs is missing and she takes nothing up
 // `instead`; "" when none is, or she has no word for it.
 std::string sophiaNotYet(const SophActionDef& action, const GameState& state);
-// Can he talk her out of this reason to refuse, as things stand?
-bool sophiaPersuadable(const SophActionDef& action, const GameState& state, const std::string& reason);
+// Can he talk her out of this reason to refuse, as things stand? `good`: with a good
+// reason he can, however well she likes him (givesReason).
+bool sophiaPersuadable(const SophActionDef& action, const GameState& state, const std::string& reason, bool good = false);
 
 std::vector<std::pair<std::string, float>>
 scoreSophiaActions(const GameData& data, const GameState& state, const SophNeedInput& in);

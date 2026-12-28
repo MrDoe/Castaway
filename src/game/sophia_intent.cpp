@@ -1,4 +1,5 @@
 #include "game/sophia_intent.hpp"
+#include "game/day_plan.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -328,6 +329,30 @@ const SophActionDef* sophiaEase(const GameData& data, const GameState& state,
     return best;
 }
 
+Thirst sophiaThirst(const GameData& data, const GameState& state, float askedAgo)
+{
+    if (state.bottleHers() && state.bottleFull)
+        return Thirst::Bottle;
+    const bool byHand = data.rain.enabled && state.rainLeft(data) > 0;
+    const bool there = state.waterThere(data) && !state.has("rain:last"); // (that one she leaves to him)
+    if (!state.hasBottle())
+        return there && (state.bottleHers() || byHand || !data.rain.enabled) ? Thirst::Barrel : Thirst::Nothing;
+    if (askedAgo > kAskAgain)
+        return Thirst::Asks;
+    return askedAgo > kAskPatience && there && byHand ? Thirst::Barrel : Thirst::Waits;
+}
+
+bool sophiaFillsBottle(const GameData& data, const GameState& state)
+{
+    return state.bottleHers() && !state.bottleFull && state.waterThere(data) && !state.has("rain:last");
+}
+
+bool sophiaNeedsBottle(const SophActionDef& action, const GameData& data, const GameState& state)
+{
+    return action.water || (action.eases.count("thirsty") && !action.here && data.rain.enabled &&
+                            state.rainLeft(data) < 1);
+}
+
 std::string sophiaUnwilling(const SophActionDef& action, const SophNeedInput& in)
 {
     const auto says = [&](const char* reason, bool holds) {
@@ -335,6 +360,8 @@ std::string sophiaUnwilling(const SophActionDef& action, const SophNeedInput& in
     };
     if (says("hurt", in.cool))
         return "hurt";
+    if (in.willing)
+        return {};
     if (says("night", in.night || in.clockHour < 5.5f || in.clockHour >= 20.f))
         return "night";
     if (says("again", std::find(in.notYet.begin(), in.notYet.end(), action.id) != in.notYet.end()))
@@ -363,11 +390,11 @@ std::string sophiaNotYet(const SophActionDef& action, const GameState& state)
     return {};
 }
 
-bool sophiaPersuadable(const SophActionDef& action, const GameState& state, const std::string& reason)
+bool sophiaPersuadable(const SophActionDef& action, const GameState& state, const std::string& reason, bool good)
 {
     return std::find(action.persuade.begin(), action.persuade.end(), reason) != action.persuade.end() &&
-           std::all_of(action.persuadeNeeds.begin(), action.persuadeNeeds.end(),
-                       [&](const std::string& f) { return state.has(f); });
+           (good || std::all_of(action.persuadeNeeds.begin(), action.persuadeNeeds.end(),
+                       [&](const std::string& f) { return state.has(f); }));
 }
 
 std::vector<std::pair<std::string, float>>
@@ -378,8 +405,9 @@ scoreSophiaActions(const GameData& data, const GameState& state, const SophNeedI
         if (!a.hasSpot || !sophiaActionAvailable(a, data, state) ||
             std::find(in.notYet.begin(), in.notYet.end(), a.id) != in.notYet.end() ||
             !sophiaUnwilling(a, in).empty() ||
-            // (his axe she takes only when he asks her for something with it)
-            (!a.uses.empty() && state.has("item:" + a.uses)))
+            // (his axe, or the bottle he has, she takes only when he asks her for something with it)
+            (!a.uses.empty() && state.has("item:" + a.uses)) ||
+            (state.hasBottle() && sophiaNeedsBottle(a, data, state)))
             continue;
         // the urgency of the need this action answers
         float u = 0.f;
@@ -388,10 +416,18 @@ scoreSophiaActions(const GameData& data, const GameState& state, const SophNeedI
             u = std::clamp(1.f - in.fireLeftFrac, 0.5f, 1.f);
         else if (c == "stones")
             u = 0.6f;
+        // a step of her own project: on the day it is planned for, and only then
+        const bool planned = std::find(state.sophiaPlan.todo.begin(), state.sophiaPlan.todo.end(), a.id) !=
+                                 state.sophiaPlan.todo.end() && state.sophiaPlan.day == state.nights;
+        if (projectOf(data, a.id)) {
+            if (!planned)
+                continue;
+            u = 0.65f;
+        }
         else if (c == "wood_low")
             u = std::clamp(1.f - in.woodFrac, 0.f, 1.f);
         else if (c == "water")
-            u = std::clamp(1.f - in.thirst, 0.f, 1.f);
+            u = a.water && sophiaFillsBottle(data, state) ? 1.f : std::clamp(1.f - in.thirst, 0.f, 1.f);
         else if (c == "food")
             u = std::clamp(1.f - in.hunger, 0.f, 1.f);
         if (!c.empty())
@@ -406,7 +442,7 @@ scoreSophiaActions(const GameData& data, const GameState& state, const SophNeedI
             u += 0.25f;
         if (in.tired > 0.75f && in.night && a.gotoSpot)
             u -= 0.2f; // too tired to wander; company and rest beat a walk
-        float score = u;
+        float score = planned && u > 0.f ? u + 0.1f : u; // (what she has set her mind on goes first)
         // the schedule: in her hours for it, and not out in the dark for nothing
         if (!a.hours.empty())
             score += inHoursWindow(a.hours, in.clockHour) ? 0.35f : -0.45f;

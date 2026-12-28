@@ -830,8 +830,8 @@ vec3 shadeMicroLit(int w, vec3 p, vec3 occlP, vec3 n, vec3 rd, vec3 alb, vec2 rr
     // the absorption below takes it down with the rest.)
     if (p.y < kWaterLevel && underWater(p.xz)) {
         const float uwDepth = kWaterLevel - p.y;
-        const float day = smoothstep(-0.10, 0.45, kSunDir.y);
-        const vec3 fill = vec3(0.10, 0.30, 0.36) * exp(-uwDepth * vec3(0.20, 0.07, 0.04)) * (0.12 + 0.88 * day);
+        const float day = seaDay(kSunDir.y);
+        const vec3 fill = vec3(0.10, 0.30, 0.36) * exp(-uwDepth * vec3(0.20, 0.07, 0.04)) * day;
         col += alb * fill * (0.55 + 0.45 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0)) * (0.45 + 0.55 * ao);
         // Near the eye the reef shows its own warm colours, as under a diver's lamp: the
         // water takes red first, and without this every coral close by was blue or green.

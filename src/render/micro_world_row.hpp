@@ -9,7 +9,7 @@ namespace vf {
 
 // Mirrors the std140 MicroWorld struct in micro_overlay.comp: geo, base, lo, hi
 // - four 16-byte slots per world. kMicroMaxWorlds is the shader's table size.
-// 256 rows are ~360 KB, past the 64 KB a uniform buffer may be limited to, so
+// 320 rows are ~1 MB, past the 64 KB a uniform buffer may be limited to, so
 // the table is a storage buffer; init() checks the device limit.
 inline constexpr int kMicroMaxWorlds = 320;
 // One bone: the segment it occupies, and its CHAINED transform - a rigid

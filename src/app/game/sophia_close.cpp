@@ -17,6 +17,8 @@ namespace {
 constexpr float kAskEvery = 20.f;  // s between two looks whether the chat is there
 constexpr float kFireSide = 3.5f;  // m from the fire: they are both by it
 constexpr float kGiveOver = 0.85f; // of a need: she wants no more
+constexpr float kSoreChatty = 0.3f; // a quarrel is not talked out: she says no more than this mood would
+constexpr float kBeside = 4.f;     // m from him: she is there with him
 
 } // namespace
 
@@ -80,11 +82,18 @@ void App::sophiaCloseTick()
     hold("together:fire", fire.enabled && g.state.fireBurns() &&
                               glm::distance(her, fire.pos) < kFireSide &&
                               glm::distance(g.player.pos, fire.pos) < kFireSide);
+    // with him: near enough for her hand, and on the same floor
+    const bool beside = g.state.has("done:sophia_talk") && !sophiaLying() && g.mind.dressStage < 0 &&
+                        glm::distance(her, g.player.pos + glm::vec3(0.f, 0.9f, 0.f)) < kBeside;
+    hold("sophia:beside", beside);
+    hold("love:beside", beside && g.state.has("love:inlove"));
+    hold("clock:dusk", g.data.clock.enabled && g.state.isDusk(g.data.clock));
     const vf::game::SophLeanDef& leans = g.data.sophiaLeans;
-    hold("trust:high", !leans.measure.empty() &&
-                           vf::game::regardLevel(g.data.sophiaChat.regard, g.state.regard, leans.measure) >= leans.at);
+    hold("trust:high", g.state.has("love:inlove") || (!leans.measure.empty() &&
+                           vf::game::regardLevel(g.data.sophiaChat.regard, g.state.regard, leans.measure) >= leans.at));
     const bool desperate = vf::game::sophiaState(g.data.sophiaBody, sophiaNeeds(), "desperate") > 0.f;
     hold("sophia:desperate", desperate);
+    hold("sophia:asks_bottle", g.state.hasBottle() && g.mind.askedAgo < vf::game::kAskPatience);
     // After the wreck she takes his arms as they are; once over that first despair,
     // for good, it wants a heart.
     if (!desperate && g.state.has("done:sophia_talk"))
@@ -94,7 +103,8 @@ void App::sophiaCloseTick()
 
 float App::sophiaChatty() const
 {
-    return vf::game::regardChatty(m_game.data.sophiaChat.regard, m_game.state.regard, m_game.state.her.spirit);
+    const float mood = vf::game::regardChatty(m_game.data.sophiaChat.regard, m_game.state.regard, m_game.state.her.spirit);
+    return sophiaSore() ? std::min(mood, kSoreChatty) : mood;
 }
 
 std::string App::sophiaChattyWords() const
@@ -103,7 +113,7 @@ std::string App::sophiaChattyWords() const
     const float chatty = sophiaChatty();
     const std::string& s = chatty > 0.65f ? t.chatty : t.quiet;
     // (hurt or in despair, other words say how she is)
-    return s.empty() || (chatty > 0.35f && chatty <= 0.65f) || sophiaCool() || m_game.state.has("sophia:desperate")
+    return s.empty() || (chatty > 0.35f && chatty <= 0.65f) || sophiaSore() || m_game.state.has("sophia:desperate")
                ? std::string()
                : " " + s;
 }
@@ -149,7 +159,7 @@ bool App::sophiaLeansOn()
     for (const std::string& n : g.data.sophiaLeans.needs)
         if (!g.state.has(n))
             return false;
-    if (sophiaCool())
+    if (sophiaSore())
         return false;
     gameStageStart(vf::game::StageKind::Arm, m_sophiaFile, m_sophiaMicro);
     g.armHers = true;
@@ -164,7 +174,7 @@ bool App::sophiaLeansOn()
 bool App::sophiaMayLie() const
 {
     const std::vector<std::string>& needs = m_game.data.sophiaLeans.lapNeeds;
-    return !needs.empty() && !sophiaCool() &&
+    return !needs.empty() && !sophiaSore() &&
            std::all_of(needs.begin(), needs.end(), [&](const std::string& n) { return m_game.state.has(n); });
 }
 
@@ -197,10 +207,15 @@ void App::sophiaRegardNote(const std::string& kind, const std::string& words)
     if (!def.kind(kind))
         return;
     const float worth = vf::game::regardNote(def, g.state.regard, kind, words, g.state.clock);
+    for (const vf::game::SophMomentDef& m : g.data.sophiaMoments)
+        if (m.regard == kind && words.size() > 2) // (the words stand in brackets)
+            sophiaMoment(m, words.substr(1, words.size() - 2));
     std::string all;
     for (const vf::game::SophMeasureDef& m : def.measures)
         all += " " + m.id + " " + std::to_string(int(vf::game::regardLevel(def, g.state.regard, m.id) + 0.5f)) + "%";
     spdlog::info("game: sophia's view: {} ({:+.1f}):{}", kind, worth, all);
+    if (kind != g.data.sophiaWill.quarrel.made)
+        sophiaQuarrelHears(kind, words);
 }
 
 // She answers him: what he said has come across to her as `verdict`.
@@ -208,8 +223,9 @@ void App::sophiaTalked(const std::string& his, const std::string& verdict, const
 {
     GameRuntime& g = m_game;
     const vf::game::SophRegardDef& def = g.data.sophiaChat.regard;
-    const std::string kind = vf::game::regardKind(def, verdict, his);
+    const std::string kind = vf::game::regardKind(def, verdict, his, &g.state.flags);
     sophiaRegardNote(kind, his);
+    sophiaLearns(his);
     float& spirit = g.state.her.spirit;
     if (const vf::game::SophRegardKind* k = def.kind(kind)) {
         const float worth = k->points.front();
@@ -248,7 +264,9 @@ bool App::sophiaTopicOpen(const vf::game::SophTopicDef& topic) const
     const vf::game::InteractDef* it = m_game.data.interactable(topic.id);
     return it && !topic.about.empty() && !state.has("done:" + topic.id) &&
            std::all_of(it->needs.begin(), it->needs.end(),
-                       [&](const std::string& f) { return state.has(f); });
+                       [&](const std::string& f) { return state.has(f); }) &&
+           std::none_of(it->unless.begin(), it->unless.end(),
+                        [&](const std::string& f) { return state.has(f); });
 }
 
 // Told to the model with every sentence of his: what she could bring up, and what
@@ -274,8 +292,10 @@ std::string App::sophiaChatNotes() const
         for (const vf::game::SophActionDef& a : g.data.sophiaActions)
             if (a.id == no)
                 s += " A moment ago you said no when he asked you to do this: " + a.hint +
-                     ". If he coaxes you nicely or makes you laugh you may give in and do it (action " + a.id +
-                     "); if he only pushes, stay with your no.";
+                     (!vf::game::sophiaPersuadable(a, g.state, vf::game::sophiaUnwilling(a, sophiaAsked()))
+                          ? std::string(". A good reason would change your mind; that he only asks again does not.")
+                          : ". If he coaxes you nicely or makes you laugh you may give in and do it (action " + a.id +
+                                "); if he only pushes, stay with your no.");
     return s;
 }
 
@@ -302,6 +322,10 @@ void App::gameGive(const std::string& id)
     const vf::game::SophGiveDef* v = gameGiveDef(id);
     if (!v)
         return;
+    if (id == "bottle") { // the one there is
+        gameGiveBottle(*v);
+        return;
+    }
     const vf::game::SophiaBody& her = g.state.her;
     const float* level = v->eases == "hungry"    ? &her.fed
                          : v->eases == "thirsty" ? &her.water
@@ -310,9 +334,7 @@ void App::gameGive(const std::string& id)
     const vf::game::FireDef& fire = g.data.fire;
     const bool atFire = fire.enabled && g.state.fireBurns() &&
                         glm::distance(g.player.pos, fire.pos) <= fire.radius + 1.2f;
-    const bool ready = id == "bottle" ? g.state.bottleFull
-                       : item->meal   ? (item->cook ? atFire && g.state.canRoast(g.data) : g.state.can("pick"))
-                                      : true;
+    const bool ready = !item->meal || (item->cook ? atFire && g.state.canRoast(g.data) : g.state.can("pick"));
     if (!ready && !v->unready.empty()) {
         if (item->meal && item->cook && atFire && !fire.roast.missing.empty())
             gameMessage(fire.roast.missing); // (no stick to hold it with)
@@ -359,13 +381,7 @@ void App::gameGiven(const vf::game::SophGiveDef& given, const std::string& id)
     sophiaRegardNote("gift", "(" + item->name + ")");
     g.audio.play("pickup");
     // on her feet and free she has it there and then
-    if (const std::string before = g.mind.order;
-        !v->action.empty() && !g.staging && !g.sophiaFireSit && !g.sitting && !sheSitsOnLog() &&
-        (before == "none" || before == "follow" || before == "stay")) {
-        sophiaOrder(v->action);
-        if (g.mind.order == v->action && before != "none")
-            g.mind.careThen = before;
-    }
+    sophiaDoesNow(v->action);
     gameSyncProps();
     gameSave();
 }

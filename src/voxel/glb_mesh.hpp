@@ -58,6 +58,7 @@ struct GlbModel {
         bool shell = false; // a hair shell (its part's name has "hair"): its edge frays (fringe pass)
         glm::vec3 smile { 0.f }; // _SMX/_SMY/_SMZ: where it moves at a full smile, her lips together (m)
         float part = 0.f;        // _HAIR below 0: how far up (+) or down (-) it goes as they part (m)
+        uint8_t covered = 0;     // bit k: the k-th outfit lies in its place (glbCover)
         float lip = 0.f;         // _SMW: shade of the skin at a full smile (folds - / cheeks +), a log
     };
     std::vector<Vertex> verts;
@@ -88,6 +89,9 @@ struct GlbModel {
         uint32_t firstVert = 0, vertCount = 0;
     };
     std::vector<Part> parts;
+    // An OUTFIT's file: the points (a mesh of single points in a node named
+    // "covered") of the figure it is worn by whose surface it takes the place of.
+    std::vector<glm::vec3> covered;
     std::vector<std::string> warnings;
     glm::vec3 lo { 0.f }, hi { 0.f };
 };
@@ -105,6 +109,13 @@ bool glbWithoutPart(const GlbModel& model, const std::string& part, GlbModel& ou
 // model without the parts named by the other looks only.
 bool glbLooks(const GlbModel& model, const std::vector<std::string>& looks,
               std::vector<GlbModel>& out, std::string& err);
+
+// Marks the vertices of `model` that lie on `points` (both as their files have
+// them) as covered by outfit `bit` (0..7); how many there are.
+size_t glbCover(GlbModel& model, const std::vector<glm::vec3>& points, int bit);
+
+// The model's triangles without those that touch a vertex outfit `bit` covers.
+std::vector<uint32_t> glbUncovered(const GlbModel& model, const std::vector<uint32_t>& indices, int bit);
 
 // The cells of a lattice (its corner at the model's origin) whose middle lies within a
 // cell of one of the model's triangles: what stops a body in a model one can get into.
@@ -167,6 +178,12 @@ struct GlbActor {
 // (a second look of the same figure, which must lie on the first).
 bool makeGlbActor(GlbModel model, float scale, GlbActor& out, std::string& err,
                   const glm::vec3* origin = nullptr);
+
+// Clothes on `wearer` (made at the same `scale`): put down and turned as that
+// figure is and moved by ITS bones, which cannot be read off a file without her
+// head and hands. Joints are matched by name; she may have more. False when the
+// file has one that she has not, or one that hangs elsewhere.
+bool makeGlbClothes(GlbModel model, float scale, const GlbActor& wearer, GlbActor& out);
 
 // The actor's vertices at `offset` (the layer's min corner in the world).
 // `weathered` (0..1, default 0 = byte-identical to the unweathered call)

@@ -147,15 +147,17 @@ void App::gameSave()
     }
     // Her long-lived order survives a save/load; one-shot calls (come, kiss)
     // and the seat helper do not.
-    // (nor a swim: she is back on the beach when it is loaded).
+    // (nor a swim or her towel: she is back on the beach when it is loaded).
     const std::string& ord = g.mind.order;
     const bool swims = std::any_of(g.data.sophiaActions.begin(), g.data.sophiaActions.end(),
-                                   [&](const auto& a) { return a.id == ord && !a.swim.empty(); });
+                                   [&](const auto& a) { return a.id == ord && (!a.swim.empty() || !a.sun.towel.empty()); });
     g.state.sophiaOrder =
         (swims || ord == "none" || ord == "come" || ord == "kiss" || ord == "sit_by_fire" ||
          ord == "tour") ? std::string()
                                                                                  : ord;
     vf::game::saveGame(g.saveDir, g.state);
+    if (g.settings.timeOfDay >= 0.f) // (it has run on since it was picked)
+        vf::game::saveSettings(g.settingsFile, g.settings);
     g.autosaveIn = kAutosaveEvery;
 }
 

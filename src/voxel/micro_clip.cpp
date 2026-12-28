@@ -164,6 +164,8 @@ bool parseMicroClip(const std::string& text, MicroClip& out)
             if (!j.num(out.madeAt)) return false;
         } else if (k == "ownHead") {
             if (!j.boolean(out.ownHead)) return false;
+        } else if (k == "trueNeck") {
+            if (!j.boolean(out.trueNeck)) return false;
         } else if (k == "body" && j.eat('[')) {
             while (j.peek('{')) {
                 BodyKey bk;
@@ -280,6 +282,8 @@ std::string serializeMicroClip(const MicroClip& clip)
         o << "  \"madeAt\": " << clip.madeAt << ",\n";
     if (clip.ownHead)
         o << "  \"ownHead\": true,\n";
+    if (clip.trueNeck)
+        o << "  \"trueNeck\": true,\n";
 
     o << "  \"body\": [";
     for (size_t i = 0; i < clip.body.size(); ++i) {

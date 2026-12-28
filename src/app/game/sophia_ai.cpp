@@ -69,7 +69,8 @@ std::string App::sophiaSteerState(bool forChoice)
     s += "Player thirst " + std::string(band(g.state.thirst)) + ", hunger " +
          band(g.state.hunger) + ". ";
     s += !g.state.has("item:bottle") && g.data.rain.enabled ? "He has no bottle. "
-        : g.state.bottleFull                                ? "His bottle is full. " : "His bottle is empty. ";
+        : std::string("There is one bottle for the two of them. ") + (g.state.bottleHers() ? "She has it now, " : "He has it now, ") +
+              (g.state.bottleFull ? "full. " : "empty. ");
     if (g.data.rain.enabled)
         s += (g.state.rainLeft(g.data) > 0 ? g.data.rain.holds
               : g.state.waterThere(g.data) ? g.data.rain.well : g.data.rain.dry) + " ";
@@ -134,6 +135,10 @@ std::string App::sophiaSteerState(bool forChoice)
         if (dy > 1.0f)
             s += " and on another level";
         s += ".";
+        if (sophiaSunning())
+            s += " She lies on her towel on the beach in her bikini" + sophiaSunWords() + ".";
+        else if (g.towelsSpread && g.state.has("beach:towel"))
+            s += " He has spread their two towels side by side on the beach, one for her and one for himself.";
         if (g.sophiaFireSit || sheSitsOnLog())
             s += heSitsOnLog() ? " She is sitting on the log by the fire beside him."
                                : " She is sitting on the log by the fire.";
@@ -157,6 +162,8 @@ std::string App::sophiaSteerState(bool forChoice)
                      ? "sitting by the fire; she lies on the log with her head on his lap, his hand on her shoulder, and is happy there"
                  : g.armHold && g.sitting ? "sitting by the fire with his arm round her; she leans on his shoulder and likes it there"
                                         : "close with her, in the moment";
+        else if (gameLies())
+            s += "lying on his own towel on the beach, close beside hers";
         else if (g.sitting)
             s += (g.sophiaFireSit || (sheSitsOnLog() && heSitsOnLog())) ? "sitting close with her by the fire"
                                  : "sitting by the fire, apart from her";

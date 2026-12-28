@@ -73,6 +73,29 @@ vec3 blinkLid(vec3 p, vec3 C, vec3 inward, float mm, float lid, inout vec3 n)
     return C + q * mm;
 }
 
+// The hair of one who lies (rest frame of her head: C its joint, R its size): each lock
+// hangs from where it leaves her head along `down`, and what is longer than the way to the
+// ground (`floorAt` from C) lies spread out on it. What fell over her shoulders goes behind.
+vec3 hairLies(vec3 p, vec3 C, float R, vec3 down, float floorAt)
+{
+    const float len = max(C.y - 0.2 * R - p.y, 0.0);
+    vec3 q = p - C;
+    q.y += len;
+    const float below = smoothstep(0.0, R, len);
+    q.z = mix(q.z, 0.4 * q.z - 0.55 * R, below);
+    q.x *= 1.0 - 0.25 * below;
+    // (the upper lock lies on the lower one)
+    const float ground = floorAt - 0.02 - 0.12 * clamp(q.z + R, 0.0, 2.0 * R);
+    q += down * len;
+    const float over = max(dot(q, down) - ground, 0.0);
+    if (over > 0.0 && len > 0.0) {
+        vec3 way = vec3(q.x * 2.2 / R, 0.7, 0.0);
+        way -= down * dot(way, down);
+        q += normalize(way) * (0.75 * min(over, len)) - down * over;
+    }
+    return C + q;
+}
+
 // GlbGpuVertex
 layout(location = 0) in vec3 aPos;    // rest, in the rig's frame (m)
 layout(location = 1) in vec4 aNormal; // snorm; w = ambient occlusion
@@ -124,6 +147,8 @@ void main()
     vHemi = uFace[w * kFaceRows + 7].yzw;
     vec3 restN = aNormal.xyz;
     mat3 eyeTurn = mat3(1.0);
+    float hairShare = 0.0; // how far her hair goes with her head alone
+    const int headBone = int(uFace[w * kFaceRows + 6].y);
     // Reference projection in REST space: the photographs are aligned with
     // the bind pose, so the picture's homogeneous coordinates come from aPos
     // (the untouched rest vertex) - pose, freeze and world placement do not
@@ -227,7 +252,12 @@ void main()
         }
         // Hair wind: verts in the head shell (below/behind the crown, face
         // front spared) ride gusts by their length below the crown.
-        if (windV.w > 2.5) { // her head lies aside: xyz = how the way down has turned in its frame
+        if (windV.w > 3.5) { // she lies: xyz = the way down in her head's frame
+            if (aFace.w > 0.2) {
+                hairShare = clamp(length(windV.xyz), 0.0, 1.0);
+                restPos = mix(restPos, hairLies(restPos, headV.xyz, headV.w, windV.xyz / max(hairShare, 1e-4), windV.w - 4.0), hairShare);
+            }
+        } else if (windV.w > 2.5) { // her head lies aside: xyz = how the way down has turned in its frame
             if (aFace.w > 0.2) // (hair only: each lock turns about where it leaves her head)
                 restPos += windV.xyz * max(headV.y - 0.2 * headV.w - restPos.y, 0.0);
         } else if (headV.w > 0.0 && windV.w > 0.0 && eyeLR > 0.0 && eyeRR > 0.0) {
@@ -276,6 +306,10 @@ void main()
             n += microDirRebone(w, eyeTurn * restN, int(aBone[i])) * k;
             tan3 += microDirRebone(w, aTangent.xyz, int(aBone[i])) * k;
         }
+        if (hairShare > 0.0) {
+            p = mix(p, microRebone(w, restPos, headBone), hairShare);
+            n = mix(n, microDirRebone(w, aNormal.xyz, headBone), hairShare);
+        }
         if (dot(tan3, tan3) < 1e-8)
             tan3 = aTangent.xyz;
     }
@@ -288,6 +322,8 @@ void main()
             for (int i = 0; i < 4; ++i)
                 if (aWeight[i] > 0.0)
                     q += reboneBefore(w, restPos, int(aBone[i])) * (aWeight[i] / sum);
+            if (hairShare > 0.0)
+                q = mix(q, reboneBefore(w, restPos, headBone), hairShare);
         }
         vBefore = shadeFromBakedBefore(w, q) - vWorld;
     }

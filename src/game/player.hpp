@@ -74,6 +74,19 @@ struct Player {
     float lift = 0.f;
     float liftSpeed = 0.f;
     void settleView() { lift = liftSpeed = 0.f; } // after a teleport
+    // The collision stands on whole voxels, up to 15 cm above the ground one sees:
+    // body and eyes both go down onto that ground (metres; < 0 not known yet).
+    float sunk = -1.f;
+    float down() const { return std::max(sunk, 0.f); }
+    // `drop`: from the collision's feet to the ground drawn there. In the air he keeps
+    // what he had; hanging on something or swimming there is no ground to stand on.
+    void sink(float drop, float dt)
+    {
+        if (!onGround && !climbing && !onTrunk && !inWater)
+            return;
+        const float to = onGround ? drop : 0.f;
+        sunk = sunk < 0.f ? to : sunk + (to - sunk) * std::min(1.f, dt * 10.f);
+    }
 
     void step(const vf::voxel::SolidTest& solid, const PlayerInput& in,
               const PlayerParams& p, float dt);
@@ -83,7 +96,7 @@ struct Player {
                    const PlayerInput& in, const PlayerParams& p, float dt);
     glm::vec3 eyePos(const PlayerParams& p) const
     {
-        return pos + glm::vec3(0.f, p.eye + lift, 0.f);
+        return pos + glm::vec3(0.f, p.eye + lift - down(), 0.f);
     }
     // Lift a body that starts inside geometry straight up until it is free.
     // False when no free spot exists within `maxRise` metres.
@@ -126,6 +139,16 @@ inline constexpr float kArmLean = 0.24f;
 
 // Seated, his eyes stand this far before his neck (m), whichever way he looks.
 inline constexpr float kNeckToEyes = 0.20f;
+
+// Where his eyes stand before his neck as he sits and looks along `yaw`.
+// `toHer`: the way (flat, of length 1) to the one who sits close beside him, or zero.
+inline glm::vec3 seatedEyes(float yaw, const glm::vec3& toHer)
+{
+    // (turned to her he leans back: before his neck his eyes were in her face)
+    constexpr float kLeansBack = 0.10f;
+    const glm::vec3 ahead(std::cos(yaw), 0.f, std::sin(yaw));
+    return kNeckToEyes * ahead - (kNeckToEyes + kLeansBack) * std::max(0.f, glm::dot(ahead, toHer)) * toHer;
+}
 
 // Seated on the ground his shoulders are close under his eyes. Looking steeply
 // down beside himself he leans his head out over them, or the view would stand
@@ -262,15 +285,16 @@ inline KissShot kissShotPose(float u, const glm::vec3& fromPos, float fromYaw, f
         s.smile = 0.7f * during(0.10f, 0.30f, 0.86f, 1.f);
         if (seated) { // side by side: he stays where he sits, and sees her and the fire
             // (his head gives way to hers a little)
-            const glm::vec3 neck = fromPos - kNeckToEyes * glm::vec3(std::cos(fromYaw), 0.f, std::sin(fromYaw));
-            const glm::vec3 off(neck.x - eyes.x, 0.f, neck.z - eyes.z);
+            const glm::vec3 off(fromPos.x - eyes.x, 0.f, fromPos.z - eyes.z);
             const glm::vec3 away = left * (glm::dot(off, left) > 0.f ? 1.f : -1.f);
+            const glm::vec3 neck = fromPos - seatedEyes(fromYaw, -away);
             // down at her, and at their hands on his knee
             aim = glm::mix(eyes, neck + toEnd * 0.65f - glm::vec3(0.f, 0.62f, 0.f), 0.55f);
             // (`lap`: her head lies on his lap, and he looks down at her face)
             aim = glm::mix(aim, eyes, std::clamp(lap, 0.f, 1.f));
             const glm::vec3 to(aim.x - neck.x, 0.f, aim.z - neck.z);
-            endPos = neck + kNeckToEyes * glm::normalize(to + 1e-4f * toEnd) + away * 0.05f +
+            const glm::vec3 way = glm::normalize(to + 1e-4f * toEnd);
+            endPos = neck + seatedEyes(std::atan2(way.z, way.x), -away) + away * 0.05f +
                      glm::vec3(0.f, 0.03f, 0.f) +
                      std::clamp(lap, 0.f, 1.f) * (0.26f * toEnd - glm::vec3(0.f, 0.05f, 0.f)); // (bent over her, past his own collar)
             // her eyes close as she lies there, and she smiles to herself

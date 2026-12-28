@@ -84,16 +84,19 @@ void MicroSvoPass::destroySsbo(Ssbo& s)
 // blits when the format allows linear filtering, one level otherwise).
 bool MicroSvoPass::uploadGlbTexture(const voxel::GlbTexture& tex, bool srgb, Image3D& out)
 {
-    if (!m_ctx)
-        return false;
-    destroyImage3D(*m_ctx, out);
+    return m_ctx && uploadTexture(*m_ctx, tex, srgb, out);
+}
+
+bool MicroSvoPass::uploadTexture(const Context& ctx, const voxel::GlbTexture& tex, bool srgb, Image3D& out)
+{
+    destroyImage3D(ctx, out);
     out = {};
     if (tex.width <= 0 || tex.height <= 0 ||
         tex.rgba.size() < size_t(tex.width) * size_t(tex.height) * 4)
         return false;
     const VkFormat fmt = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
     VkFormatProperties fp {};
-    vkGetPhysicalDeviceFormatProperties(m_ctx->physicalDevice(), fmt, &fp);
+    vkGetPhysicalDeviceFormatProperties(ctx.physicalDevice(), fmt, &fp);
     const VkFormatFeatureFlags blitFeatures =
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT |
         VK_FORMAT_FEATURE_BLIT_DST_BIT;
@@ -102,29 +105,29 @@ bool MicroSvoPass::uploadGlbTexture(const voxel::GlbTexture& tex, bool srgb, Ima
     if (blit)
         for (uint32_t v = uint32_t(std::max(tex.width, tex.height)); v > 1; v >>= 1)
             ++levels;
-    out = makeTexture2DArray(*m_ctx, uint32_t(tex.width), uint32_t(tex.height), 1, levels, fmt,
+    out = makeTexture2DArray(ctx, uint32_t(tex.width), uint32_t(tex.height), 1, levels, fmt,
                              VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (!out.img)
         return false;
     // sampler2D wants a plain 2D view over the whole chain, not the array view.
-    vkDestroyImageView(m_ctx->device(), out.view, nullptr);
+    vkDestroyImageView(ctx.device(), out.view, nullptr);
     VkImageViewCreateInfo vi { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
     vi.image = out.img;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = fmt;
     vi.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1 };
-    if (vkCreateImageView(m_ctx->device(), &vi, nullptr, &out.view) != VK_SUCCESS) {
-        destroyImage3D(*m_ctx, out);
+    if (vkCreateImageView(ctx.device(), &vi, nullptr, &out.view) != VK_SUCCESS) {
+        destroyImage3D(ctx, out);
         return false;
     }
-    if (!uploadToImage3D(*m_ctx, out, tex.rgba.data(),
+    if (!uploadToImage3D(ctx, out, tex.rgba.data(),
                          size_t(tex.width) * size_t(tex.height) * 4))
         return false;
     if (levels <= 1)
         return true;
     const uint32_t w = uint32_t(tex.width), h = uint32_t(tex.height);
-    const bool ok = m_ctx->immediateSubmit([&](VkCommandBuffer cmd) {
+    const bool ok = ctx.immediateSubmit([&](VkCommandBuffer cmd) {
         auto trans = [&](uint32_t level, VkImageLayout from, VkImageLayout to,
                          VkPipelineStageFlags2 ss, VkAccessFlags2 sa, VkPipelineStageFlags2 ds,
                          VkAccessFlags2 da) {
@@ -747,7 +750,48 @@ void MicroSvoPass::setGlbMeshes(const std::vector<GlbUpload>& meshes)
         }
         if (g.variant >= 0 && size_t(g.variant) < w.variantSets.size())
             w.texSet = w.variantSets[size_t(g.variant)];
+        w.variant = g.variant;
+        for (const GlbUpload::Outfit& o : g.outfits) {
+            GlbWorld::Dressed d;
+            for (const auto& [variant, colour] : o.shows)
+                d.variants.push_back(variant);
+            for (size_t k = 0; k < o.left.size() && k <= w.looks.size(); ++k) {
+                d.runs.push_back({ k == 0 ? w.vertexBase : w.looks[k - 1].vertexBase, uint32_t(indices.size()),
+                                   uint32_t(o.left[k].size()), 0 });
+                indices.insert(indices.end(), o.left[k].begin(), o.left[k].end());
+            }
+            w.dressed.push_back(std::move(d));
+        }
         m_glbWorlds.push_back(w);
+        for (const GlbUpload::Outfit& o : g.outfits) {
+            if (o.shows.empty())
+                continue;
+            GlbWorld c {};
+            c.world = uint32_t(g.world);
+            add(o.verts, o.indices, o.shows.front().second.get(), o.normal.get(), o.orm.get(), c.vertexBase, c.indexBase,
+                c.indexCount, c.texSet);
+            c.standardSet = c.texSet;
+            c.variant = g.variant;
+            // the same clothes in other colours: only that picture is another
+            const VkImageView nrm = m_glbTexRes.back().normal.view ? m_glbTexRes.back().normal.view : m_glbDummyNormal.view;
+            const VkImageView orm = m_glbTexRes.back().orm.view ? m_glbTexRes.back().orm.view : m_glbDummyOrm.view;
+            for (const auto& [variant, colour] : o.shows) {
+                c.wornWith.push_back(variant);
+                if (variant < 0 || !colour || colour == o.shows.front().second)
+                    continue;
+                GlbTexRes res;
+                if (uploadGlbTexture(*colour, true, res.albedo))
+                    res.set = makeGlbTexSet(res.albedo.view, nrm, orm);
+                if (res.set) {
+                    c.variantSets.resize(std::max(c.variantSets.size(), size_t(variant) + 1), c.standardSet);
+                    c.variantSets[size_t(variant)] = res.set;
+                }
+                m_glbTexRes.push_back(std::move(res));
+            }
+            if (c.variant >= 0 && size_t(c.variant) < c.variantSets.size())
+                c.texSet = c.variantSets[size_t(c.variant)];
+            m_glbWorlds.push_back(c);
+        }
     }
     if (m_glbWorlds.empty())
         return;
@@ -798,10 +842,12 @@ void MicroSvoPass::setGlbLook(size_t world, int look)
 void MicroSvoPass::setGlbVariant(size_t world, int variant)
 {
     for (GlbWorld& g : m_glbWorlds)
-        if (g.world == uint32_t(world))
+        if (g.world == uint32_t(world)) {
+            g.variant = variant;
             g.texSet = variant >= 0 && size_t(variant) < g.variantSets.size()
                            ? g.variantSets[size_t(variant)]
                            : g.standardSet;
+        }
 }
 
 void MicroSvoPass::setFaceSmile(size_t world, float smile)
@@ -837,6 +883,14 @@ void MicroSvoPass::setFaceWind(size_t world, glm::vec4 wind)
         return;
     auto* face = static_cast<glm::vec4*>(m_faceTable.mapped);
     face[world * kFaceRows + 4] = wind;
+}
+
+void MicroSvoPass::setFaceHair(size_t world, int head, glm::vec3 down, float floorAt)
+{
+    if (!m_faceTable.mapped || world >= size_t(kMicroMaxWorlds))
+        return;
+    static_cast<glm::vec4*>(m_faceTable.mapped)[world * kFaceRows + 6].y = float(head);
+    setFaceWind(world, glm::vec4(down, 4.f + std::max(floorAt, 0.f)));
 }
 
 void MicroSvoPass::setHairSwing(size_t world, glm::vec4 swing)
@@ -1837,6 +1891,14 @@ MicroSvoPass::GlbWorld MicroSvoPass::lookOf(GlbWorld g)
         g.unseenCount = run.unseenCount;
         g.flameCount = g.mirrorCount = 0;
     }
+    for (const GlbWorld::Dressed& d : g.dressed)
+        if (std::find(d.variants.begin(), d.variants.end(), g.variant) != d.variants.end() && size_t(g.look) < d.runs.size()) {
+            const GlbWorld::Run& run = d.runs[size_t(g.look)];
+            g.vertexBase = run.vertexBase;
+            g.indexBase = run.indexBase;
+            g.indexCount = run.indexCount;
+            g.unseenCount = g.flameCount = g.mirrorCount = 0;
+        }
     return g;
 }
 
@@ -1929,7 +1991,7 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
             const float radius = 0.5f * glm::length(mx - mn) + 0.30f;
             if (m_mirrorNow >= 0 && r.bones[0] > 0.5f)
                 for (const GlbWorld& g : m_glbWorlds)
-                    if (g.world == uint32_t(i))
+                    if (g.world == uint32_t(i) && g.worn())
                         posedNear.push_back({ lookOf(g), { c, radius, true } });
             if (zc < -radius)
                 continue; // fully behind the camera
@@ -1939,7 +2001,7 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
             // the horizon below, and draws inside the rectangle of those worlds.
             const bool inView = ballInView(c, radius);
             for (const GlbWorld& g : m_glbWorlds)
-                if (inView && g.world == uint32_t(i)) {
+                if (inView && g.world == uint32_t(i) && g.worn()) {
                     glbDraws.push_back(lookOf(g));
                     glbSpheres.push_back({ c, radius, r.bones[0] > 0.5f });
                 }
@@ -2173,6 +2235,9 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
                     posedNear.push_back({ glbDraws[k], glbSpheres[k] });
             if (m_glbShadowPipeline && m_ownShadow.img && !ownShadowOff)
                 for (size_t k = 0; k < posedNear.size(); ++k) {
+                    // (a figure and its clothes stand one after the other: one tile for both)
+                    if (k > 0 && posedNear[k - 1].first.world == posedNear[k].first.world)
+                        continue;
                     const GlbSphere& b = posedNear[k].second;
                     const float dist = glm::length(b.c - eye);
                     // (beyond a few metres the shadow of a strand is under a pixel)
@@ -2242,7 +2307,10 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
                     RaymarchPush mp = push;
                     mp.b.z = float(g.world);
                     vkCmdPushConstants(cmd, m_layout, kSharedPushStages, 0, sizeof(mp), &mp);
-                    vkCmdDrawIndexed(cmd, g.indexCount, 1, g.indexBase, int32_t(g.vertexBase), 0);
+                    for (size_t k = near[t].second; k < posedNear.size() && posedNear[k].first.world == g.world; ++k) {
+                        const GlbWorld& piece = posedNear[k].first;
+                        vkCmdDrawIndexed(cmd, piece.indexCount, 1, piece.indexBase, int32_t(piece.vertexBase), 0);
+                    }
                 }
                 vkCmdEndRendering(cmd);
                 barrier(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,

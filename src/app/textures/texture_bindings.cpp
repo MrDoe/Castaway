@@ -112,7 +112,7 @@ int App::grassCardLayerAt(float x, float z, int /*hintMat*/,
     // The live TERRAIN cell is the source of the material and the root height:
     // paint it grass and grass grows, paint it away and it disappears.
     for (int y = top; y >= 0; --y) {
-        const auto cell = store.cellAt(lx, y, lz);
+        const auto cell = store.drawnAt(lx, y, lz);
         if (!cell.solid || cell.obj)
             continue;
         outMaterial = cell.mat;

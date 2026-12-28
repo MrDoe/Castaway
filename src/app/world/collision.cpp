@@ -432,6 +432,11 @@ bool App::footprintBlockedBand(int index, glm::vec3 offset, float radiusOverride
         }
     }
 
+    // His own body model: he was tested above. Its arms stand off at rest, and
+    // they kept her a step behind him when she was to walk at his side.
+    const auto hisBody = [&](size_t j) {
+        return navBody && m_microOccluders[j].layerFile == "../../assets/models/player_body.glb";
+    };
     bool traceWorldHit = false;
     glm::vec3 worldHitPoint { 0.f };
     glm::ivec3 worldHitCell { 0 };
@@ -460,7 +465,7 @@ bool App::footprintBlockedBand(int index, glm::vec3 offset, float radiusOverride
         const int n = filter ? candN : int(m_microFields.size());
         for (int t = 0; t < n; ++t) {
             const size_t j = filter ? cand[size_t(t)] : size_t(t);
-            if (int(j) == index || m_microFields[j].size3() == 0)
+            if (int(j) == index || m_microFields[j].size3() == 0 || hisBody(j))
                 continue;
             if (microFieldSolidAt(j, p)) {
                 if (why)

@@ -137,7 +137,7 @@ add_library(vf_core STATIC src/core/camera.cpp
                           src/voxel/live_editor.cpp
                           src/voxel/surfelize.cpp
                           src/voxel/micro_field.cpp src/voxel/micro_svo.cpp
-                          src/voxel/micro_behaviour.cpp src/voxel/micro_rig.cpp src/voxel/arm_reach.cpp src/voxel/body_shape.cpp
+                          src/voxel/micro_behaviour.cpp src/voxel/micro_rig.cpp src/voxel/arm_reach.cpp src/voxel/body_shape.cpp src/voxel/neck.cpp
                           src/voxel/micro_clip.cpp
                           src/voxel/micro_mesh.cpp
                           src/voxel/mesh_lod.cpp
@@ -162,7 +162,9 @@ add_library(vf_game STATIC src/game/json.cpp
                           src/game/player.cpp
                           src/game/game_state.cpp src/game/dig.cpp src/game/settings.cpp
                           src/game/well.cpp src/game/gamepad.cpp src/game/sophia_intent.cpp
-                          src/game/sophia_regard.cpp src/game/talk.cpp src/game/memory.cpp src/game/gesture.cpp
+                          src/game/sophia_regard.cpp src/game/talk.cpp src/game/day_plan.cpp
+                          src/game/own_will.cpp src/game/timing.cpp
+    src/game/memory.cpp src/game/gesture.cpp src/game/hand_in_hand.cpp
                           src/game/walk_path.cpp
                           src/audio/synth.cpp src/audio/clip.cpp
                           src/audio/mixer.cpp src/audio/spatial.cpp src/audio/room.cpp
@@ -261,7 +263,7 @@ foreach(src_file ${VF_SHADER_SRCS})
     set(out_file ${CMAKE_CURRENT_BINARY_DIR}/shaders/${name}.spv)
     add_custom_command(OUTPUT ${out_file}
         COMMAND ${GLSLANG_VALIDATOR} -V --target-env vulkan1.3 -I${CMAKE_CURRENT_SOURCE_DIR}/shaders -o ${out_file} ${src_file}
-        DEPENDS ${src_file} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_base.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_svo.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_splat.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_surfel.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_irradiance.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_fur.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_shade.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_rig.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_weights.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_motion.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/mirror_cut.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/glb_lids.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sun_map.glsl
+        DEPENDS ${src_file} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_base.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_svo.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_splat.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_surfel.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_irradiance.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_fur.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_shade.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_rig.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_weights.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_motion.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/mirror_cut.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/glb_lids.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sun_map.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sea_light.glsl
         COMMENT "glslangValidator ${name}")
     list(APPEND VF_SHADER_SPVS ${out_file})
 endforeach()
@@ -332,13 +334,20 @@ add_executable(voxelforge
     src/app/game/game_save.cpp src/app/game/game_update.cpp
     src/app/game/sophia_ai.cpp
     src/app/game/sophia_mind.cpp
+    src/app/game/sophia_notice.cpp
+    src/app/game/sophia_plan.cpp
+    src/app/game/sophia_will.cpp
+    src/app/game/sophia_timing.cpp
     src/app/game/sophia_tour.cpp
     src/app/game/sophia_walk.cpp
     src/app/game/game_room.cpp
     src/app/game/sophia_swim.cpp
+    src/app/game/sunbathe.cpp
+    src/app/game/sophia_bottle.cpp
     src/app/game/sophia_chop.cpp
     src/app/game/sophia_corn.cpp
     src/app/game/sophia_hands.cpp
+    src/app/game/sophia_handhold.cpp
     src/app/game/sophia_bag.cpp
     src/app/game/sophia_body.cpp
     src/app/game/sophia_stand.cpp

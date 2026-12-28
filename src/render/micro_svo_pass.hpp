@@ -33,6 +33,12 @@ public:
     bool init(const Context& ctx);
     void destroy();
 
+    // Set 0 (lights, pictures of the frame) for a pass that draws beside this one (sea_pass.cpp).
+    VkDescriptorSetLayout setLayout() const { return m_setLayout; }
+    VkDescriptorSet descriptorSet() const { return m_set; }
+    // A colour or data picture with its smaller copies. Blocking.
+    static bool uploadTexture(const Context& ctx, const voxel::GlbTexture& tex, bool srgb, Image3D& out);
+
     // Upload the micro worlds. Worlds are CONCATENATED into the pass's own
     // buffers and described by a per-world table (voxel size, gridN, chunkM and
     // the base of each world's grid/chunkInfo slice). Each world's chunk bases
@@ -135,6 +141,18 @@ public:
             std::vector<uint32_t> indices;
             uint32_t unseenIndices = 0; // at their end, as below
         };
+        // Clothes with a shape of their own, worn while one of the variants in
+        // `shows` does, each with its colour texture: their mesh and textures (same
+        // bones), and for each look (0 = the figure's own run) the triangles of the
+        // figure that are left beside them.
+        struct Outfit {
+            std::vector<std::pair<int, std::shared_ptr<const voxel::GlbTexture>>> shows;
+            std::vector<voxel::GlbGpuVertex> verts;
+            std::vector<uint32_t> indices;
+            std::shared_ptr<const voxel::GlbTexture> normal, orm;
+            std::vector<std::vector<uint32_t>> left;
+        };
+        std::vector<Outfit> outfits;
         std::vector<Look> looks;
         // Further colour textures of the same surface (GlbModel::variants), and
         // which is drawn to begin with; -1 = `albedo`. A null one is `albedo` too.
@@ -185,6 +203,9 @@ public:
     // light from above for one lying down (0: none), in face row 7.y
     void setFaceHemi(size_t world, glm::vec3 hemi);
     void setFaceWind(size_t world, glm::vec4 wind);
+    // Lying: her hair hangs from her head (bone `head`) along `down` (its rest frame; the length is
+    // how far it does, 0..1), down to the ground `floorAt` m from the head's joint.
+    void setFaceHair(size_t world, int head, glm::vec3 down, float floorAt);
     // row 10: her hair's momentum - xyz = tip lag in her rest frame scaled
     // per metre below the crown, w > 0 while active (glb_mesh.vert)
     void setHairSwing(size_t world, glm::vec4 swing);
@@ -337,6 +358,14 @@ private:
         };
         std::vector<Run> looks; // looks 1.. ; look 0 is the run above
         int look = 0;
+        int variant = -1;         // the one it shows
+        std::vector<int> wornWith; // clothes: drawn with these variants only
+        struct Dressed {
+            std::vector<int> variants;
+            std::vector<Run> runs; // by look: the figure without what they cover
+        };
+        std::vector<Dressed> dressed;
+        bool worn() const { return wornWith.empty() || std::find(wornWith.begin(), wornWith.end(), variant) != wornWith.end(); }
     };
     std::vector<GlbWorld> m_glbWorlds;
     static GlbWorld lookOf(GlbWorld g); // the run of the look it wears

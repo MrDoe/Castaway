@@ -61,6 +61,7 @@ uint heightMatNearest(vec2 xz)
 bool underWater(vec2 xz) { return heightAt(xz) < kWaterLevel; }
 bool gUnderwater = false; // camera currently below the fixed water plane
 
+#include "sea_light.glsl"
 // The water seen from inside it: each colour of light dies at its own rate, red first, and what
 // is far away is lost in the blue-green of the water itself. After the storm the sea is a little
 // murky: some seven metres of sight, so a reef shows its colours near and fades soon; at night the
@@ -68,8 +69,7 @@ bool gUnderwater = false; // camera currently below the fixed water plane
 vec3 underwaterFog(vec3 col, float t)
 {
     const vec3 kAbsorb = vec3(0.100, 0.045, 0.034);
-    const float day = smoothstep(-0.10, 0.45, kSunDir.y);
-    const vec3 deep = vec3(0.016, 0.142, 0.244) * (0.04 + 0.96 * day);
+    const vec3 deep = seaWater(kSunDir.y);
     col *= exp(-t * kAbsorb);
     return mix(col, deep, 1.0 - exp(-t * 0.18)); // post.comp has the same colour and rate
 }

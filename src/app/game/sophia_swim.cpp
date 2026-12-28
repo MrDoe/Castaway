@@ -24,10 +24,11 @@ constexpr float kDip = 0.34f;       // m she ducks under as she starts
 constexpr float kSwimSpeed = 0.72f; // m/s
 constexpr float kFirstStroke = 0.55f; // where in the stroke she begins: hands before her chest
 
-const vf::game::SophActionDef* swimAction(const vf::game::GameData& d, const std::string& id)
+// A swim, or lying down on her towel without one.
+const vf::game::SophActionDef* beachAction(const vf::game::GameData& d, const std::string& id)
 {
     for (const vf::game::SophActionDef& a : d.sophiaActions)
-        if (a.id == id && !a.swim.empty())
+        if (a.id == id && (!a.swim.empty() || !a.sun.towel.empty()))
             return &a;
     return nullptr;
 }
@@ -155,7 +156,7 @@ void App::sophiaSwimSteer(size_t i, Behaviour& b, float dt)
         }
         g.sophiaDrying = 0.f;
         g.state.her.warmth = std::max(0.f, g.state.her.warmth - 0.3f); // the sea is cold in the morning
-        const vf::game::SophActionDef* a = swimAction(g.data, m.swim);
+        const vf::game::SophActionDef* a = beachAction(g.data, m.swim);
         m.dryIn = a ? 60.f * a->dryMinutes : 0.f;
         g.audio.mixer()->playAt("surface", { glm::vec3(p.x, water, p.y), 3.f, 30.f }, 0.8f);
     }
@@ -173,10 +174,17 @@ void App::sophiaSwimSteer(size_t i, Behaviour& b, float dt)
     sophiaForgetWay();
     m.best = 1e9f;
     m.lost = 0.f;
+    // her towel lies there: on to it, to dry in the sun (sunbathe.cpp)
+    if (g.state.has("sophia:bikini") && g.state.has("beach:towel")) {
+        m.dressStage = 5;
+        m.dressT = m.dressHeld = 0.f;
+        spdlog::info("game: sophia comes ashore to her towel ('{}')", swum);
+        return;
+    }
     // in her bikini (a swim with a dressItem): changing back behind the towel
     // he holds, before the swim's tail runs (sophiaDressSteer, stage 3)
     if (g.state.has("sophia:bikini")) {
-        if (const vf::game::SophActionDef* a = swimAction(g.data, swum);
+        if (const vf::game::SophActionDef* a = beachAction(g.data, swum);
             a && !a->dressItem.empty()) {
             m.dressStage = 3;
             m.dressT = 0.f;
@@ -198,7 +206,7 @@ void App::sophiaSwimFinish(const std::string& swum)
 {
     GameRuntime& g = m_game;
     SophiaMind& m = g.mind;
-    if (const vf::game::SophActionDef* a = swimAction(g.data, swum)) {
+    if (const vf::game::SophActionDef* a = beachAction(g.data, swum)) {
         spdlog::info("game: sophia finished '{}'", a->id);
         if (m.swimDipped)
             sophiaTires(a->tires);
@@ -232,7 +240,10 @@ bool App::sophiaDressSteer(size_t i, Behaviour& b, float dt)
     const glm::vec2 him(g.player.pos.x, g.player.pos.z);
     const float toHim = glm::length(him - here);
     const float feetY = b.pivot.y + b.renderOffset().y;
-    const bool himNear = toHim < 5.f && std::abs(feetY - g.player.pos.y) < 2.f;
+    const vf::game::SophActionDef* const place = beachAction(g.data, m.dressStage >= 3 ? m.swim : m.order);
+    // (only on the beach, where she changes, and on his feet)
+    const bool himNear = toHim < 5.f && std::abs(feetY - g.player.pos.y) < 2.f && !g.sitting && place &&
+                         glm::distance(him, place->spot) < 7.f && glm::distance(here, place->spot) < 4.f;
     // the towel he holds up between them: its prop world, mid-way at chest
     // height, turned to face him (authored bottom-centre origin, centre +0.36)
     const auto towelScreen = [&](const vf::game::SophActionDef& a) {
@@ -269,9 +280,12 @@ bool App::sophiaDressSteer(size_t i, Behaviour& b, float dt)
         m.dressHeld = 0.f;
     };
 
+    sophiaSunAsked(b);
+    if (m.dressStage > 3)
+        return sophiaSunSteer(i, b, dt);
     // changing back ashore (entered from the swim's ashore above)
     if (m.dressStage == 3) {
-        const vf::game::SophActionDef* a = swimAction(g.data, m.swim);
+        const vf::game::SophActionDef* a = beachAction(g.data, m.swim);
         const std::string item = a ? a->dressItem : std::string();
         m.dressT += dt;
         m.towelUp = !item.empty() && m.holds == item && himNear;
@@ -280,13 +294,18 @@ bool App::sophiaDressSteer(size_t i, Behaviour& b, float dt)
             standBackToHim();
             towelScreen(*a);
         }
-        if (m.dressHeld >= 2.5f || m.dressT > 20.f) {
+        if (!m.towelUp) { // she waits for him to come and hold it
+            b.command = Command::Stop;
+            b.hasHeadingTarget = false;
+        }
+        if (m.dressHeld >= 2.5f || m.dressT > (m.order == m.swim ? 20.f : 6.f)) {
             const bool behind = m.dressHeld >= 2.5f;
             g.state.flags.erase("sophia:bikini");
             if (!item.empty() && m.holds == item) {
                 m.holds.clear();
                 m.holdsHis = false;
             }
+            sophiaBeachCleared(); // her clothes are on her again
             const std::string swum = m.swim;
             done();
             m.swim.clear();
@@ -298,7 +317,7 @@ bool App::sophiaDressSteer(size_t i, Behaviour& b, float dt)
         return true;
     }
 
-    const vf::game::SophActionDef* a = swimAction(g.data, m.order);
+    const vf::game::SophActionDef* a = beachAction(g.data, m.order);
     if (!a || a->dressItem.empty() || g.state.has("sophia:bikini"))
         return false;
     const std::string& item = a->dressItem;
@@ -317,6 +336,12 @@ bool App::sophiaDressSteer(size_t i, Behaviour& b, float dt)
         m.dressStage = 0;
         m.dressT = 0.f;
         m.dressHeld = 0.f;
+    }
+    // he has spread the towels already: nothing to hold up, she turns her back
+    const bool laid = g.towelsSpread && g.state.has("beach:towel");
+    if (m.dressStage == 0 && laid && m.holds != item) {
+        m.dressStage = 1;
+        m.dressT = 0.f;
     }
     if (m.dressStage == 0) { // the towel out of his backpack
         if (m.holds != item) {
@@ -352,9 +377,11 @@ bool App::sophiaDressSteer(size_t i, Behaviour& b, float dt)
         m.dressT = 0.f;
     }
     if (m.dressStage == 1) { // to the spot
-        if (sophiaBagPutDown(b)) // not into the sea with her bag
-            return true;
         if (sophiaWalkTo(i, b, dt, a->spot, 0.9f, true)) {
+            if (sophiaBagPutDown(b)) // not into the sea with it; and her bikini is in it
+                return true;
+            if (g.data.sophiaBag.enabled && g.state.has(g.data.sophiaBag.flag) && !a->dressFinds.empty())
+                sophiaUtter(a->dressFinds, "");
             m.dressStage = 2;
             m.dressT = 0.f;
             m.dressHeld = 0.f;
@@ -372,15 +399,25 @@ bool App::sophiaDressSteer(size_t i, Behaviour& b, float dt)
         m.dressHeld += dt;
         towelScreen(*a);
     }
-    if (m.dressHeld < 2.5f && m.dressT <= 30.f)
+    if (m.dressHeld < 2.5f && m.dressT <= (laid ? 5.f : 30.f))
         return true;
     const bool behind = m.dressHeld >= 2.5f;
     g.state.flags.insert("sophia:bikini");
     spdlog::info("game: sophia changes into her bikini{} ('{}')",
                  behind ? " behind the towel he holds" : " with her back turned", a->id);
+    done();
+    if (!a->sun.towel.empty()) { // her clothes on the sand, and beside them her towel
+        g.state.flags.insert("beach:clothes");
+        m.swim = a->id;
+        m.dressStage = 4;
+        sophiaForgetWay();
+        m.best = 1e9f;
+        m.lost = 0.f;
+        gameSave();
+        return true;
+    }
     m.holds.clear(); // the towel back in his pack
     m.holdsHis = false;
-    done();
     sophiaSwimStart(*a, here);
     gameSave();
     return true;

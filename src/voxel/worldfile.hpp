@@ -166,6 +166,10 @@ struct WorldLayer {
     // clothes, another condition). Empty = its standard one. The game's own
     // "variants" list goes before this.
     std::string variant;
+    // Clothes with a SHAPE of their own: variant name -> a .glb with the same
+    // skeleton, drawn along with the model while that variant shows. Its points
+    // named "covered" say which of the model's own surface it takes the place of.
+    std::vector<std::pair<std::string, std::string>> outfits;
 };
 
 bool loadManifest(const std::string& path, std::vector<WorldLayer>& out);

@@ -190,25 +190,11 @@ void App::loadStoreOverlay()
     const vf::voxel::SurfelParams sp = surfelParams(false);
     const std::vector<int> chunks = store.editedChunks();
     size_t n = 0;
-    for (int ci : chunks) {
-        // Start from what the GPU already renders (base surfels), then refresh
-        // exactly the region the edit touched — the same splice a live stamp
-        // would have produced, so the restored frame matches the session.
-        // (skipped in --mode svo: the splat backend has no surfel data)
-        if (m_renderMode != RenderMode::Svo) {
-            m_liveEditor.chunkSurfels(ci, sp); // seeds (GPU source or store fallback)
-            int lo[3], hi[3];
-            if (store.chunkEditBounds(ci, lo, hi)) {
-                // Exact margin: the persisted stroke solved the same store
-                // band a live stamp did, so the restored run matches the
-                // session (Smooth especially).
-                const int m = vf::voxel::LiveEditor::kExactStampMargin;
-                m_liveEditor.refreshRegion(ci, glm::ivec3(lo[0] - m, lo[1] - m, lo[2] - m),
-                                           glm::ivec3(hi[0] + m + 1, hi[1] + m + 1,
-                                                      hi[2] + m + 1), sp);
-            } else {
-                m_liveEditor.seedFromStore(ci, sp);
-            }
+    // Start from what the GPU already renders and rebuild only where the
+    // session changed the ground's shape, as its live strokes did.
+    // (skipped in --mode svo: the splat backend has no surfel data)
+    if (m_renderMode != RenderMode::Svo)
+        for (const int ci : m_liveEditor.restore(chunks, m_layers.field(), sp)) {
             const std::vector<vf::voxel::Surfel>& surfels =
                 m_liveEditor.chunkRun(ci, sp);
             n += surfels.size();
@@ -217,6 +203,7 @@ void App::loadStoreOverlay()
                                           surfels.size(),
                                           m_liveEditor.edgeCountOf(ci));
         }
+    for (int ci : chunks) {
         // the restored edit also changed the terrain surface the water
         // shading reads: re-derive its height-texture window
         {

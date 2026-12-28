@@ -439,6 +439,16 @@ int App::run(const Args& args)
                 studioApplyRefCamera();
             studioRefPush();
         }
+        // VF_TEST_DRAW_EVERY=n: a scripted playthrough draws only every n-th step (and its
+        // screenshots); on a software GPU the drawing is nearly all of its time.
+        static const int drawEvery = [] {
+            const char* s = getenv("VF_TEST_DRAW_EVERY");
+            return s ? std::max(1, atoi(s)) : 1;
+        }();
+        static int undrawn = 0;
+        if (drawEvery > 1 && m_game.active && m_game.scripted && !m_screenshotPending && m_shotSettle == 0 &&
+            ++undrawn % drawEvery != 0)
+            continue;
         FrameSync& fr = waitFrameSlot();
         // VF_HUD_SHOT needs the interactive path (it draws the UI); in an
         // automated run that path renders into the unmapped window.

@@ -171,7 +171,7 @@ bool MicroSvoPass::recordSunMap(VkCommandBuffer cmd, const RaymarchPush& push, u
             vkCmdBindVertexBuffers(cmd, 0, 1, &m_glbVertsBuf.buf, &zero);
             vkCmdBindIndexBuffer(cmd, m_glbIndexBuf.buf, 0, VK_INDEX_TYPE_UINT32);
             for (const GlbWorld& all : m_glbWorlds) {
-                if (!within(all.world))
+                if (!all.worn() || !within(all.world))
                     continue;
                 const GlbWorld g = lookOf(all);
                 place(g.world);

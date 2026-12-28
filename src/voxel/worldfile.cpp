@@ -527,6 +527,19 @@ bool loadManifest(const std::string& path, std::vector<WorldLayer>& out)
                         j.str(layer.variant);
                     else if (k == "hollow")
                         j.boolean(layer.hollow);
+                    else if (k == "outfits") {
+                        if (!j.eat('{'))
+                            return false;
+                        while (!j.peek('}')) {
+                            std::string variant, file;
+                            if (!j.str(variant) || !j.eat(':') || !j.str(file))
+                                return false;
+                            layer.outfits.emplace_back(std::move(variant), std::move(file));
+                            if (!j.eat(','))
+                                break;
+                        }
+                        j.eat('}');
+                    }
                     else if (k == "looks") {
                         if (!j.eat('['))
                             return false;
@@ -1635,6 +1648,13 @@ bool writeManifest(const std::string& path, const std::vector<WorldLayer>& layer
                 name.push_back(c);
             }
             std::fprintf(f, ", \"variant\": \"%s\"", name.c_str());
+        }
+        if (!l.outfits.empty()) {
+            std::fprintf(f, ", \"outfits\": {");
+            for (size_t k = 0; k < l.outfits.size(); ++k)
+                std::fprintf(f, "%s\"%s\": \"%s\"", k ? ", " : " ", l.outfits[k].first.c_str(),
+                             l.outfits[k].second.c_str());
+            std::fprintf(f, " }");
         }
         std::fprintf(f, " }%s\n", i + 1 < layers.size() ? "," : "");
     }

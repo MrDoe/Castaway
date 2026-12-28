@@ -127,6 +127,8 @@ void App::sophiaHoldTool()
                                    : outOfBag || (m.order == a.id && m.bag.clip < 0.f &&
                                   (m.phase == SophiaMind::Phase::Returning) == back &&
                                   (back || !a.toolThere || m.phase == SophiaMind::Phase::Working) &&
+                                  // (no bottle found yet: she drinks out of her hands)
+                                  (!a.eases.count("thirsty") || m_game.state.bottleHers()) &&
                                   // (what is hers she keeps in her hand until she is with him)
                                   (!back || m_game.sophiaBrings()))) &&
                                   arm >= 0 && b.boneRot.size() == b.rig.bones.size();
@@ -350,7 +352,7 @@ GameKeys App::gamePollKeys()
         k.wheel = wheel > 0.f ? 1 : wheel < 0.f ? -1 : 0;
     }
     // the button only digs while it belongs to the game, not to a menu
-    k.dig = m_window.mouseCaptured() && m_window.mouseDown(GLFW_MOUSE_BUTTON_LEFT);
+    k.dig = m_game.toolButton.works(m_window.mouseDown(GLFW_MOUSE_BUTTON_LEFT), m_window.mouseCaptured());
     gameAddPad(k);
     return k;
 }
@@ -689,6 +691,8 @@ bool App::gameMenu(const std::string& action)
     } else if (action == "rest" && at == GameScreen::Rest) {
         const bool night = g.state.sleepsTillMorning(g.data.clock);
         const bool tired = vf::game::sophiaSleeps(g.state.her, g.data.sophiaBody, g.state.rest(g.data.clock)); // she slept too
+        if (g.settings.timeOfDay >= 0.f) // (the hour he picked for the island wakes with him)
+            g.settings.timeOfDay = g.state.clock;
         g.state.her.warmth = std::max(g.state.her.warmth, 0.8f);
         gameApplyClock();
         g.screen = GameScreen::Playing;
@@ -739,6 +743,10 @@ bool App::gameMenu(const std::string& action)
         gameEat();
     } else if (action == "torch" && at == GameScreen::Inventory) {
         gameToggleTorch();
+    } else if (action == "towels" && at == GameScreen::Inventory) {
+        if (!gameTowels())
+            return false;
+        g.screen = GameScreen::Playing; // (to see them lie there)
     } else if (action == "retry" && at == GameScreen::GameOver) {
         gameNewGame(); // day one, on the beach
     } else if (action == "continue" && at == GameScreen::Title) {
@@ -932,10 +940,10 @@ void App::sophiaWorkTick(float dt)
         if (!g.sophiaPendingItem.empty())
             gameGiftItem(g.sophiaPendingItem);
         if (g.sophiaPendingWater) {
-            if (!g.state.bottleFull && g.state.has("item:bottle"))
-                g.state.bottleFull = true;
-            else
+            // (without a bottle in the game's data: out of her hands)
+            if (!g.state.returnBottle() && !g.state.has("item:bottle"))
                 g.state.drink();
+            gameSyncProps();
         }
         if (!g.sophiaPendingLine.empty()) {
             g.audio.mixer()->hush();
@@ -973,9 +981,7 @@ void App::sophiaWorkTick(float dt)
             if (!g.state.has(n))
                 ok = false;
         if (ok && job.water)
-            ok = g.data.rain.enabled
-                ? !g.state.bottleFull && g.state.has("item:bottle") && g.state.waterThere(g.data)
-                : (!g.state.bottleFull && g.state.has("item:bottle")) || g.state.thirst < 0.6f;
+            ok = g.state.bottleHers() && !g.state.bottleFull && g.state.waterThere(g.data);
         if (ok && job.fuel > 0.f)
             ok = g.state.fireBurns();
         if (ok && !job.uses.empty()) // he has the one there is
@@ -984,7 +990,7 @@ void App::sophiaWorkTick(float dt)
             continue;
         g.sophiaNextWork = job.everyLo + rnd() * (job.everyHi - job.everyLo);
         if (job.water)
-            g.state.drawWater(g.data);
+            g.state.bottleFull = g.state.drawWater(g.data);
         if (job.fuel > 0.f) {
             g.state.fireLeft += job.fuel * 60.f * g.data.fire.burnMinutes;
             g.state.flags.insert("fire:lit");
@@ -1055,6 +1061,8 @@ void App::gameBedAfter()
     g.state.her.fed = std::max(g.state.her.fed, 0.7f);
     const bool night = g.state.sleepsTillMorning(g.data.clock);
     const bool tired = vf::game::sophiaSleeps(g.state.her, g.data.sophiaBody, g.state.rest(g.data.clock));
+    if (g.settings.timeOfDay >= 0.f)
+        g.settings.timeOfDay = g.state.clock;
     gameApplyClock();
     gameMessage(night ? "You fall asleep with her in your arms, and wake to a new morning."
                       : "You fall asleep with her in your arms, and wake when the sun is low.");
@@ -1228,6 +1236,8 @@ void App::updateGame(float dt)
     // time stands still on the title, in the menus and during the intro
     if (g.screen == GameScreen::Playing || g.screen == GameScreen::Win) {
         g.state.advanceClock(g.data.clock, dt);
+        if (g.data.clock.enabled)
+            g.settings.runOn(dt, g.data.clock.secondsPerMinute);
         gameApplyClock();
     }
     GameKeys keys = g.scripted ? gameScriptKeys(dt) : gamePollKeys();
@@ -1244,14 +1254,9 @@ void App::updateGame(float dt)
         return;
     if (g.screen == GameScreen::Playing && gameFilmKeyHeld())
         keys = GameKeys {};
-    if (g.chatting || g.naming) {
-        // Typed letters are text, not commands: Enter/E/F/I/J/L/Q/V/1-9/Space
-        // must not fire game actions while the chat field owns the keyboard
-        // (Esc still closes, handled via pauseEdge below).
-        keys.use = keys.torch = keys.drink = keys.meal = keys.call = false;
-        keys.bag = keys.book = keys.jump = keys.dive = keys.fullscreen = false;
-        keys.slot = 0;
-    }
+    // Typed letters are text, not commands: W, A, S and D had him get up from his seat.
+    if (g.chatting || g.naming)
+        keys = vf::game::whileTyping(keys);
     const bool talkEdge = keys.talk && !g.prevTalk;
     g.prevTalk = keys.talk;
     g.talkKeyHeld = g.talkKeyHeld && keys.talk;
@@ -1260,15 +1265,13 @@ void App::updateGame(float dt)
     if (g.talkLine) {
         // Every letter is text here, so his legs have the arrow keys: up sets him
         // off, down stops him. The view stays the mouse's.
+        // (seated or held by her he stays: he gets up once the line is closed)
         if (keys.arrowUp)
             g.talkWalks = true;
-        if (keys.arrowDown || g.player.inWater || g.player.onTrunk)
+        if (keys.arrowDown || g.player.inWater || g.player.onTrunk || g.sitting || g.staging)
             g.talkWalks = false;
-        GameKeys only;
-        only.pause = keys.pause;
-        only.look = keys.look;
-        only.move.y = g.talkWalks ? kTalkPace : 0.f;
-        keys = only;
+        keys = vf::game::whileTyping(keys);
+        keys.move.y = g.talkWalks ? kTalkPace : 0.f;
     }
     g.running = false; // set again below while he is playing and does run
     const bool useEdge = keys.use && !g.prevUse;
@@ -1294,9 +1297,10 @@ void App::updateGame(float dt)
     g.prevFullscreen = keys.fullscreen;
     // During the kiss staging the player stands still and the camera is
     // scripted: no walking, no stick look (the mouse look is gated below).
-    // His arm round her stays until he lets go: E, or setting off.
+    // His arm round her stays until he sets off. E is for talking with her
+    // meanwhile (where nobody can talk, it lets go as well).
     if (g.staging && g.armHold && g.screen == GameScreen::Playing &&
-        (useEdge || glm::length(keys.move) > 0.3f || jumpEdge)) {
+        ((useEdge && !gameMayChat()) || glm::length(keys.move) > 0.3f || jumpEdge)) {
         g.armHold = false;
         gameMessage(g.lap > 0.5f ? "She sits up beside you again." : "You take your arm from her shoulders.");
     }
@@ -1403,7 +1407,7 @@ void App::updateGame(float dt)
 
     if (g.screen == GameScreen::Playing) {
         vf::game::PlayerInput in;
-        in.move = keys.move;
+        in.move = keys.move * (g.mind.hands.held() && !keys.run ? vf::game::kHandPace : 1.f);
         in.run = keys.run && !g.state.weak() && !g.state.wornOut();
         in.jump = keys.jump;
         in.dive = keys.dive && g.data.dive.enabled;
@@ -1414,11 +1418,17 @@ void App::updateGame(float dt)
         if (g.nutT >= 0.f || g.roastT >= 0.f)
             in.move = glm::vec2(0.f, g.offerT >= 0.f && g.offerWalk ? 0.45f : 0.f); // (a step to her with the cob)
         const float walkedBefore = g.player.walked;
+        gameLieTick(dt);
         if (g.sitting) {
             // Seated by the fire: any move key or jump stands back up;
             // otherwise the body stays planted (the camera block below
             // pins the eye to the seat).
-            if (glm::length(keys.move) > 0.1f || jumpEdge) {
+            if (gameLies()) { // on his towel: he takes his time
+                if (glm::length(keys.move) > 0.1f || jumpEdge)
+                    g.lieGoal = 0.f;
+                g.player.pos = g.sitPos;
+                g.player.vel = glm::vec3(0.f);
+            } else if (glm::length(keys.move) > 0.1f || (jumpEdge && !g.staging)) { // (first she sits up)
                 g.sitting = false;
                 gameMessage("You stand up.");
             } else {
@@ -1444,10 +1454,12 @@ void App::updateGame(float dt)
         }
         if (!m_args.camSet)
             m_camera.pos = g.player.eyePos(g.data.player);
-        if (g.sitting) {
+        if (gameLies())
+            gameLieView(dt);
+        else if (g.sitting) {
             // Seated eye: lower than standing, look clamped around the fire
             // so she and the flames stay in frame while seated beside her.
-            // (his eyes stand before his neck, whichever way he looks; the body stays)
+            // (his eyes stand before his neck, but do not go nearer to her; the body stays)
             // Seated you can still turn to whoever sits beside you: she is
             // up to ~120 degrees to the side and low on the seat, so the
             // clamp is wide enough to look at her (the old 2.0 / -0.45 left
@@ -1457,10 +1469,14 @@ void App::updateGame(float dt)
             m_camera.pitch = std::clamp(m_camera.pitch, -1.10f, 0.6f);
             const float lean = heSitsOnLog() ? 0.f
                                              : vf::game::leanOverShoulder(m_camera.yaw - g.sitYaw, m_camera.pitch);
-            const float ahead = vf::game::kNeckToEyes + lean;
-            m_camera.pos = g.sitPos + glm::vec3(std::cos(m_camera.yaw) * ahead,
-                                                g.data.player.eye * seatedEye(heSitsOnLog()) + lean,
-                                                std::sin(m_camera.yaw) * ahead);
+            glm::vec3 toHer(0.f);
+            if (heSitsOnLog()) { // her place is free or not: it is the same, or he would start as she sits down
+                const glm::vec2 way = glm::normalize(fireSeat(-g.sitSide) - fireSeat(g.sitSide));
+                toHer = glm::vec3(way.x, 0.f, way.y);
+            }
+            m_camera.pos = g.sitPos + glm::vec3(0.f, g.data.player.eye * seatedEye(heSitsOnLog()) + lean, 0.f) +
+                           vf::game::seatedEyes(m_camera.yaw, toHer) +
+                           lean * glm::vec3(std::cos(m_camera.yaw), 0.f, std::sin(m_camera.yaw));
         }
         if (g.staging) {
             // The kiss shot: her eyes measured every frame (she turns), the
@@ -1570,7 +1586,7 @@ void App::updateGame(float dt)
                 if (g.stagingKind == vf::game::StageKind::Bed) {
                     // he got up and stands beside the bed (kissShotPose): he stays there
                     if (found)
-                        g.player.pos = g.shot.standAt - glm::vec3(0.f, g.data.player.eye + g.player.lift, 0.f);
+                        g.player.pos = g.shot.standAt - glm::vec3(0.f, g.data.player.eye + g.player.lift - g.player.down(), 0.f);
                     gameBedAfter();
                 }
                 g.staging = false;
@@ -1592,10 +1608,13 @@ void App::updateGame(float dt)
             gameFindTargets();
         else {
             g.targetInteract.clear();
-            g.prompt.clear();
+            g.hint.clear();
+            g.prompt = g.armHold && gameMayChat() ? "Talk to her" : "";
         }
         if (useEdge && !g.staging)
             gameUse();
+        else if (useEdge && g.armHold)
+            gameChatOpen();
         if (drinkEdge)
             gameDrink();
         if (mealEdge)

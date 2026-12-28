@@ -721,8 +721,12 @@ bool SplatPass::createPipelines(VkFormat hdrFormat)
         // behind than the resolve tolerance before shading.
         makePipe(0, 1, true, false, VK_COMPARE_OP_LESS, true,
                  true, true, kDepthFmt, &m_opaquePipe) &&
-        // Water: depth-tested against the prepass depth, no depth write.
-        makePipe(0, 0, true, false, VK_COMPARE_OP_LESS, true,
+        // Water: depth-tested against the prepass depth, no depth write. It is
+        // opaque (its alpha is 1 throughout), so it replaces and does not
+        // blend: a driver that blends every attachment as it does the first
+        // (llvmpipe) weighed its G-buffer position with the hit type 2, and
+        // that doubled position lay in front of whoever stood before the sea.
+        makePipe(0, 0, true, false, VK_COMPARE_OP_LESS, false,
                  false, true, kDepthFmt, &m_waterPipe) &&
         // Depth-only prepass (PASS_MODE=3): full-disk nearest plane depth
         // (fixed-function depth, no colour outputs).

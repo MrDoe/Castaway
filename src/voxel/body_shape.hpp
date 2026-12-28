@@ -47,6 +47,8 @@ float depthInBodies(const std::vector<BodyNow>& bodies, const glm::vec3& p, floa
 struct ArmClear {
     float swing = 0.f, swingTo = 0.f; // rad, the elbow about the line shoulder - wrist
     glm::vec3 push { 0.f };           // m, the wrist
+    float swingRate = 0.f;            // rad/s and m/s: both start and end softly
+    glm::vec3 pushRate { 0.f };
     float before = 0.f, after = 0.f;  // how deep the arm was, and is now (m)
     int where = -1;                   // in which bone's part (see depthInBodies)
 };

@@ -73,6 +73,11 @@ public:
     // cache.
     bool refreshRegion(int chunk, glm::ivec3 lo, glm::ivec3 hi,
                        const SurfelParams& params);
+    // A saved world is put back: the store has the edits, the cached run (or the
+    // seed source) still is the bake of `baked`. Rebuilds the splats around the
+    // cells whose shape has changed; ground that is only painted keeps its own.
+    // Returns the chunks whose run changed: `edited` and those they border on.
+    std::vector<int> restore(const std::vector<int>& edited, const VoxelField& baked, const SurfelParams& params);
     // Re-derive every cached chunk overlapping the INCLUSIVE box [lo, hi]
     // with the CURRENT SurfelParams. Used when an input OUTSIDE the store
     // changes the bake - notably the micro-occluder list (a picked-up prop's
@@ -96,6 +101,8 @@ private:
     };
     void seed(int chunk, const SurfelParams& params);
     void splice(int chunk, const SurfelRange& rg);
+    // Give the ground's splats in [lo, hi) the materials the store has there.
+    void repaint(int chunk, glm::ivec3 lo, glm::ivec3 hi);
     // Re-assemble `run` from base + edge. Called lazily by chunkRun().
     void rebuildRun(int chunk);
 

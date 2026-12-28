@@ -1,4 +1,5 @@
 #version 460
+#extension GL_GOOGLE_include_directive : require
 // Voxelforge - deferred post pass.
 // Consumes the ray-march HDR + G-buffer, then applies HDR bloom, AgX
 // tonemapping (with selectable look + exposure) and the vengi-style
@@ -219,6 +220,7 @@ float seaBed(vec2 xz)
                mix(imageLoad(uHeight, ivec2(i0.x, i1.y)).r, imageLoad(uHeight, i1).r, f.x), f.y);
 }
 
+#include "sea_light.glsl"
 // SILT over the bed: what the storm stirred up hangs in a layer over the ground, densest at
 // it, in slow drifting clouds. Marched along the view ray; rgb = the light it sends to the
 // eye, a = the share of what lies behind it that still comes through.
@@ -226,8 +228,7 @@ vec4 seaSilt(vec3 ro, vec3 rd, float sceneT, float time, vec3 open, float dither
 {
     const int kSteps = 18;
     const float far = min(sceneT, 18.0);
-    const float day = smoothstep(-0.10, 0.45, normalize(pc.sunDir.xyz).y);
-    const vec3 cloud = vec3(0.150, 0.235, 0.215) * (0.04 + 0.96 * day) * max(pc.skyGain.x, 0.0);
+    const vec3 cloud = vec3(0.150, 0.235, 0.215) * seaDay(normalize(pc.sunDir.xyz).y) * max(pc.skyGain.x, 0.0);
     vec3 sum = vec3(0.0);
     float clear = 1.0, last = 0.0;
     for (int k = 0; k < kSteps; ++k) {
@@ -376,8 +377,7 @@ void main()
         const vec2 ndc = (vec2(pix) + 0.5) / vec2(ext) * 2.0 - 1.0;
         const vec3 ray = normalize(pc.camFwd.xyz + ndc.x * pc.a.x * pc.a.y * pc.camRight.xyz -
                                    ndc.y * pc.a.x * pc.camUp.xyz);
-        const float day = smoothstep(-0.10, 0.45, normalize(pc.sunDir.xyz).y);
-        const vec3 water = vec3(0.016, 0.142, 0.244) * (0.04 + 0.96 * day);
+        const vec3 water = seaWater(normalize(pc.sunDir.xyz).y);
         const float gain = max(pc.skyGain.x, 0.0);
         const float fog = 1.0 - exp(-length(worldPos - pc.camPos.xyz) * 0.18);
         // the bed's own fade at the world's edge (traced objects have none)
@@ -396,8 +396,7 @@ void main()
         const vec3 rd = normalize(pc.camFwd.xyz + ndc.x * pc.a.x * pc.a.y * pc.camRight.xyz -
                                   ndc.y * pc.a.x * pc.camUp.xyz);
         const float sceneT = hitType > 0.5 ? length(worldPos - pc.camPos.xyz) : 40.0;
-        const float day = smoothstep(-0.10, 0.45, normalize(pc.sunDir.xyz).y);
-        const vec3 open = vec3(0.016, 0.142, 0.244) * (0.04 + 0.96 * day) * max(pc.skyGain.x, 0.0);
+        const vec3 open = seaWater(normalize(pc.sunDir.xyz).y) * max(pc.skyGain.x, 0.0);
         const float dither = fract(52.9829189 * fract(dot(vec2(pix), vec2(0.06711056, 0.00583715))));
         const vec4 silt = seaSilt(pc.camPos.xyz, rd, sceneT, pc.misc.y, open, dither);
         hdr = hdr * silt.a + silt.rgb;
@@ -416,9 +415,11 @@ void main()
     float local = localToneGain(pix, ext, imageLoad(uHdr, pix).rgb, expo);
     vec3 col = tonemapAgX(hdr * expo * local, int(pc.misc.z + 0.5));
     if ((gRenderFlags & 65536) != 0) {
-        // the film curve takes the saturation the reef lives by: give some back
+        // the film curve takes the saturation the reef lives by: give some back, and contrast
+        // about the middle of the picture (in the dark that is lower, or all of it sinks to black)
         const float grey = dot(col, vec3(0.299, 0.587, 0.114));
-        col = clamp((mix(vec3(grey), col, 1.28) - 0.46) * 1.10 + 0.46, 0.0, 1.0);
+        const float middle = 0.46 * smoothstep(0.0, 0.45, normalize(pc.sunDir.xyz).y);
+        col = clamp((mix(vec3(grey), col, 1.28) - middle) * 1.10 + middle, 0.0, 1.0);
     }
 
     // ---- brush DEPTH indicator (screen space) ----

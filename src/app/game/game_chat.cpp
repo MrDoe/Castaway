@@ -18,7 +18,9 @@
 #include "audio/synth.hpp"
 #include "game/sophia_intent.hpp"
 #include "game/sophia_regard.hpp"
+#include "game/own_will.hpp"
 #include "game/talk.hpp"
+#include "game/timing.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -146,6 +148,7 @@ void App::gameChatOpen()
 void App::gameChatClose()
 {
     m_game.chatting = false;
+    m_game.prevUse = true; // (an E still held was typed)
     spdlog::info("game: live conversation closed");
 }
 
@@ -164,6 +167,8 @@ bool App::sophiaHears(const std::string& raw)
         sophiaRegardNote("woken", "(he woke her)");
     }
     sophiaBreakOff();
+    vf::game::ownVoiceHeard(g.data.sophiaTiming, g.mind.ownVoice);
+    g.mind.hush = t.sinceHis = 0.f;
     g.chatLog.push_back({ "You", text });
     // *give her the carrots*: out of the bag, as from the ring
     const vf::game::ChatWords typed = vf::game::splitChatWords(text);
@@ -230,6 +235,8 @@ void App::sophiaBreakOff()
     t.waiting = t.wantsCanned = t.begun = t.unjudged = false;
     t.followAt = -1.f;
     t.meant.reset();
+    t.startled.reset();
+    t.resumes = t.holds = t.tellsHurt = false;
 }
 
 void App::sophiaTalkReset()
@@ -269,31 +276,58 @@ App::SophiaAsk App::sophiaAskFor(const std::string& text, const std::string& fre
              vf::game::regardFromWords(g.data.sophiaChat.regard, typed.said) != r.he))
             wanted = "none";
 
-    // Going on about what she has just said no to, he may talk her round.
+    // Going on about what she has just said no to, or puts off until she has seen to
+    // herself, he may talk her round. A good reason is enough for that, at once, too.
+    const bool reason = vf::game::givesReason(g.data.sophiaWill, typed.said);
+    const std::string refused = g.time - mind.refusedAt < kCoaxSeconds ? mind.refused : std::string();
     mind.givesIn.clear();
     if (!mind.refused.empty() && g.time - mind.refusedAt < kCoaxSeconds &&
         (wanted == "none" || wanted == mind.refused))
         for (const vf::game::SophActionDef& a : g.data.sophiaActions)
             if (a.id == mind.refused &&
-                vf::game::sophiaPersuadable(a, g.state, vf::game::sophiaUnwilling(a, sophiaNeeds()))) {
+                vf::game::sophiaPersuadable(a, g.state, vf::game::sophiaUnwilling(a, sophiaAsked()), reason)) {
                 mind.givesIn = a.id;
+                if (reason)
+                    wanted = a.id;
                 // (without a model his coaxing is read off a few words)
                 const std::string low = lowerCase(text);
                 if (std::any_of(a.persuadeWords.begin(), a.persuadeWords.end(),
                                 [&](const std::string& w) { return low.find(w) != std::string::npos; }))
                     wanted = a.id;
             }
+    bool convinced = false; // she wanted to do something else first
+    if (mind.givesIn.empty() && reason) {
+        const std::string first = mind.order == mind.firstDoing ? mind.first : std::string();
+        for (const vf::game::SophActionDef& a : g.data.sophiaActions)
+            if (a.id == (wanted == "none" ? first : wanted)) {
+                const std::string no = vf::game::sophiaUnwilling(a, sophiaAsked());
+                if (!no.empty() && !vf::game::sophiaPersuadable(a, g.state, no, true))
+                    continue;
+                convinced = no.empty() && !sophiaFirstLine(a).empty();
+                if (!no.empty() || convinced) // (else there is nothing to talk her into)
+                    mind.givesIn = wanted = a.id;
+            }
+    }
     if (mind.givesIn.empty())
         mind.refused.clear();
+    if (!mind.givesIn.empty() && reason)
+        ask.system += " He has given you a good reason for what he wants: it convinces you. Say so in a few words, and do it at once.";
 
-    // what she would say no to now, whoever puts it into her mouth
+    // what she would say no to now, whoever puts it into her mouth, or do only after something else
     for (const vf::game::SophActionDef& a : g.data.sophiaActions) {
         std::string no = vf::game::sophiaNotYet(a, g.state);
-        if (no.empty())
+        if (no.empty()) {
             no = sophiaRefusal(a);
+            if (!no.empty() && a.id == refused && a.id == wanted && !g.data.sophiaWill.stands.empty())
+                no = sophiaOneOf(g.data.sophiaWill.stands); // (the same again, and no reason)
+        }
         if (!no.empty())
             ask.noes[a.id] = no;
     }
+    for (const vf::game::SophActionDef& a : g.data.sophiaActions)
+        if (!ask.noes.count(a.id))
+            if (const std::string first = sophiaFirstLine(a); !first.empty())
+                ask.firsts[a.id] = first;
     ask.plainAction = wanted;
     for (const vf::game::SophActionDef& a : g.data.sophiaActions) {
         if (a.id != wanted)
@@ -302,12 +336,16 @@ App::SophiaAsk App::sophiaAskFor(const std::string& text, const std::string& fre
         if (no != ask.noes.end()) {
             ask.plain = no->second;
             ask.plainAction = "none";
-            if (vf::game::sophiaPersuadable(a, g.state, vf::game::sophiaUnwilling(a, sophiaNeeds()))) {
+            const std::string why = vf::game::sophiaUnwilling(a, sophiaAsked());
+            vf::game::putOff(g.data.sophiaWill, g.state, a.id, why);
+            if (vf::game::sophiaPersuadable(a, g.state, why, true)) {
                 mind.refused = a.id;
                 mind.refusedAt = g.time;
             }
+        } else if (const auto first = ask.firsts.find(a.id); first != ask.firsts.end()) {
+            ask.plain = first->second;
         } else {
-            ask.plain = a.id == mind.givesIn ? a.persuaded : a.accept;
+            ask.plain = convinced ? sophiaOneOf(g.data.sophiaWill.yields) : a.id == mind.givesIn && !a.persuaded.empty() ? a.persuaded : a.accept;
         }
         // she cannot yet, and does what it takes first (`instead`)
         if (const auto lacks = a.refuse.find("needs"); lacks != a.refuse.end())
@@ -316,6 +354,7 @@ App::SophiaAsk App::sophiaAskFor(const std::string& text, const std::string& fre
                     ask.plain = lacks->second;
                     ask.plainAction = a.id;
                     ask.noes.erase(a.id);
+                    ask.firsts.erase(a.id);
                 }
         if (ask.plain.empty())
             ask.plain = "All right.";
@@ -361,9 +400,13 @@ std::string App::sophiaTalkPrompt()
     const GameRuntime& g = m_game;
     const Talk& t = g.talk;
     std::string s = sophiaKnows();
-    if (g.sitting)
+    if (sophiaSunning())
+        s += " You lie on your towel on the beach in your wine-red bikini" + sophiaSunWords() +
+             (gameLies() ? ", and the player lies on his own towel right beside you." : "; the player stands by you.");
+    else if (g.sitting)
         s += " The player is sitting beside you by the fire right now.";
     s += sophiaChattyWords();
+    s += sophiaBrokeOffWords();
     if (!t.cutOff.empty())
         s += " He cut you short while you were saying: \"" + t.cutOff + "\". You did not finish.";
     if (!t.owed.empty() && !t.meant)
@@ -392,7 +435,17 @@ void App::sophiaAnswer()
     if (said.empty())
         return;
     SophiaAsk ask = sophiaAskFor(said.back().second, t.his);
-    ask.system = sophiaTalkPrompt() + sophiaChatNotes() + ask.system + sophiaMindPrompt(true, true);
+    ++g.mind.linesSaid;
+    // something stands between them, and he is sorry: she says what it was that hurt her
+    const vf::game::SophQuarrel& quarrel = g.state.quarrel;
+    t.tellsHurt = !quarrel.raised && (quarrel.stage == vf::game::SophQuarrel::Sorry ||
+                                      (quarrel.stage == vf::game::SophQuarrel::Open &&
+                                       vf::game::regardMakesUp(g.data.sophiaChat.regard, t.his)));
+    t.thinks = sophiaPaced() ? vf::game::thinkPause(g.data.sophiaTiming, t.his, sophiaRoll()) : 0.f;
+    t.hesitated = false;
+    ask.system = sophiaTalkPrompt() + sophiaChatNotes() + ask.system +
+                 (t.tellsHurt ? vf::game::quarrelWords(g.data.sophiaWill, quarrel, true) : sophiaSlipWords()) +
+                 sophiaMindPrompt(true, true);
     if (const auto tired = g.data.sophiaBody.states.find("tired");
         std::exchange(t.woken, false) && tired != g.data.sophiaBody.states.end()) {
         ask.system += " " + tired->second.woken;
@@ -404,6 +457,7 @@ void App::sophiaAnswer()
     t.unjudged = true;
     t.he = ask.he;
     t.noes = ask.noes;
+    t.firsts = ask.firsts;
     if (!t.owed.empty())
         ask.longest = kLongScene;
     t.told = ask.system;
@@ -418,6 +472,8 @@ void App::sophiaAnswer()
                 t.he = r.he;
             if (const auto no = ask.noes.find(r.action); no != ask.noes.end())
                 sophiaCannedAnswer({ no->second }, "none", r.feel, false);
+            else if (const auto first = ask.firsts.find(r.action); first != ask.firsts.end())
+                sophiaCannedAnswer({ first->second }, r.action, r.feel, false);
             else
                 sophiaCannedAnswer({ r.say }, r.action, r.feel, false);
         } else {
@@ -434,12 +490,16 @@ void App::sophiaFollowUp()
     Talk& t = g.talk;
     t.followed = true; // once for every word of his
     t.followAt = -1.f;
-    t.whole = t.begun = t.broke = false;
+    t.whole = t.begun = t.broke = t.hesitated = false;
+    t.thinks = 0.f;
     SophiaAsk ask;
     ask.silenceOk = true;
     ask.must = "none"; // a remark, no deed
-    ask.system = sophiaTalkPrompt() + sophiaChatNotes() + " He has said nothing since your last word. Add one short "
-                 "remark, ask gently, or stay quiet with \"\". Do not repeat yourself." + sophiaMindPrompt(true, false);
+    const bool resumes = t.resumes;
+    ask.system = sophiaTalkPrompt() + sophiaChatNotes() +
+                 (resumes ? "" : " He has said nothing since your last word. Add one short "
+                                 "remark, ask gently, or stay quiet with \"\". Do not repeat yourself.") +
+                 sophiaMindPrompt(true, false);
     ask.history = talkSoFar(g.chatLog);
     ask.history.push_back({ "You", "(He has not answered.)" });
     t.told = ask.system;
@@ -464,7 +524,8 @@ void App::sophiaMeans(const std::string& line)
 {
     GameRuntime& g = m_game;
     Talk& t = g.talk;
-    if (g.staging || g.herTurn() || !sophiaOwnWords()) {
+    ++g.mind.linesSaid;
+    if ((g.staging && !g.armHold) || g.herTurn() || !sophiaOwnWords()) {
         sophiaUtter(line, "");
         return;
     }
@@ -578,7 +639,8 @@ void App::sophiaFindWords(float dt)
             return; // it ends with what she no longer says
     }
     t.meant->asked = true;
-    t.whole = t.begun = t.broke = false;
+    t.whole = t.begun = t.broke = t.hesitated = false;
+    t.thinks = 0.f;
     SophiaAsk ask;
     if (!t.meant->facts.empty())
         ask.longest = kLongScene;
@@ -693,9 +755,15 @@ void App::sophiaAnswerWorker(SophiaAsk ask)
     };
     // She does not say yes to what she will not do: the deed comes before the words.
     bool refused = false;
+    std::string after = "none"; // or she will, but something else comes first
     const auto refuses = [&](const std::vector<std::string>& sentences) {
         if (sentences.empty() || number != 0 || !ask.must.empty())
             return false;
+        if (const auto first = ask.firsts.find(reply.reply().action); first != ask.firsts.end()) {
+            after = first->first;
+            give({ first->second });
+            return refused = true;
+        }
         const auto no = ask.noes.find(reply.reply().action);
         if (no == ask.noes.end())
             return false;
@@ -715,11 +783,11 @@ void App::sophiaAnswerWorker(SophiaAsk ask)
                            });
     std::string action = "none", problem;
     if (refused) {
-        // that was all
+        action = after; // that was all
     } else if (llm.ok) {
         if (const std::vector<std::string> rest = reply.finish(); !refuses(rest))
             give(rest);
-        action = ask.noes.count(reply.reply().action) ? "none" : reply.reply().action;
+        action = refused ? after : ask.noes.count(reply.reply().action) ? "none" : reply.reply().action;
         if (number == 0 && action != "none")
             give({ "All right." });
         else if (number == 0 && !ask.silenceOk)
@@ -839,6 +907,8 @@ void App::sophiaJudges(const std::string& feel)
         return;
     t.judgedTo = t.judgesTo;
     sophiaTalked(t.his, t.he, feel);
+    if (std::exchange(t.tellsHurt, false) && m_game.state.quarrel.stage != vf::game::SophQuarrel::None)
+        m_game.state.quarrel.raised = true;
     sophiaTopicsTold(t.his);
 }
 
@@ -867,6 +937,8 @@ void App::sophiaSpeakOn(float dt)
             sophiaShow(*due);
         return;
     }
+    if (sophiaTakesTime(s, dt))
+        return;
     if (!s.shown)
         sophiaShow(s);
     sophiaFeels(s.feel, s.text);
@@ -948,7 +1020,8 @@ void App::sophiaTalkTick(float dt)
         if (const auto no = t.noes.find(deed); no != t.noes.end()) { // as the worker does with a real one
             said = { no->second };
             deed = "none";
-        }
+        } else if (const auto first = t.firsts.find(deed); first != t.firsts.end())
+            said = { first->second };
         sophiaCannedAnswer(said, deed, reply.reply().feel, true);
         t.broke = t.broke || reply.torn();
     }
@@ -956,6 +1029,7 @@ void App::sophiaTalkTick(float dt)
     if (!t.sounding.empty() && !g.audio.mixer()->queued("voice:" + t.sounding))
         t.sounding.clear();
     t.feltAgo = t.sounding.empty() ? t.feltAgo + dt : 0.f;
+    sophiaStartleTick(dt);
     sophiaSpeakOn(dt);
     if (t.whole && t.sentences.empty())
         sophiaJudges("calm"); // she has no words for it
@@ -970,12 +1044,14 @@ void App::sophiaTalkTick(float dt)
             m_sophiaBody.nod(); // yes
         t.hurt.clear();
         if (vf::game::regardLetsHerGo(g.data, g.state.regard, deed, t.he, t.followed ? "" : t.his))
-            sophiaOrder(deed);
+            sophiaAsked(deed);
         else // the model takes offence where he gave none
             spdlog::info("game chat: she stays, he was not unkind ('{}')", deed);
     }
 
-    if (!t.sentences.empty() || !t.sounding.empty())
+    if (t.holds && t.sounding.empty()) // she has it on the tip of her tongue
+        t.turn = Talk::Turn::Thinking;
+    else if (!t.sentences.empty() || !t.sounding.empty() || t.startled)
         t.turn = Talk::Turn::Speaking;
     else if (t.waiting || !t.whole || t.meant)
         t.turn = Talk::Turn::Thinking;
@@ -994,16 +1070,20 @@ void App::sophiaTalkTick(float dt)
     }
     // Her last word is over. He may answer now; if he does not, she sometimes
     // goes on by herself, but not while he is typing.
-    if (t.open && !t.followed && t.problem.empty()) {
+    if (t.open && (!t.followed || t.resumes) && t.problem.empty()) {
         const auto& last = g.chatLog.empty() ? std::pair<std::string, std::string>() : g.chatLog.back();
         if (cannedRun(g)) {
-            t.followAt = t.canned.empty() ? -1.f : g.data.sophiaTalk.followLo;
+            const bool silent = g.mind.hush > 0.f || (t.quiet == 0.f && sophiaFallsSilent());
+            t.followAt = t.canned.empty() || silent ? -1.f : g.data.sophiaTalk.followLo;
         } else if (t.quiet == 0.f && !g.scripted && last.first == "Sophia") {
             const vf::game::TalkPause p = vf::game::talkPause(
                 g.data.sophiaTalk, last.second.find('?', last.second.size() - std::min<size_t>(last.second.size(), 3)) != std::string::npos,
                 uint32_t(g.rng()), sophiaChatty());
-            t.followAt = p.speaks ? p.wait : -1.f;
+            // (by the fire she may let it rest: that is a silence of the good kind)
+            t.followAt = p.speaks && !sophiaFallsSilent() ? p.wait : -1.f;
         }
+        if (const float picks = sophiaPicksUp(); picks >= 0.f && !(cannedRun(g) && t.canned.empty()))
+            t.followAt = picks;
         if (t.followAt >= 0.f && t.quiet >= t.followAt && !alive &&
             !((g.chatting || g.talkLine) && t.field[0] != '\0')) {
             sophiaFollowUp();

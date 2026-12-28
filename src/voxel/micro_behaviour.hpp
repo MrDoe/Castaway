@@ -274,6 +274,7 @@ struct MicroBehaviour {
     bool sideways = false; // a crab: it walks with its flank first
     float wag = 0.17f;     // Swim: how far the body beats from side to side (rad)
     float headingTarget = 0.f;
+    float turnHaste = 1.f; // a person in a hurry comes round quicker by this
     bool hasHeadingTarget = false;
 
     // THE ESCAPE-SCAN CACHE. When the footprint probe reports a collision,

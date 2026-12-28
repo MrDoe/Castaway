@@ -53,6 +53,8 @@ The first call builds the game, later ones only start it. `./play.sh --new-game`
 - Look at a thing with the middle of the screen: if you can use it, a prompt with its key appears.
 - Water, food and tiredness are shown at the top right. Water comes from a well you dig on low
   grass, food from the garden, the palms and the sea.
+- A day on the island lasts half an hour. Towels from the backpack can be spread on the north
+  beach to lie in the sun.
 - With a fire burning you can cook. Corn goes on a stick and is held into the flames; for soup
   you need a pot to hang over them.
 - Sophia has her own needs and opinions. Call her with `V`, say something to her with `T`, or
