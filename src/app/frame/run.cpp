@@ -298,6 +298,8 @@ int App::run(const Args& args)
                          !args.shot.empty() || !args.shots.empty();
         if (!fx.headlessRun)
             m_animTime += dt;
+        else if (m_windInTests)
+            m_animTime += 1.0f / 60.0f;
         // A TAA toggle (editor sidebar, game Options) deferred itself to this
         // point: the queue drain is only safe here, between command buffers,
         // and this line is on the common path - the game branch never reaches

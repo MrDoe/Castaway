@@ -350,24 +350,30 @@ void VoxelField::build(const std::vector<VoxelRecord>& records,
     }
 
     // ---- carve depression: lower the terrain heightfield where carved --------
-    // The carve volume is a set of solid cells (the removed material). For each
-    // (x,z) column we take the lowest carve cell as the new terrain top, so the
-    // rendered landscape slumps into a depression of the carved diameter.
+    // The carve volume is a set of solid cells (the removed material). Where it
+    // breaks through the ground, the column's new top is the bottom of that
+    // hole, so the rendered landscape slumps into a depression of the carved
+    // diameter. A cavity that leaves ground above it (a cave) lowers nothing:
+    // only the subtractive field further down cuts it out.
     if (!carveCells.empty()) {
-        std::vector<float> colBottom(size_t(N) * N, 1e30f);
-        for (uint32_t k : carveCells) {
-            int x = int(k >> 20), y = int((k >> 10) & 0x3FFu), z = int(k & 0x3FFu);
-            float by = -0.5f * WORLD + (float(y) + 0.5f) * VOXEL;
-            size_t ci = size_t(z) * N + x;
-            if (by < colBottom[ci])
-                colBottom[ci] = by;
-        }
-        for (size_t i = 0; i < m_heightTex.size(); ++i) {
-            if (colBottom[i] < m_heightTex[i].x) {
-                m_heightTex[i].x = colBottom[i];
-                int16_t ny = int16_t(std::floor((colBottom[i] + 0.5f * WORLD) / VOXEL - 1.0f));
-                if (ny < m_colTop[i])
-                    m_colTop[i] = ny;
+        std::vector<uint32_t> byColumn = carveCells; // sorted by x, z, then from the top down
+        const auto order = [](uint32_t k) {
+            return uint64_t(k >> 20) << 20 | uint64_t(k & 0x3FFu) << 10 | (0x3FFu - ((k >> 10) & 0x3FFu));
+        };
+        std::sort(byColumn.begin(), byColumn.end(), [&](uint32_t a, uint32_t b) { return order(a) < order(b); });
+        for (size_t i = 0; i < byColumn.size();) {
+            const uint32_t x = byColumn[i] >> 20, z = byColumn[i] & 0x3FFu;
+            const size_t ci = size_t(z) * N + x;
+            int open = int(m_colTop[ci]); // the highest cell that is still ground
+            for (; i < byColumn.size() && byColumn[i] >> 20 == x && (byColumn[i] & 0x3FFu) == z; ++i) {
+                const int y = int((byColumn[i] >> 10) & 0x3FFu);
+                if (y >= open && open >= 0)
+                    open = std::min(open, y - 1);
+            }
+            if (open < int(m_colTop[ci])) {
+                const float bottom = -0.5f * WORLD + (float(open) + 1.5f) * VOXEL;
+                m_heightTex[ci].x = std::min(m_heightTex[ci].x, bottom);
+                m_colTop[ci] = std::min(m_colTop[ci], int16_t(open));
             }
         }
     }
@@ -799,8 +805,35 @@ VoxelField::Sample VoxelField::sample(int cx, int cy, int cz) const
         float cAir = -cd;                            // positive inside -> air
         if (cAir > out.d)
             out.d = cAir; // material/obj flag kept from the carved surface
+        if (!out.obj && cd > 0.0f && cd < 2.5f * VOXEL)
+            out.tex = uint8_t(v >> 8); // the ground round a hole wears the picture of the carve's material
     }
     return out;
+}
+
+void VoxelField::carvedCells(std::vector<glm::ivec3>& out) const
+{
+    for (size_t i = 0; m_carveMask && i <= m_carveMask; ++i) {
+        if (!m_carveKey[i] || int8_t(m_carveVal[i] & 0xFF) > 0)
+            continue;
+        const uint32_t k = m_carveKey[i] - 1u;
+        out.push_back({ int(k >> 20), int((k >> 10) & 0x3FFu), int(k & 0x3FFu) });
+    }
+}
+
+void VoxelField::carvedWalls(std::vector<glm::ivec3>& out) const
+{
+    std::vector<glm::ivec3> cut;
+    carvedCells(cut);
+    for (const glm::ivec3& c : cut) {
+        for (int a = 0; a < 6; ++a) {
+            glm::ivec3 n = c;
+            n[a / 2] += a % 2 ? 1 : -1;
+            const Sample s = sample(n.x, n.y, n.z);
+            if (s.d <= 0.0f && !s.obj)
+                out.push_back(n);
+        }
+    }
 }
 
 VoxelField::Sample VoxelField::sampleWorld(glm::vec3 p) const
@@ -809,6 +842,12 @@ VoxelField::Sample VoxelField::sampleWorld(glm::vec3 p) const
     int cy = int(std::floor((p.y + 0.5f * WORLD) / VOXEL));
     int cz = int(std::floor((p.z + 0.5f * WORLD) / VOXEL));
     return sample(cx, cy, cz);
+}
+
+bool VoxelField::carvedOut(int x, int y, int z) const
+{
+    uint32_t v;
+    return m_carveMask && carveFind(cellKey(uint32_t(x), uint32_t(y), uint32_t(z)), v) && int8_t(v & 0xFF) <= 0;
 }
 
 void VoxelField::carveInsert(uint32_t k, uint32_t v)

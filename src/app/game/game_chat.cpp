@@ -402,7 +402,8 @@ std::string App::sophiaTalkPrompt()
     std::string s = sophiaKnows();
     if (sophiaSunning())
         s += " You lie on your towel on the beach in your wine-red bikini" + sophiaSunWords() +
-             (gameLies() ? ", and the player lies on his own towel right beside you." : "; the player stands by you.");
+             (sophiaCuddles() ? ". You lie on your side against the player, your head on his shoulder and your arm across his chest, and you are happy there."
+              : gameLies() ? ", and the player lies on his own towel right beside you." : "; the player stands by you.");
     else if (g.sitting)
         s += " The player is sitting beside you by the fire right now.";
     s += sophiaChattyWords();
@@ -525,11 +526,20 @@ void App::sophiaMeans(const std::string& line)
     GameRuntime& g = m_game;
     Talk& t = g.talk;
     ++g.mind.linesSaid;
-    if ((g.staging && !g.armHold) || g.herTurn() || !sophiaOwnWords()) {
-        sophiaUtter(line, "");
+    // (a recording has more in it than her voice made for the moment: it goes first, once)
+    const std::string id = g.data.lineOf(line);
+    const bool recorded = !id.empty() && g.data.audio.voices.count(id);
+    if ((g.staging && !g.armHold) || g.herTurn() || !sophiaOwnWords() ||
+        (recorded && !g.mind.heard.count(id))) {
+        if (recorded)
+            g.mind.heard.insert(id);
+        if (line.starts_with('@'))
+            sophiaSaysLine(id);
+        else
+            sophiaUtter(line, "");
         return;
     }
-    t.meant = Talk::Meant { line, {} };
+    t.meant = Talk::Meant { g.data.words(line), {} };
     t.turn = Talk::Turn::Thinking;
 }
 

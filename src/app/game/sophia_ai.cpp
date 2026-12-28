@@ -163,7 +163,8 @@ std::string App::sophiaSteerState(bool forChoice)
                  : g.armHold && g.sitting ? "sitting by the fire with his arm round her; she leans on his shoulder and likes it there"
                                         : "close with her, in the moment";
         else if (gameLies())
-            s += "lying on his own towel on the beach, close beside hers";
+            s += sophiaCuddles() ? "lying on his towel with his arm round her; her head is on his shoulder and her arm across his chest"
+                                 : "lying on his own towel on the beach, close beside hers";
         else if (g.sitting)
             s += (g.sophiaFireSit || (sheSitsOnLog() && heSitsOnLog())) ? "sitting close with her by the fire"
                                  : "sitting by the fire, apart from her";

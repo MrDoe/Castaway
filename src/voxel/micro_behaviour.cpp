@@ -250,8 +250,12 @@ void MicroBehaviour::updateAirborne(float dt)
         swing = glm::clamp(swing + (open ? step : -step), 0.f, 1.f);
         offset = glm::vec3(0.f);
         // eased: a heavy leaf starts and stops gently
-        rot = axisRotation(glm::vec3(0.f, 1.f, 0.f),
-                           openAngle * swing * swing * (3.f - 2.f * swing));
+        float turn = openAngle * swing * swing * (3.f - 2.f * swing);
+        if (shake > 0.f) { // somebody pulls at it, and the lock holds
+            shake -= dt;
+            turn += std::copysign(0.009f, openAngle) * std::abs(std::sin(airTime * 22.f)) * std::min(1.f, 5.f * shake);
+        }
+        rot = axisRotation(glm::vec3(0.f, 1.f, 0.f), turn);
         return;
     }
     if (kind == Kind::Spin) {

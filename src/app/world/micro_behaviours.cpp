@@ -376,7 +376,7 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
         smileWant = 0.f;
         lid = std::min(lid, 1.f - std::clamp((m_game.herBed - 3.f) / 1.5f, 0.f, 1.f));
     }
-    if (sophiaSunning())
+    if (sophiaSunning() && !(m_game.staging && m_game.stagingKind == vf::game::StageKind::Straddle))
         lid = std::min(lid, 1.f - m_game.mind.sunShut);
     if (sophiaCobMouth() >= 0.f && !(hers && level >= 0.f)) // she eats
         smileWant = 0.f;
@@ -762,7 +762,7 @@ void App::sophiaTalkBody(vf::voxel::MicroBehaviour& b, float dt)
                                       std::max(0.f, g.audio.mixer()->speakingLevel()), dt);
     m_sophiaInTalk = now != Attention::None;
     m_sophiaAttention = now;
-    if (sophiaSunning())
+    if (sophiaSunning() && !(g.staging && g.stagingKind == vf::game::StageKind::Straddle))
         sophiaSunFace(b, dt);
     const bool own = g.staging || sophiaLying() || sophiaSwimming() || sophiaSunning() || (b.clip && b.clipActive && b.clip->ownHead);
     // her face to his: round, and up as he stands over her (her stance only
@@ -1296,6 +1296,9 @@ void App::updateMicroBehaviours(float dt)
                     // eyes while she speaks (cleared when the dialogue ends).
                     b.lookEye = m_camera.pos;
                     b.hasLook = true;
+                } else if (int(i) == m_sophiaMicro && m_game.mind.visit.clipLeft > 0.f && !talking) {
+                    b.lookEye = m_game.mind.visit.door; // knocking, she looks at the door
+                    b.hasLook = true;
                 } else if (int(i) == m_sophiaMicro && (!sophiaSeated() || dialoguePlaying || talking) &&
                            glm::length(flat) < 4.f && std::abs(to.y) < 1.5f) {
                     // Passing near him: glance over (head yaw+pitch in the
@@ -1459,7 +1462,8 @@ void App::updateMicroBehaviours(float dt)
                 const vf::game::KissShot& shot = m_game.shot;
                 // (with his arm round her on the log he stays as he sits)
                 const bool staged = m_game.staging &&
-                                    !(m_game.sitting && m_game.stagingKind == vf::game::StageKind::Arm);
+                                    !(m_game.sitting && (m_game.stagingKind == vf::game::StageKind::Arm ||
+                                                         m_game.stagingKind == vf::game::StageKind::Straddle));
                 const glm::vec3 fwd =
                     m_game.staging ? glm::vec3(std::cos(shot.pitch) * std::cos(shot.yaw), std::sin(shot.pitch),
                                                std::cos(shot.pitch) * std::sin(shot.yaw))
@@ -1507,13 +1511,7 @@ void App::updateMicroBehaviours(float dt)
                                                m_game.player.pos.z + kBehindEyes * std::sin(a),
                                                m_game.player.pos.y, int(i));
                     }
-                    const float highest = *std::max_element(tops.begin(), tops.end());
-                    float sum = 0.f;
-                    int n = 0;
-                    for (const float top : tops)
-                        if (top > highest - 0.25f)
-                            sum += top, ++n;
-                    drop = std::clamp(m_game.player.pos.y - sum / float(n), 0.f, 0.25f);
+                    drop = vf::game::soleDrop(m_game.player.pos.y, tops);
                 }
                 // (in a scene he goes with his eyes, which are down there already; seated, his
                 // place is measured from the seat)
@@ -1614,12 +1612,18 @@ void App::updateMicroBehaviours(float dt)
                     b.offset.y -= 60.f;
             }
             const bool swims = int(i) == m_sophiaMicro && sophiaSwimming();
-            const bool suns = int(i) == m_sophiaMicro && sophiaSunning();
-            const bool heLies = gameLies() && !m_game.staging &&
+            const bool straddling = m_game.active && m_game.staging &&
+                                    m_game.stagingKind == vf::game::StageKind::Straddle &&
+                                    int(i) == m_sophiaMicro;
+            const bool suns = int(i) == m_sophiaMicro && sophiaSunning() && !straddling;
+            const bool heLies = gameLies() &&
+                                (!m_game.staging || m_game.stagingKind == vf::game::StageKind::Straddle) &&
                                 m_microOccluders[i].layerFile == "../../assets/models/player_body.glb";
             if (heLies)
                 gameLieBody(b, false);
-            if (suns)
+            if (straddling)
+                sophiaSunPose(b); // the late straddle blend starts from this towel pose
+            else if (suns)
                 sophiaSunPose(b);
             else if (swims)
                 b.poseActive = b.hasLook = false;
@@ -1643,8 +1647,13 @@ void App::updateMicroBehaviours(float dt)
                 b.escapeValid = false;
                 b.command = vf::voxel::MicroBehaviour::Command::Stop;
                 b.hasHeadingTarget = false;
-                b.lookEye = m_game.kissLook;
-                b.hasLook = true;
+                if (m_game.stagingKind == vf::game::StageKind::Straddle) {
+                    b.hasLook = false; // the authored head/neck fold aims at him
+                    b.followGround = false;
+                } else {
+                    b.lookEye = m_game.kissLook;
+                    b.hasLook = true;
+                }
             }
             if (b.clip && b.clipActive && b.clip->ownHead && !m_game.staging)
                 b.hasLook = false;
@@ -2321,10 +2330,23 @@ void App::updateMicroBehaviours(float dt)
         // their rotations (the segments and the joints stay as they were
         // uploaded). Sophia's face augments hers in place first (jaw/gaze).
         if (int(i) == m_sophiaMicro) {
+            const bool straddling = m_game.active && m_game.staging &&
+                                    m_game.stagingKind == vf::game::StageKind::Straddle &&
+                                    int(i) == m_game.stagingBehaviour;
+            if (straddling) {
+                sophiaStraddle(b, dt);
+                // animateBones() has already run; upload the placement changed by the blend.
+                m_microSvoPass.setWorldAnimation(i, b.renderOffset(), b.rot, b.pivot, true);
+            }
+            if (sophiaCuddles() && !straddling) {
+                sophiaCuddleBody(b);
+                m_microSvoPass.setWorldAnimation(i, b.renderOffset(), b.rot, b.pivot, true);
+            }
             // (here, behind the obstacle test: that puts back the pose of the
             // step it withdraws, and the log she sits on is an obstacle)
             sophiaHandsOnLap(b, dt);
             if (m_game.active && m_game.staging && int(i) == m_game.stagingBehaviour &&
+                m_game.stagingKind != vf::game::StageKind::Straddle &&
                 std::abs(m_game.shot.lean) > 1e-3f)
                 sophiaLeanHead(b, m_game.shot.lean);
             if (m_game.active)

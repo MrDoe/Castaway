@@ -48,7 +48,7 @@ void main()
     vec3 rd = normalize(pc.camFwd.xyz + ndc.x * pc.a.x * pc.a.y * pc.camRight.xyz -
                         ndc.y * pc.a.x * pc.camUp.xyz);
     vec3 ro = pc.camPos.xyz;
-    gUnderwater = ((gRenderFlags & 8) != 0) && ro.y < kWaterLevel && underWater(ro.xz);
+    gUnderwater = ((gRenderFlags & 8) != 0) && seaAt(ro);
 
     // The main backend's own resolution of this pixel, used as the depth test.
     // gpos is (world position, hitType); the sky pass writes zero, and the water
@@ -88,7 +88,7 @@ void main()
     // seen from under the water, a traced object is as far away through the water as the
     // terrain behind it (it took no fog at all before)
     if (gUnderwater)
-        col = underwaterFog(col, t);
+        col = underwaterFog(col, t, seaLitTo(ro + rd * t));
 
     imageStore(uOutHdr, pix, vec4(col, 1.0));
     vec3 n = microNormal(p, 1.0 * microVoxelSize());

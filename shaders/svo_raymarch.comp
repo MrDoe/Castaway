@@ -139,7 +139,7 @@ void main()
     vec3 rd = normalize(pc.camFwd.xyz + ndc.x * pc.a.x * pc.a.y * pc.camRight.xyz -
                         ndc.y * pc.a.x * pc.camUp.xyz);
     vec3 ro = pc.camPos.xyz;
-    gUnderwater = ((gRenderFlags & 8) != 0) && ro.y < kWaterLevel && underWater(ro.xz);
+    gUnderwater = ((gRenderFlags & 8) != 0) && seaAt(ro);
 
     vec3 col;
     float tHit = -1.0;

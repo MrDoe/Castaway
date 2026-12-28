@@ -54,7 +54,7 @@ float App::terrainTopAt(float x, float z)
         return -1e9f;
     const glm::ivec3 c = worldCell(glm::vec3(x, 0.0f, z));
     if (c.x < 0)
-        return -1e9f;
+        return m_sea.floorAt(x, z, -1e9f); // the sea goes on round the square
     // The CPU mirror of the height texture the terrain is SHADED from: the
     // bake's column tops, patched synchronously after every live stamp
     // (patchHeightTexture). A store scan would snap to the voxel staircase,
@@ -157,6 +157,8 @@ float App::supportTopAt(float x, float z, float nearY, int skipMicro)
 
 bool App::worldSolidAt(glm::vec3 p)
 {
+    if (p.y < -0.9f && m_sea.solidAt(p)) // (no part of it reaches the water's surface)
+        return true;
     if (!m_layers.loaded())
         return false;
     const glm::ivec3 c = worldCell(p);

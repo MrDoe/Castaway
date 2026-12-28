@@ -355,6 +355,7 @@ int App::recordHeadlessFrame(FrameSync& fr)
             // interactive path - reads gpos as its depth reference and overwrites
             // a pixel only where a micro surface is nearer than what the main
             // backend already resolved there. A no-op when none are loaded.
+            recordSea(fr.cmd, push);
             if (!m_microSvoPass.empty()) {
                 m_microSvoPass.record(fr.cmd, push, m_frameIdx % kMaxFramesInFlight);
                 VkMemoryBarrier2 mb2 { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };

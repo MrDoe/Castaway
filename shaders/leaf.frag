@@ -23,6 +23,7 @@ layout(location = 1) in vec3 vN;
 layout(location = 2) in vec2 vUV;
 layout(location = 3) flat in vec4 vCard; // layer, openness, seed, -
 layout(location = 4) flat in vec3 vTint;
+layout(location = 6) in vec3 vMove;
 layout(location = 7) flat in vec4 vEndA; // bark: xyz, radius
 layout(location = 8) flat in vec4 vEndB;
 layout(location = 9) flat in vec2 vRun;
@@ -141,7 +142,7 @@ void barkMain(vec3 rd)
     oB = vec4(kCover * p, kCover); // w: a tree covers this pixel
     oC = vec4(kCover * n, 0.0);
     oD = vec4(kCover * alb, 0.0);
-    oE = vec4(kCover * p, 0.0);
+    oE = vec4(0.0); // (a limb does not move)
 }
 
 void main()
@@ -177,12 +178,12 @@ void main()
 
     // a little greyer than the photo: living crowns are duller than one leaf
     const float lum = dot(tex.rgb, vec3(0.3, 0.55, 0.15));
-    const vec3 alb = mix(vec3(lum), tex.rgb, 0.78) * 0.66 * vTint * (0.55 + 0.9 * vCard.z);
+    const vec3 alb = mix(vec3(lum), tex.rgb, 0.60) * 0.66 * vTint * (0.55 + 0.9 * vCard.z);
 
     // the third term is how much sky light reaches this leaf
     oA = vec4(kCover, kCover * lit, kCover * open * open * 0.8, 0.0);
     oB = vec4(kCover * vWorld, kCover); // w: a tree covers this pixel
     oC = vec4(kCover * n, 0.0);
     oD = vec4(kCover * alb, 0.0);
-    oE = vec4(kCover * vWorld, 0.0); // w = 0: not shadow-marched as grass is
+    oE = vec4(kCover * vMove, 0.0); // w = 0: not shadow-marched as grass is
 }

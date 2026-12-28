@@ -54,6 +54,7 @@ struct MicroBehaviour {
     float swingSeconds = 1.2f;      // Hinge: from shut to open
     float swing = 0.f;              // Hinge: 0 shut .. 1 open
     bool open = false;              // Hinge: where it is heading
+    float shake = 0.f;              // Hinge: s it still rattles in its frame
 
     float scale = 1.f;         // the layer's: a clip's way of the body grows with the figure
     bool rigid = false;        // no skeleton: the body moves as one piece

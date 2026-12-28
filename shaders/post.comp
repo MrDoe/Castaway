@@ -190,23 +190,40 @@ float seaNoise(vec2 p)
                mix(seaHash(vec3(i + vec2(0.0, 1.0), 1.0)), seaHash(vec3(i + vec2(1.0), 1.0)), u.x), u.y);
 }
 
-// Shafts: the surface's waves focus the sun into beams, which seen in perspective fan out
-// from the sun's direction under water (steeper than in air: the light is bent down).
-vec3 seaShafts(vec3 rd, float sceneT, float time)
+#include "sea_light.glsl"
+// Shafts: the surface's waves focus the sun into beams that stand in the water, leaning as the light
+// does. Marched along the view ray: at each step, does a beam come down here? A beam is a bright spot
+// of a slow pattern on the surface, followed down along the light.
+vec3 seaShafts(vec3 ro, vec3 rd, float sceneT, float time, float dither)
 {
+    const int kSteps = 40;
     const vec3 sun = normalize(pc.sunDir.xyz);
-    // leaning towards the sun but near upright, so there are shafts whichever way one looks
-    const vec3 toSun = normalize(-refract(-sun, vec3(0.0, 1.0, 0.0), 0.75) + vec3(0.0, 1.6, 0.0));
-    const float along = clamp(dot(rd, toSun) * 0.75 + 0.45, 0.0, 1.0);
-    const vec3 u = normalize(cross(toSun, vec3(0.31, 0.0, 0.95)));
-    const vec3 v = cross(toSun, u);
-    const vec2 around = normalize(vec2(dot(rd, u), dot(rd, v)) + 1e-5);
-    float beam = 0.6 * seaNoise(around * 7.0 + vec2(time * 0.21, -time * 0.17)) +
-                 0.4 * seaNoise(around * 19.0 - vec2(time * 0.37, time * 0.29));
-    beam = smoothstep(0.48, 0.86, beam);
     const float day = smoothstep(0.0, 0.4, sun.y);
-    const float water = 1.0 - exp(-sceneT * 0.14); // more water in the way, more scatter
-    return vec3(0.16, 0.46, 0.62) * (beam * 0.80 + 0.06) * pow(along, 2.0) * water * day;
+    if (day <= 0.0)
+        return vec3(0.0);
+    // (steeper than in air, for the light is bent down; and never flat)
+    const vec3 toSun = normalize(-refract(-sun, vec3(0.0, 1.0, 0.0), 0.75) + vec3(0.0, 0.8, 0.0));
+    const vec2 lean = toSun.xz / toSun.y;
+    const float far = min(sceneT, 26.0);
+    float sum = 0.0;
+    for (int k = 0; k < kSteps; ++k) {
+        // (short steps near the eye, where a beam is broad on the screen; and only half a step
+        // of dither: this comes after the smoothing over time, which would have hidden more)
+        const float u = (float(k) + 0.25 + 0.5 * dither) / float(kSteps);
+        const float t = far * u * (0.4 + 0.6 * u), dt = far * (0.4 + 1.2 * u) / float(kSteps);
+        const vec3 p = ro + rd * t;
+        const float deep = -0.9 - p.y;
+        if (deep < 0.0)
+            break;
+        const vec2 q = p.xz + lean * deep;
+        // where the beams stand, and what flickers in them
+        const float spot = seaNoise(q * 0.62 + vec2(time * 0.030, -time * 0.022));
+        const float fine = seaNoise(q * 2.3 + vec2(-time * 0.11, time * 0.09));
+        const float beam = smoothstep(0.68, 0.86, 0.80 * spot + 0.28 * fine);
+        sum += beam * exp(-deep * 0.13) * smoothstep(0.0, 1.2, deep) * exp(-t * kSeaMurk) * dt;
+    }
+    const float along = 0.55 + 0.45 * pow(clamp(dot(rd, toSun), 0.0, 1.0), 2.0);
+    return vec3(0.20, 0.40, 0.45) * min(sum, 2.5) * 0.95 * along * day;
 }
 
 // The bed's height at a place (common_base.glsl: heightAt).
@@ -220,7 +237,19 @@ float seaBed(vec2 xz)
                mix(imageLoad(uHeight, ivec2(i0.x, i1.y)).r, imageLoad(uHeight, i1).r, f.x), f.y);
 }
 
-#include "sea_light.glsl"
+// How far a place in the sea has land over it (common_base.glsl: landOver).
+float seaRoof(vec3 p)
+{
+    if ((gRenderFlags & 131072) == 0 || p.y >= -0.9 || max(abs(p.x), abs(p.z)) > 0.5 * pc.b.x)
+        return 0.0;
+    if (seaBed(p.xz) < p.y + 0.35)
+        return 0.0;
+    const float e = 0.7;
+    const float over = min(min(seaBed(p.xz + vec2(e, 0.0)), seaBed(p.xz - vec2(e, 0.0))),
+                           min(seaBed(p.xz + vec2(0.0, e)), seaBed(p.xz - vec2(0.0, e))));
+    return smoothstep(0.4, 1.6, over - p.y);
+}
+
 // SILT over the bed: what the storm stirred up hangs in a layer over the ground, densest at
 // it, in slow drifting clouds. Marched along the view ray; rgb = the light it sends to the
 // eye, a = the share of what lies behind it that still comes through.
@@ -238,6 +267,8 @@ vec4 seaSilt(vec3 ro, vec3 rd, float sceneT, float time, vec3 open, float dither
         const float t = 0.5 * (last + next), dt = next - last;
         last = next;
         const vec3 p = ro + rd * t;
+        if (max(abs(p.x), abs(p.z)) > 0.5 * pc.b.x)
+            continue; // (the open sea is clear, and its bed is not known here)
         const float bed = seaBed(p.xz);
         const float deep = -0.9 - bed; // none where the sea is shallow
         if (deep < 0.35)
@@ -247,13 +278,13 @@ vec4 seaSilt(vec3 ro, vec3 rd, float sceneT, float time, vec3 open, float dither
         const float puff = 0.62 * seaNoise(p.xz * 0.55 - drift + p.y * 0.35) +
                            0.38 * seaNoise(p.xz * 1.7 - drift * 2.3 - p.y * 0.8 + 17.0);
         const float layer = min(0.85, 0.36 * deep) * (0.30 + 1.3 * puff);
-        const float dense = 1.25 * smoothstep(0.34, 0.74, puff) * exp(-high * high / (layer * layer)) *
+        const float dense = 0.30 * smoothstep(0.34, 0.74, puff) * exp(-high * high / (layer * layer)) *
                             smoothstep(0.35, 1.2, deep);
         const float through = exp(-dense * dt);
         // far clouds are lost in the open water like everything else
         // (lighter at the top of a cloud, where the light comes in)
         const vec3 lit = cloud * (0.70 + 0.55 * smoothstep(0.0, 1.0, high / layer));
-        sum += clear * (1.0 - through) * mix(open, lit, exp(-t * 0.18));
+        sum += clear * (1.0 - through) * mix(open, lit, exp(-t * kSeaMurk));
         clear *= through;
     }
     return vec4(sum, clear);
@@ -364,7 +395,7 @@ void main()
                              ndc.y * pc.a.x * pc.camUp.xyz);
         if ((gRenderFlags & 8) != 0 && ray.y < 0.0 && pc.camPos.y > kSeaY) {
             float t = (pc.camPos.y - kSeaY) / -ray.y;
-            float haze = max(1.0 - smoothstep(0.0, 0.03, -ray.y), smoothstep(80.0, 500.0, t));
+            float haze = smoothstep(70.0, clamp(10.0 - 100.0 * ray.y * t, 260.0, 500.0), t);
             gain = mix(1.0, gain, haze);
         }
         hdr *= gain;
@@ -379,16 +410,17 @@ void main()
                                    ndc.y * pc.a.x * pc.camUp.xyz);
         const vec3 water = seaWater(normalize(pc.sunDir.xyz).y);
         const float gain = max(pc.skyGain.x, 0.0);
-        const float fog = 1.0 - exp(-length(worldPos - pc.camPos.xyz) * 0.18);
+        const float fog = 1.0 - exp(-length(worldPos - pc.camPos.xyz) * kSeaMurk);
         // the bed's own fade at the world's edge (traced objects have none)
-        const float rim = hitType < 1.5
+        const float rim = hitType < 1.5 && (gRenderFlags & 131072) == 0
             ? smoothstep(5.0, 0.4, 0.5 * pc.b.x - max(abs(worldPos.x), abs(worldPos.z))) *
               smoothstep(0.25, 0.7, -0.9 - worldPos.y)
             : 0.0;
-        const vec3 low = vec3(0.88, 0.90, 0.88), high = vec3(1.0, 1.9, 1.45);
-        const vec3 behind = water * mix(low, high, smoothstep(-0.25, 0.45, ray.y));
-        const vec3 level = water * mix(low, high, smoothstep(-0.25, 0.45, min(ray.y, 0.0)));
-        hdr += (behind * gain - water) * fog * (1.0 - rim) + level * (gain - 1.0) * rim;
+        const vec3 behind = water * seaTowards(ray.y);
+        const vec3 level = water * seaTowards(min(ray.y, 0.0));
+        const float in_ = seaRoof(pc.camPos.xyz);
+        const float lit = 1.0 - 0.42 * in_ - mix(0.42, 0.26, in_) * seaRoof(worldPos);
+        hdr += (behind * gain - water) * lit * fog * (1.0 - rim) + level * (gain - 1.0) * rim;
     }
 
     if ((gRenderFlags & 65536) != 0) {
@@ -398,9 +430,10 @@ void main()
         const float sceneT = hitType > 0.5 ? length(worldPos - pc.camPos.xyz) : 40.0;
         const vec3 open = seaWater(normalize(pc.sunDir.xyz).y) * max(pc.skyGain.x, 0.0);
         const float dither = fract(52.9829189 * fract(dot(vec2(pix), vec2(0.06711056, 0.00583715))));
+        const float day = 1.0 - seaRoof(pc.camPos.xyz); // none of it in a cave
         const vec4 silt = seaSilt(pc.camPos.xyz, rd, sceneT, pc.misc.y, open, dither);
-        hdr = hdr * silt.a + silt.rgb;
-        hdr += seaShafts(rd, sceneT, pc.misc.y) + seaSpecks(pc.camPos.xyz, rd, sceneT, pc.misc.y);
+        hdr = mix(hdr, hdr * silt.a + silt.rgb, day);
+        hdr += day * seaShafts(pc.camPos.xyz, rd, sceneT, pc.misc.y, dither) + (0.1 + 0.9 * day) * seaSpecks(pc.camPos.xyz, rd, sceneT, pc.misc.y);
     }
 
     // The meter returns LOG2 stops, so exp2 turns it into the linear multiplier

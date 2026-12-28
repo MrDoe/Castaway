@@ -527,6 +527,8 @@ bool loadManifest(const std::string& path, std::vector<WorldLayer>& out)
                         j.str(layer.variant);
                     else if (k == "hollow")
                         j.boolean(layer.hollow);
+                    else if (k == "glow")
+                        j.num(layer.glow);
                     else if (k == "outfits") {
                         if (!j.eat('{'))
                             return false;
@@ -1634,6 +1636,8 @@ bool writeManifest(const std::string& path, const std::vector<WorldLayer>& layer
             std::fprintf(f, ", \"weathered\": %.2f", l.weathered);
         if (l.hollow)
             std::fprintf(f, ", \"hollow\": true");
+        if (l.glow != 1.f)
+            std::fprintf(f, ", \"glow\": %.2f", l.glow);
         if (!l.looks.empty()) {
             std::fprintf(f, ", \"looks\": [");
             for (size_t k = 0; k < l.looks.size(); ++k)

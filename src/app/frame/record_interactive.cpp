@@ -31,9 +31,17 @@ namespace app {
 int App::frameRenderFlags() const
 {
     constexpr float kSea = -0.9f; // kWaterLevel in the shaders
+    // 131072: a world with a sea. All that lies below its level is in it (seaAt in the shaders), also
+    // a cave under the land, and past the edge it goes on, so nothing is to fade there.
     const bool inSea = m_camera.pos.y < kSea &&
-                       vf::voxel::sharedHeightmap().sample(m_camera.pos.x, m_camera.pos.z) < kSea;
-    return m_renderFlags | (inSea ? 65536 : 0);
+                       (m_sea.loaded() || vf::voxel::sharedHeightmap().sample(m_camera.pos.x, m_camera.pos.z) < kSea);
+    // 262144: in a cave, the ground well over the eye all round. No grass and no leaves are drawn then: they
+    // stand on the land over it, and showed where a look slipped between two stones.
+    const auto over = [&](float dx, float dz) {
+        return vf::voxel::sharedHeightmap().sample(m_camera.pos.x + dx, m_camera.pos.z + dz) > m_camera.pos.y + 1.2f;
+    };
+    const bool inCave = m_sea.loaded() && over(0.7f, 0.0f) && over(-0.7f, 0.0f) && over(0.0f, 0.7f) && over(0.0f, -0.7f);
+    return m_renderFlags | (inSea ? 65536 : 0) | (m_sea.loaded() ? 131072 : 0) | (inCave ? 262144 : 0);
 }
 
 bool App::presentInteractiveFrame(FrameSync& fr, VkSemaphore acquired, uint32_t imgIdx)
@@ -158,6 +166,7 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
     m_taaActive = m_taaEnabled && (!headlessRun || m_taaInTests) && !m_studio.active &&
                   m_taaResolved.img && m_taaHistory[0].img && m_taaHistory[1].img;
     m_taaJitterOn = m_taaActive;
+    m_furPass.setWindStep(m_taaActive ? std::clamp(m_animTime - m_prevAnimTime, 0.0f, 0.1f) : 0.0f);
     if (m_taaJitterOn) {
         const auto halton = [](uint32_t i, uint32_t base) {
             float f = 1.0f, r = 0.0f;
@@ -378,6 +387,7 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
     // render modes, after the barrier above has made the images readable.
     if (m_taaActive)
         m_microSvoPass.clearMotion(fr.cmd);
+    recordSea(fr.cmd, push);
     if (!m_microSvoPass.empty()) {
         m_microSvoPass.record(fr.cmd, push, uint32_t(m_frameIdx % kMaxFramesInFlight));
         // Src must include FRAGMENT: the mesh worlds' raster fragments write

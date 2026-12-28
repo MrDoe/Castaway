@@ -250,10 +250,8 @@ bool App::createOffscreen(uint32_t w, uint32_t h)
     // when 3DGS is actually used (or on resize of an active 3DGS session).
     m_postPass.updateDescriptors(m_hdr.view, m_gpos.view, m_offscreen.view);
     m_postPass.setHeightmapView(m_heightImg.view);
-    if (m_studioRefPass.valid()) {
-        m_studioRefPass.setOutputImage(m_offscreen.view);
-        m_studioRefPass.setMaskImage(m_gpos.view, VK_IMAGE_LAYOUT_GENERAL);
-    }
+    if (m_studioRefPass.valid())
+        m_studioRefPass.setImages(m_offscreen.view, m_gpos.view, VK_IMAGE_LAYOUT_GENERAL);
     // The meter holds a view of m_hdr, so it must be rebound whenever that
     // image is recreated — otherwise it keeps metering a freed image.
     if (m_expoPass.exposureBuffer())
@@ -664,6 +662,8 @@ bool App::initVulkan()
     // lamp read as "the manifest entry does nothing").
     if (!step(m_microSvoPass.init(m_ctx), "micro-object pass"))
         return false;
+    if (!step(m_seaPass.init(m_ctx, m_microSvoPass.setLayout()), "sea pass"))
+        return false;
     m_microSvoPass.updateDescriptors(m_hdr, m_gpos, m_gnorm);
     m_microSvoPass.setHeightmapView(m_heightImg.view);
     m_microSvoPass.setObjVolumeView(m_objVolImg.view);
@@ -928,6 +928,7 @@ void App::destroy()
     m_studioRefPass.destroy();
     m_expoPass.destroy();
     m_oitPass.destroy();
+    m_seaPass.destroy();
     m_microSvoPass.destroy();
     m_furPass.destroy();
     m_ssrPass.destroy();

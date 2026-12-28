@@ -22,6 +22,7 @@
 //   snaplater N            the same, N frames on (mid-walk pictures)
 //   order ACTION           ask Sophia to do it (expect log lines / wood N)
 //   flag NAME              set a story flag
+//   noflag NAME            clear a story flag
 //   use                    press the use key
 //   call                   press the call-Sophia key (V)
 //   dig N                  N spade strokes
@@ -29,6 +30,7 @@
 //   stroke SHARE           hold the tool at this share of a blow (-1: let go)
 //   stage SHARE            hold a staged scene at this share of its time (-1: let go)
 //   lap SHARE              hold her at this share of the way onto his lap (-1: let go)
+//   straddle SHARE         hold her beach-towel -> mounted blend (-1: let go)
 //   clock HH:MM [NIGHTS]   set the time of day, that many nights on (expect clock FROM TO)
 //   searched SECONDS       he has been at this step for so long
 //                          (expect help metres|way|none: what the compass shows)
@@ -153,7 +155,9 @@ constexpr ConsoleHelp kConsoleHelp[] = {
     { "Sophia", "gesture ID", "her hands do it again and again; 'gesture none' ends that" },
     { "Sophia", "smile LEVEL", "hold her smile, 0 to 1; 'smile none' ends that" },
     { "World", "clock HH:MM", "the time of day" },
+    { "World", "taa on|off", "the smoothing of the picture over time" },
     { "World", "flag NAME", "set a story flag" },
+    { "World", "noflag NAME", "clear a story flag" },
     { "World", "searched SECONDS", "so long he has looked for the next goal (240: the compass helps)" },
     { "World", "newgame", "start over: the running game is replaced" },
     { "World", "menu ACTION", "press a menu button" },
@@ -163,11 +167,13 @@ constexpr ConsoleHelp kConsoleHelp[] = {
     { "Pictures", "snaplater FRAMES", "a picture that many frames on" },
     { "Pictures", "stroke SHARE", "hold the tool at this share of a blow, -1 lets go" },
     { "Pictures", "lap SHARE", "hold her at this share of the way onto his lap, -1 lets go" },
+    { "Pictures", "straddle SHARE", "hold her beach-towel -> mounted blend, -1 lets go" },
     { "Pictures", "stage SHARE", "hold a scene with her at this share of its time, -1 lets go" },
     { "Scripts", "wait SECONDS", "before the next command" },
     { "Scripts", "settle", "until the world has loaded" },
     { "Scripts", "log", "his place, her place and the prompt" },
     { "Scripts", "expect WHAT ...", "check something (expect flag NAME, expect prompt TEXT ...)" },
+    { "Scripts", "await SECONDS WHAT ...", "wait until such a check holds" },
     { "Scripts", "run FILE", "the commands in a file" },
     { "Scripts", "help [COMMAND]", "this list, or one command" },
 };
@@ -345,6 +351,25 @@ GameKeys App::gameScriptKeys(float dt)
             }
             if (g.player.inWater)
                 keys.jump = true; // swim up and over the shore
+        }
+    } else if (cmd == "swim") { // swim X Y Z [SECONDS]: under water, feet to that point, as a diver who looks there
+        glm::vec3 target(0.f);
+        float timeout = 20.f;
+        is >> target.x >> target.y >> target.z;
+        if (!is)
+            failure = "swim needs X Y Z";
+        is >> timeout;
+        const glm::vec3 d = target - feet;
+        if (failure.empty() && glm::length(d) < 0.45f) {
+            done = true;
+        } else if (failure.empty() && s.elapsed > timeout) {
+            failure = "did not arrive";
+            spdlog::info("game script: he is at {:.2f} {:.2f} {:.2f}", feet.x, feet.y, feet.z);
+        } else if (failure.empty()) {
+            m_camera.yaw = std::atan2(d.z, d.x);
+            m_camera.pitch = std::asin(glm::clamp(d.y / glm::length(d), -1.f, 1.f));
+            keys.move = { 0.f, 1.f };
+            keys.dive = feet.y + g.data.player.eye > g.data.player.waterLevel - 0.3f; // (it sinks him: only until the head is under)
         }
     } else if (cmd == "dive" || cmd == "rise") {
         // hold the dive key (or space) for SECONDS: the head goes under, or comes up
@@ -573,6 +598,11 @@ GameKeys App::gameScriptKeys(float dt)
         done = bool(is);
         if (!done)
             failure = "lap needs a share of the way, or -1";
+    } else if (cmd == "straddle") { // pins her beach-towel -> mounted blend; below 0 lets go
+        is >> g.heldStraddle;
+        done = bool(is);
+        if (!done)
+            failure = "straddle needs a share of the way, or -1";
     } else if (cmd == "searched") { // so long he has been at the step shown first
         is >> g.goalWatch.seconds;
         done = bool(is);
@@ -710,6 +740,14 @@ GameKeys App::gameScriptKeys(float dt)
         done = arg == "on" || arg == "off";
         if (!done)
             failure = "pauses needs on or off";
+    } else if (cmd == "taa") { // the smoothing over time: on | off
+        std::string arg;
+        is >> arg;
+        done = arg == "on" || arg == "off";
+        if (done)
+            requestTaaEnabled(arg == "on");
+        else
+            failure = "taa needs on or off";
     } else if (cmd == "sore") { // their quarrel has stood between them for so long, with him near her
         is >> g.mind.quarrelFor;
         done = bool(is);
@@ -752,6 +790,14 @@ GameKeys App::gameScriptKeys(float dt)
         done = !name.empty();
         if (!done)
             failure = "flag needs a name";
+    } else if (cmd == "noflag") {
+        // clear a story flag for a later check part of the scenario
+        std::string name;
+        is >> name;
+        g.state.flags.erase(name);
+        done = !name.empty();
+        if (!done)
+            failure = "noflag needs a name";
     } else if (cmd == "chat") {
         // chat on | off: as if the AI chat were there or not; chat say WORDS:
         // what he says to her in it (VF_TEST_CHAT_REPLY or a server answers)
@@ -859,8 +905,11 @@ GameKeys App::gameScriptKeys(float dt)
             g.consoleSay(at);
         }
         done = true;
-    } else if (cmd == "expect") {
+    } else if (cmd == "expect" || cmd == "await") {
         std::string what, arg;
+        float window = 0.f; // await SECONDS WHAT: until it holds, at the latest then
+        if (cmd == "await")
+            is >> window;
         is >> what;
         bool ok = false;
         if (what == "flag" || what == "noflag") {
@@ -1139,6 +1188,10 @@ GameKeys App::gameScriptKeys(float dt)
                     ok = (sophiaLying() || sophiaSunning()) == (arg == "lying");
                 else if (arg == "leaning") // on his shoulder,
                     ok = m_game.staging && m_game.armHold && m_game.shot.lean > 0.9f * vf::game::kArmLean;
+                else if (arg == "cuddling") // on his towel, her head on his shoulder
+                    ok = m_game.mind.cuddle.near >= 1.f;
+                else if (arg == "kissing") // and up to his face from there
+                    ok = m_game.mind.cuddle.kissShare() > 0.95f;
                 else if (arg == "lap") // or with her head on his lap
                     ok = m_game.staging && m_game.lap > 0.95f;
                 else if (arg == "faces") { // her body toward a world X Z point, within DEGREES
@@ -1309,8 +1362,9 @@ GameKeys App::gameScriptKeys(float dt)
             // the moment's timing depends on simulation state, not on a step.
             // Branches that read the rest of the line as text (`said`, `prompt`
             // and friends) take no timeout - the number would be their text.
-            float etimeout = 0.f;
-            is >> etimeout;
+            float etimeout = window;
+            if (window <= 0.f)
+                is >> etimeout;
             if (!(etimeout > 0.f) || s.elapsed > etimeout)
                 failure = "expectation not met";
         }

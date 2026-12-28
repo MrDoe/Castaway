@@ -129,13 +129,15 @@ void StudioRefPass::writeSet()
     vkUpdateDescriptorSets(m_ctx->device(), 3, w, 0, nullptr);
 }
 
-void StudioRefPass::setOutputImage(VkImageView view)
+void StudioRefPass::setImages(VkImageView out, VkImageView mask, VkImageLayout maskLayout)
 {
     if (!m_ctx || !m_set || !m_sampler)
         return;
     // The descriptor set may be read by an in-flight frame.
     vkDeviceWaitIdle(m_ctx->device());
-    m_outView = view;
+    m_outView = out;
+    m_maskView = mask;
+    m_maskLayout = maskLayout;
     writeSet();
 }
 
@@ -145,18 +147,6 @@ void StudioRefPass::setReferenceImage(VkImageView view)
         return;
     vkDeviceWaitIdle(m_ctx->device());
     m_refView = view;
-    writeSet();
-}
-
-void StudioRefPass::setMaskImage(VkImageView view, VkImageLayout layout)
-{
-    if (!m_ctx || !m_set || !m_sampler)
-        return;
-    if (m_maskView == view && m_maskLayout == layout)
-        return;
-    vkDeviceWaitIdle(m_ctx->device());
-    m_maskView = view;
-    m_maskLayout = layout;
     writeSet();
 }
 

@@ -29,8 +29,10 @@ public:
     // (and per-cell texture override, i.e. the record's reserved byte) of every
     // non-landscape record cell (priority-merged union). carveCells/carveMats:
     // packed keys + material of subtractive "carve" cells (role "carve"); the
-    // field lowers the terrain heightfield where carved and subtracts the carve
-    // volume from BOTH terrain and objects so the hole reads as air.
+    // field subtracts the carve volume from BOTH terrain and objects so the hole
+    // reads as air, and lowers the terrain heightfield where it opens to the sky
+    // (a cave lowers nothing). The ground round it wears the texture slot of the
+    // carve's material.
     void build(const std::vector<VoxelRecord>& records,
                const std::vector<int16_t>& colTop, const std::vector<uint8_t>& colMat,
                const std::vector<uint32_t>& objCells, const std::vector<uint8_t>& objMats,
@@ -62,6 +64,12 @@ public:
     // cell centre / world point. Terrain-less columns report +1e9.
     Sample sample(int cx, int cy, int cz) const;
     Sample sampleWorld(glm::vec3 p) const;
+    // Every cell the carve layers cut out, the filled inside included.
+    void carvedCells(std::vector<glm::ivec3>& out) const;
+    // The ground cells that stand round what the carve layers cut out (cells may come more than once).
+    void carvedWalls(std::vector<glm::ivec3>& out) const;
+    // Is this cell cut out of the ground?
+    bool carvedOut(int x, int y, int z) const;
 
     // Terrain queries (records-derived replacement for the analytic heightmap).
     bool terrainColumn(int x, int z) const {

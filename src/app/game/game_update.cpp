@@ -40,6 +40,7 @@ void App::sophiaCloseHand(vf::voxel::MicroBehaviour& b, float dt)
 {
     SophiaMind& m = m_game.mind;
     m.fist = std::clamp(m.fist + (m.fistWant.empty() ? -4.f : 5.f) * dt, 0.f, 1.f);
+    m.leftHand = std::clamp(m.leftHand + (m.leftWant > 0.f ? 5.f : -4.f) * dt, 0.f, 1.f);
     if (!m.fistWant.empty())
         m.fistClip = m.fistWant;
     const vf::game::SophStandsDef& stands = m_game.data.sophiaStands;
@@ -51,7 +52,8 @@ void App::sophiaCloseHand(vf::voxel::MicroBehaviour& b, float dt)
     for (const auto& clip : m_microClips[size_t(m_sophiaMicro)]) {
         const vf::voxel::MicroClip& c = *clip;
         const auto eased = [](float x) { return x * x * (3.f - 2.f * x); };
-        const float held = eased(c.name == m.fistClip ? m.fist : c.name == m.fistLeft ? m.axeBoth : 0.f);
+        const float held = eased(c.name == m.fistClip ? m.fist
+                                 : c.name == m.fistLeft ? std::max(m.axeBoth, m.leftHand) : 0.f);
         const bool hand = std::find(stands.hands.begin(), stands.hands.end(), c.name) != stands.hands.end();
         const float w = std::max(held, hand ? stands.loose * eased(m.loose) : 0.f);
         if (w <= 0.f)
@@ -90,6 +92,11 @@ void App::sophiaHoldTool()
     for (size_t k = 0; k < b.rig.bones.size(); ++k)
         if (b.rig.bones[k].name.rfind("hand", 0) == 0 && b.rig.bones[k].a.x < b.rig.center.x)
             wrist = int(k);
+    m.leftWant = 0.f;
+    if (m.phase == SophiaMind::Phase::Working && m.order == m.visit.order) { // at a door
+        m.fistWant = m.visit.hand;
+        m.leftWant = m.visit.clipLeft > 0.f && !m.fistLeft.empty() ? 1.f : 0.f;
+    }
     if (m.cob > 0.55f) // the cob he gives her
         m.fistWant = m_game.data.fire.roast.fist;
     // the strap of her bag, or what she looks for in it
@@ -1297,6 +1304,12 @@ void App::updateGame(float dt)
     g.prevFullscreen = keys.fullscreen;
     // During the kiss staging the player stands still and the camera is
     // scripted: no walking, no stick look (the mouse look is gated below).
+    // The beach straddle is released the same way: E, setting off, or jumping.
+    if (g.staging && g.straddleHold && g.screen == GameScreen::Playing &&
+        (useEdge || glm::length(keys.move) > 0.3f || jumpEdge)) {
+        g.straddleHold = false;
+        gameMessage("She climbs off you again.");
+    }
     // His arm round her stays until he sets off. E is for talking with her
     // meanwhile (where nobody can talk, it lets go as well).
     if (g.staging && g.armHold && g.screen == GameScreen::Playing &&
@@ -1424,7 +1437,8 @@ void App::updateGame(float dt)
             // otherwise the body stays planted (the camera block below
             // pins the eye to the seat).
             if (gameLies()) { // on his towel: he takes his time
-                if (glm::length(keys.move) > 0.1f || jumpEdge)
+                const bool straddling = g.staging && g.stagingKind == vf::game::StageKind::Straddle;
+                if (!straddling && (glm::length(keys.move) > 0.1f || jumpEdge))
                     g.lieGoal = 0.f;
                 g.player.pos = g.sitPos;
                 g.player.vel = glm::vec3(0.f);
@@ -1436,6 +1450,7 @@ void App::updateGame(float dt)
                 g.player.vel = glm::vec3(0.f);
             }
         }
+        followSea(g.player.pos);
         const vf::voxel::SolidTest solid = gameSolid(g.player.pos);
         // geometry can arrive around the body (a layer hot-reload): lift it out
         // (not off his seat: the dinghy's tubes stand round him there)
@@ -1446,8 +1461,9 @@ void App::updateGame(float dt)
         if (!g.sitting && !g.chatting &&
             !g.player.stepClimb(solid, g.data.climbables, in, g.data.player, dt))
             g.player.step(solid, in, g.data.player, dt);
-        g.player.pos.x = std::clamp(g.player.pos.x, -kEdgeOfWorld, kEdgeOfWorld);
-        g.player.pos.z = std::clamp(g.player.pos.z, -kEdgeOfWorld, kEdgeOfWorld);
+        const float edge = m_sea.loaded() ? m_sea.half() - 4.f : kEdgeOfWorld;
+        g.player.pos.x = std::clamp(g.player.pos.x, -edge, edge);
+        g.player.pos.z = std::clamp(g.player.pos.z, -edge, edge);
         if (g.player.pos.y < kFallenOut) {
             spdlog::warn("game: fell out of the world - back to the start");
             gameReturnToStart();
@@ -1483,6 +1499,20 @@ void App::updateGame(float dt)
             // camera eased to them and back by the pure pose helper. She is
             // spoken to each frame, so she turns this way and holds still.
             g.stagingT -= dt;
+            const bool straddling = g.stagingKind == vf::game::StageKind::Straddle;
+            if (straddling) {
+                g.straddleFor += dt;
+                if (g.heldStraddle >= 0.f)
+                    g.straddle = std::clamp(g.heldStraddle, 0.f, 1.f);
+                else
+                    g.straddle = std::clamp(g.straddle + (g.straddleHold ? dt / 2.2f : -dt / 2.0f), 0.f, 1.f);
+                if (g.straddleHold && g.heldStraddle < 0.f && g.straddleFor > 14.f) {
+                    g.straddleHold = false;
+                    gameMessage("She climbs off you again.");
+                }
+                if (!g.straddleHold && g.heldStraddle < 0.f && g.straddle <= 0.f)
+                    g.stagingT = 0.f; // the blend is home: do not keep the staged camera/input lock
+            }
             const size_t k = size_t(std::max(g.stagingBehaviour, 0));
             const bool found = g.stagingBehaviour >= 0 && k < m_microBehaviours.size() &&
                                k < m_microOccluders.size() && m_microBehaviours[k].active &&
@@ -1510,8 +1540,8 @@ void App::updateGame(float dt)
                 g.kissEyes = eyes;
                 g.kissHead = glm::mat3(glm::cross(up, facing), up, facing);
                 const glm::vec2 him(g.stagingFromPos.x - eyes.x, g.stagingFromPos.z - eyes.z);
-                const bool seated = sophiaSeated() && g.stagingBehaviour == m_sophiaMicro;
-                if (g.stagingKind != vf::game::StageKind::Bed && !seated) // (in bed and on her seat her body stays)
+                const bool seated = !straddling && sophiaSeated() && g.stagingBehaviour == m_sophiaMicro;
+                if (g.stagingKind != vf::game::StageKind::Bed && !straddling && !seated)
                     b.converse(him);
                 // level with her own head: from this near, his eyes would have
                 // her bow or throw back her head for every centimetre
@@ -1546,7 +1576,7 @@ void App::updateGame(float dt)
                 // it begins once she has turned to him
                 const float off = std::atan2(him.x * facing.z - him.y * facing.x,
                                              him.x * facing.x + him.y * facing.z);
-                if (g.stagingKind != vf::game::StageKind::Bed && !seated && std::abs(off) > 0.45f &&
+                if (g.stagingKind != vf::game::StageKind::Bed && !straddling && !seated && std::abs(off) > 0.45f &&
                     g.stagingT + dt >= g.stagingLen &&
                     (g.stagingWait += dt) < 2.5f)
                     g.stagingT = g.stagingLen;
@@ -1566,6 +1596,11 @@ void App::updateGame(float dt)
                 }
                 if ((g.armHold || g.lap > 0.f) && g.stagingKind == vf::game::StageKind::Arm && g.stagingT < holdAt)
                     g.stagingT = holdAt;
+                if (straddling) {
+                    const float straddleHoldAt = 0.25f * g.stagingLen;
+                    if (g.straddleHold && g.straddle > 0.99f && g.stagingT < straddleHoldAt)
+                        g.stagingT = straddleHoldAt; // hold the kiss until released or patience runs out
+                }
                 if (g.heldKiss >= 0.f) // a script holds it there, for captures
                     g.stagingT = std::max(0.01f, 1.f - g.heldKiss) * g.stagingLen;
                 const float u = 1.f - std::clamp(g.stagingT / g.stagingLen, 0.f, 1.f);
@@ -1588,6 +1623,15 @@ void App::updateGame(float dt)
                     if (found)
                         g.player.pos = g.shot.standAt - glm::vec3(0.f, g.data.player.eye + g.player.lift - g.player.down(), 0.f);
                     gameBedAfter();
+                }
+                if (straddling) {
+                    g.mind.sunGoal = g.straddleSunGoal;
+                    g.straddleHold = false;
+                    g.straddle = 0.f;
+                    g.straddleFor = 0.f;
+                    g.heldStraddle = -1.f;
+                    if (found)
+                        m_microBehaviours[k].followGround = false; // still on her towel; stage 7 resumes walking
                 }
                 g.staging = false;
                 g.stagingWait = 0.f;

@@ -746,7 +746,7 @@ vec3 shadeMicroLit(int w, vec3 p, vec3 occlP, vec3 n, vec3 rd, vec3 alb, vec2 rr
         // In the sea the sunlight is scattered and comes from everywhere: no shadow is
         // marched there. (It was nearly all blended away, cost half the frame on the
         // reef, and the coarse world's 0.4 m cells drew dark squares on the coral.)
-        const bool inSea = !door && p.y < kWaterLevel && underWater(p.xz);
+        const bool inSea = !door && seaAt(p);
         if (!inSea) {
             sh = (door || gSkipOwnShadow > 0.5) ? 1.0 : softShadow(occlP + n * lift, kSunDir);
             const vec3 from = p + n * (1.0 * vs);
@@ -769,6 +769,8 @@ vec3 shadeMicroLit(int w, vec3 p, vec3 occlP, vec3 n, vec3 rd, vec3 alb, vec2 rr
         sh *= sunMapVis(p, n, gSelfReach >= 0.0 ? gSelfReach
                               : int(wt.uWorlds[w].bones.x) > 0
                                   ? length(wt.uWorlds[w].hi.xyz - wt.uWorlds[w].lo.xyz) : 0.0);
+    const float under = buried(p); // no sun and no sky in a cave
+    sh *= 1.0 - under;
     gLitSun = sh;
 
     float ao = 1.0;
@@ -787,7 +789,7 @@ vec3 shadeMicroLit(int w, vec3 p, vec3 occlP, vec3 n, vec3 rd, vec3 alb, vec2 rr
             microAO(occlP, n, ao, bent);
 
     float enclosed =
-        1.0 - ((gRenderFlags & 256) != 0 && !door && !(p.y < kWaterLevel && underWater(p.xz))
+        1.0 - ((gRenderFlags & 256) != 0 && !door && !(seaAt(p))
                    ? skyVisibilitySvo(p, bent) : 1.0);
 #endif
     if (indoorProp)
@@ -798,8 +800,9 @@ vec3 shadeMicroLit(int w, vec3 p, vec3 occlP, vec3 n, vec3 rd, vec3 alb, vec2 rr
     // (nor is a mesh's own occlusion: curls resting on curls are not a cave)
     if (!door && gGivenAo < 0.0)
         enclosed = max(enclosed, aoShEnclosure(ao, sh));
-    float skyAmb = mix(1.0, 0.16, enclosed);
-    float skyIbl = mix(1.0, 0.04, enclosed);
+    enclosed = max(enclosed, under);
+    float skyAmb = mix(1.0, 0.16, enclosed) * (1.0 - under);
+    float skyIbl = mix(1.0, 0.04, enclosed) * (1.0 - under);
 
     float ndl = max(dot(n, kSunDir), 0.0);
     vec3 amb = skyIrradiance(bent) * (0.12 + 0.14 * ao)
@@ -824,13 +827,15 @@ vec3 shadeMicroLit(int w, vec3 p, vec3 occlP, vec3 n, vec3 rd, vec3 alb, vec2 rr
     vec3 col = alb * (1.0 - fAvg) * (sunCol() * ndl * sh + amb + bounce + ibl) +
                spec * sunCol() * ndl * sh +
                spec * alb * 0.30 * sunCol() * sh;
-    col += alb * vec3(0.075, 0.080, 0.090) * enclosed * (0.35 + 0.65 * ao);
+    col += alb * vec3(0.075, 0.080, 0.090) * enclosed * (0.35 + 0.65 * ao) * (1.0 - under);
+    if (under > 0.0)
+        col += caveLight(p, n, V, alb, rough, ao) * under;
     // Under the water the light is everywhere: the sea scatters the sky into every shadow, so the
     // side of a coral that turns from the sun is a soft blue-green, not black. (Seen from above,
     // the absorption below takes it down with the rest.)
-    if (p.y < kWaterLevel && underWater(p.xz)) {
+    if (seaAt(p)) {
         const float uwDepth = kWaterLevel - p.y;
-        const float day = seaDay(kSunDir.y);
+        const float day = seaDay(kSunDir.y) * (1.0 - 0.75 * under);
         const vec3 fill = vec3(0.10, 0.30, 0.36) * exp(-uwDepth * vec3(0.20, 0.07, 0.04)) * day;
         col += alb * fill * (0.55 + 0.45 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0)) * (0.45 + 0.55 * ao);
         // Near the eye the reef shows its own warm colours, as under a diver's lamp: the
@@ -841,10 +846,10 @@ vec3 shadeMicroLit(int w, vec3 p, vec3 occlP, vec3 n, vec3 rd, vec3 alb, vec2 rr
                    exp(-length(p - pc.camPos.xyz) * 0.22);
         }
     }
-    if (p.y < kWaterLevel && underWater(p.xz) && !gUnderwater) {
+    if (seaAt(p) && !gUnderwater) {
         float depth = kWaterLevel - p.y;
         col *= exp(-depth * vec3(0.35, 0.18, 0.12) * 3.0);
-        col = mix(col, vec3(0.05, 0.14, 0.13), clamp(depth * 0.8, 0.0, 0.85));
+        col = mix(col, vec3(0.05, 0.14, 0.13) * (1.0 - 0.95 * under), clamp(depth * 0.8, 0.0, 0.85));
         col += sunCol() * causticAt(p.xz, pc.misc.y) * ndl * sh * 0.25 *
                exp(-depth * 0.55);
     }

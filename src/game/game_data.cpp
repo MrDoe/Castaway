@@ -71,6 +71,29 @@ std::vector<std::string> strings(const Json& o, const char* key)
     return out;
 }
 
+// SophWhen: "needs", "unless", "nights": [from, to] (to may be left out), "hours", "cool".
+bool whenOf(const Json& o, SophWhen& w)
+{
+    w.needs = strings(o, "needs");
+    w.unless = strings(o, "unless");
+    if (const Json* n = o.find("nights")) {
+        if (n->arr.empty() || n->arr.size() > 2)
+            return false;
+        w.nightFrom = int(n->arr[0].num(0));
+        if (n->arr.size() == 2)
+            w.nightTo = int(n->arr[1].num(0));
+    }
+    if (const Json* hours = o.find("hours"))
+        for (const Json& h : hours->arr) {
+            if (h.arr.size() != 2 || h.arr[0].n == h.arr[1].n)
+                return false;
+            w.hours.emplace_back(float(h.arr[0].n), float(h.arr[1].n));
+        }
+    if (o.find("cool"))
+        w.cool = flagOf(o, "cool", false) ? 1 : 0;
+    return true;
+}
+
 // The entries of a top-level list; an absent key is an empty list.
 const std::vector<Json>& list(const Json& root, const char* key)
 {
@@ -813,6 +836,13 @@ bool crossCheck(const GameData& d, std::string& err)
             flags.insert({ "done:picked", "done:eat" });
     if (d.sophiaBag.enabled)
         flags.insert(d.sophiaBag.flag);
+    for (const SophHeartDef::Moment& m : d.sophiaHeart.moments)
+        flags.insert("said:heart_" + m.id);
+    for (const SophActionDef& act : d.sophiaActions)
+        if (!act.visit.empty())
+            flags.insert(act.sets);
+    if (!d.sophiaHeart.grudge.empty())
+        flags.insert("fire:lit"); // (kept by the state)
     if (!d.sophiaAffinity.empty())
         flags.insert({ "love:warm", "love:close", "love:inlove",
                        "sophia_evening_ready", "care:firesit", "care:shared_meal" });
@@ -906,6 +936,43 @@ bool crossCheck(const GameData& d, std::string& err)
                 err = "sophia bag: no action '" + *id + "'";
                 return false;
             }
+    const auto knows = [&](const SophWhen& w, const std::string& owner) {
+        for (const std::vector<std::string>* all : { &w.needs, &w.unless })
+            for (const std::string& f : *all)
+                if (!flags.count(f)) {
+                    err = owner + ": unknown flag '" + f + "'";
+                    return false;
+                }
+        return true;
+    };
+    for (const SophHeartDef::Stage& s : d.sophiaHeart.stages)
+        if (!knows(s.when, "sophia heart: a stage"))
+            return false;
+    for (const SophHeartDef::Moment& m : d.sophiaHeart.moments) {
+        if (!knows(m.when, "sophia heart moment '" + m.id + "'"))
+            return false;
+        if (!m.does.empty() && std::none_of(d.sophiaActions.begin(), d.sophiaActions.end(),
+                                            [&](const SophActionDef& a) { return a.id == m.does; })) {
+            err = "sophia heart moment '" + m.id + "': no action '" + m.does + "'";
+            return false;
+        }
+    }
+    if (!knows({ d.sophiaHeart.amends, {} }, "sophia heart grudge") ||
+        (!d.sophiaHeart.grudge.empty() && !knows({ { d.sophiaHeart.grudge }, {} }, "sophia heart grudge")))
+        return false;
+    for (const SophActionDef& a : d.sophiaActions)
+        for (const SophStopDef& s : a.visit) {
+            if (!knows(s.when, "sophia action '" + a.id + "': its visit"))
+                return false;
+            for (const SophStopDef::Beat& b : s.beats) {
+                if (!knows(b.when, "sophia action '" + a.id + "': its visit"))
+                    return false;
+                if (!b.sound.empty() && !d.audio.sounds.count(b.sound)) {
+                    err = "sophia action '" + a.id + "': its visit plays unknown sound '" + b.sound + "'";
+                    return false;
+                }
+            }
+        }
     for (const SophGestureDef& g : d.sophiaGestures)
         if (!g.from.empty() && !flags.count(g.from)) {
             err = "sophia gesture '" + g.id + "': unknown flag '" + g.from + "'";
@@ -2026,9 +2093,60 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
                 a.sun.lies = text(*s, "lies");
                 a.sun.dry = text(*s, "dry");
                 a.sun.away = text(*s, "away");
+                if (const Json* near = s->find("beside")) {
+                    a.sun.besideNeeds = strings(*near, "needs");
+                    a.sun.beside = text(*near, "says");
+                }
             }
             a.stage = text(o, "stage");
             a.quiet = flagOf(o, "quiet", false);
+            for (const Json& v : list(o, "visit")) {
+                SophStopDef stop;
+                const auto &at = list(v, "spot"), &to = list(v, "face");
+                bool good = at.size() == 3 && to.size() == 2 && whenOf(v, stop.when);
+                if (good) {
+                    stop.spot = { float(at[0].num(0)), float(at[1].num(0)), float(at[2].num(0)) };
+                    stop.face = { float(to[0].num(0)), float(to[1].num(0)) };
+                }
+                stop.door = text(v, "door");
+                stop.open = flagOf(v, "open", false);
+                stop.seconds = float(number(v, "seconds", stop.seconds));
+                for (const Json& q : list(v, "beats")) {
+                    SophStopDef::Beat beat;
+                    good = good && whenOf(q, beat.when);
+                    beat.at = float(number(q, "at", 0.0));
+                    beat.near = float(number(q, "near", 0.0));
+                    beat.shake = float(number(q, "shake", 0.0));
+                    beat.line = text(q, "says");
+                    beat.clip = text(q, "clip");
+                    beat.hand = text(q, "hand");
+                    beat.left = text(q, "left");
+                    beat.sound = text(q, "sound");
+                    // one sound again and again: "times", s from the beat
+                    const std::vector<Json>& times = list(q, "times");
+                    for (const Json& t : times) {
+                        SophStopDef::Beat hit;
+                        hit.at = beat.at + float(t.num(0));
+                        hit.sound = beat.sound;
+                        hit.when = beat.when;
+                        stop.beats.push_back(std::move(hit));
+                    }
+                    if (!times.empty())
+                        beat.sound.clear();
+                    stop.beats.push_back(std::move(beat));
+                }
+                std::stable_sort(stop.beats.begin(), stop.beats.end(),
+                                 [](const SophStopDef::Beat& x, const SophStopDef::Beat& y) { return x.at < y.at; });
+                if (!good || stop.beats.empty() || stop.door.empty()) {
+                    err = "sophia action '" + a.id + "': a stop of its visit needs a door, spot [x,y,z], face [x,z] and beats";
+                    return false;
+                }
+                a.visit.push_back(std::move(stop));
+            }
+            if (!a.visit.empty() && (!a.hasSpot || a.here || a.gotoSpot || a.sets.empty())) {
+                err = "sophia action '" + a.id + "': a visit needs a spot and sets, and no goto or here";
+                return false;
+            }
             if (!a.stage.empty() && a.stage != "kiss" && a.stage != "hug" && a.stage != "arm" &&
                 a.stage != "lean" && a.stage != "lap") {
                 err = "sophia action '" + a.id + "': unknown stage '" + a.stage + "'";
@@ -2134,6 +2252,57 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
                 s.every.y < s.every.x || !(s.waitSeconds > 0.f) || !(s.loose >= 0.f && s.loose <= 1.f)) {
                 err = "sophia stands: `ways` each name a clip, `every` is [least, most] seconds over 2, `waitSeconds` over 0, `loose` 0 to 1";
                 return false;
+            }
+        }
+        if (const Json* o = soph->find("heart")) {
+            SophHeartDef& heart = d.sophiaHeart;
+            heart.first = float(number(*o, "first", heart.first));
+            heart.pause = float(number(*o, "pause", heart.pause));
+            for (const Json& q : list(*o, "stages")) {
+                SophHeartDef::Stage stage;
+                stage.you = text(q, "you");
+                if (!whenOf(q, stage.when) || stage.you.empty()) {
+                    err = "sophia heart: a stage needs you, nights are [from, to]";
+                    return false;
+                }
+                heart.stages.push_back(std::move(stage));
+            }
+            for (const Json& q : list(*o, "moments")) {
+                SophHeartDef::Moment m;
+                m.id = text(q, "id");
+                m.says = strings(q, "says");
+                m.near = float(number(q, "near", m.near));
+                m.alone = float(number(q, "alone", 0.0));
+                m.does = text(q, "does");
+                m.clip = text(q, "clip");
+                m.seconds = float(number(q, "seconds", 0.0));
+                if (const auto& f = list(q, "face"); f.size() == 2) {
+                    m.hasFace = true;
+                    m.face = { float(f[0].num(0)), float(f[1].num(0)) };
+                }
+                if (!whenOf(q, m.when) || m.id.empty() || m.says.empty() || (!m.clip.empty() && m.seconds <= 0.f)) {
+                    err = "sophia heart moment '" + m.id + "': needs an id, says, and seconds with a clip";
+                    return false;
+                }
+                heart.moments.push_back(std::move(m));
+            }
+            if (const Json* q = o->find("grudge")) {
+                heart.grudge = text(*q, "flag");
+                heart.grudgeLevel = float(number(*q, "level", 0.0));
+                heart.excuseKind = text(*q, "excuse");
+                heart.amendKind = text(*q, "kind");
+                heart.amends = strings(*q, "amends");
+                heart.refuse = text(*q, "refuse");
+                heart.forgiven = text(*q, "forgiven");
+                const auto kind = [&](const std::string& id) { return id.empty() || d.sophiaChat.regard.kind(id); };
+                if (heart.grudge.empty() || heart.grudgeLevel < d.sophiaChat.regard.coolAt ||
+                    heart.grudgeLevel > 100.f || !kind(heart.excuseKind) || !kind(heart.amendKind) ||
+                    std::none_of(heart.moments.begin(), heart.moments.end(),
+                                 [&](const SophHeartDef::Moment& m) { return m.id == heart.forgiven; })) {
+                    err = "sophia heart grudge: needs a flag, a level from chat.cool up, kinds of chat.regard, "
+                          "and forgiven, one of the moments";
+                    return false;
+                }
             }
         }
         if (const Json* o = soph->find("bag")) {

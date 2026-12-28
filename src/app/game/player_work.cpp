@@ -119,6 +119,10 @@ enum HandsLook { kHandsOpen = 0, kHandsClosed = 1, kRightClosed = 2, kHandsHold 
 const glm::vec3 kHoldWrist { 0.1111f, -0.0950f, -0.0493f };
 const glm::vec3 kHoldFingers { -0.055f, 0.846f, -0.530f };
 const glm::vec3 kHoldPalm { -0.991f, 0.017f, 0.129f };
+// Beach straddle: his hands come up to her ribs while she sits over him.
+const glm::vec3 kStraddleWrist { 0.17f, -0.40f, 0.00f };
+const glm::vec3 kStraddleFingers { 0.15f, -0.45f, 0.85f };
+const glm::vec3 kStraddlePalm { -0.95f, 0.10f, 0.25f };
 // The hug: round her and onto her back, below the shoulder blades, the
 // fingers across it and the palms on it. The arm round her shoulders: the
 // right hand on her far shoulder, the fingers over its front.
@@ -519,12 +523,15 @@ void App::playerHands(float dt)
             }
             const float bk = g.shot.back;
             const glm::vec3 wristAt = kind == vf::game::StageKind::Kiss ? kHoldWrist
+                                      : kind == vf::game::StageKind::Straddle ? kStraddleWrist
                                       : kind == vf::game::StageKind::Hug ? glm::mix(kHugWrist, kWaistWrist, bk)
                                                                           : kArmWrist;
             const glm::vec3 fingers = kind == vf::game::StageKind::Kiss ? kHoldFingers
+                                      : kind == vf::game::StageKind::Straddle ? kStraddleFingers
                                       : kind == vf::game::StageKind::Hug ? glm::mix(kHugFingers, kWaistFingers, bk)
                                                                           : kArmFingers;
             const glm::vec3 facing = kind == vf::game::StageKind::Kiss ? kHoldPalm
+                                     : kind == vf::game::StageKind::Straddle ? kStraddlePalm
                                      : kind == vf::game::StageKind::Hug ? glm::mix(kHugPalm, kWaistPalm, bk)
                                                                          : kArmPalm;
             // from below the view up to her

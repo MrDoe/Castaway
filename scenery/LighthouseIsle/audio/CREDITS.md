@@ -2,7 +2,9 @@
 
 `tools/make_sounds.py` builds `sfx/` and `music/` from the sources below;
 `tools/make_field_sounds.py` cuts the sounds of beach, water, tools, fire and food;
-`tools/make_voices.py` builds `voice/` from `lines.json`. All downloaded sounds
+`voice/` is spoken from `lines.json` by CosyVoice (`tools/voices/cosy_lines.py`,
+`tools/make_voices.py`) or [Suno](https://suno.com) (`tools/voices/suno_lines.py`), on
+the project owner's paid account; `tools/voices/choices.json` says which, line by line. All downloaded sounds
 are released under CC0 (public domain).
 
 ## Sound effects
@@ -12,6 +14,8 @@ are released under CC0 (public domain).
 | `step_grass_*`, `step_wood_*`, `step_stone_*`, `land_*`, `cog_fit` | [Impact Sounds](https://kenney.nl/assets/impact-sounds) | Kenney | CC0 |
 | `pickup_*`, `key`, `unlock`, `door`, `creak_*` | [RPG Audio](https://kenney.nl/assets/rpg-audio) | Kenney | CC0 |
 | `barn_open`, `barn_shut` | slowed and mixed from `creak_1`, `land_1` and `click` | Kenney | CC0 |
+| `knock_*` | mixed from `step_wood_*` and `log_*` | Kenney; BigSoundBank (Joseph Sardin) | CC0 |
+| `rattle` | mixed from `log_*` and `click` | BigSoundBank (Joseph Sardin); Kenney | CC0 |
 | `click` | [Interface Sounds](https://kenney.nl/assets/interface-sounds) | Kenney | CC0 |
 | `step_sand_*` | [Water Splash and sand footsteps](https://opengameart.org/content/water-splash-and-sand-footsteps) | Peludo | CC0 |
 | `step_water_*` | [Shoes in the Water](https://bigsoundbank.com/shoes-in-the-water-s0690.html) | BigSoundBank (Joseph Sardin) | CC0 |

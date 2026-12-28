@@ -122,6 +122,20 @@ std::string App::sophiaChattyWords() const
 void App::gameStageStart(vf::game::StageKind kind, const std::string& layerFile, int behaviour)
 {
     GameRuntime& g = m_game;
+    // A kiss asked for while he lies flat on the beach towel is the straddle
+    // scene, not the standing close-up. Both routes (E prompt and chat) meet here.
+    const bool lyingFlat = gameLies() && g.lieAt >= vf::game::LieAt::kBack - 0.01f;
+    const bool beachReady = lyingFlat && sophiaNear(3.f);
+    if (kind == vf::game::StageKind::Kiss && behaviour == m_sophiaMicro && sophiaCuddleKiss())
+        return; // (in his arm already)
+    if (kind == vf::game::StageKind::Kiss && gameLies())
+        kind = vf::game::StageKind::Straddle;
+    if (kind == vf::game::StageKind::Straddle &&
+        (!beachReady || !sophiaSunning() || g.mind.sunAt <= vf::game::LieAt::kSits ||
+         !g.state.has("sophia:bikini") || behaviour != m_sophiaMicro)) {
+        gameMessage("Not like this — get into the sun together first, with her bikini on.");
+        return;
+    }
     g.staging = true;
     g.stagingKind = kind;
     g.stagingLen = vf::game::stageSeconds(kind);
@@ -135,15 +149,26 @@ void App::gameStageStart(vf::game::StageKind kind, const std::string& layerFile,
     g.stagingFromPitch = m_camera.pitch;
     g.stagingLayerFile = layerFile;
     g.stagingBehaviour = behaviour;
+    g.straddle = 0.f;
+    g.straddleFor = 0.f;
+    g.straddleHold = kind == vf::game::StageKind::Straddle;
+    g.heldStraddle = -1.f;
+    g.shot = {};
+    if (kind == vf::game::StageKind::Straddle) {
+        g.straddleSunGoal = g.mind.sunGoal;
+        g.mind.sunGoal = 0.f; // freeze her towel cycle; the blend owns her pose
+    }
     if (behaviour != m_sophiaMicro)
         return;
     if (kind == vf::game::StageKind::Hug) { // it is what she needed: comforted, not merry
         g.state.her.spirit = std::max(g.state.her.spirit, 0.5f);
         sophiaNoteEvent("he held you in his arms when you were desperate, and it helped");
         sophiaRegardNote("comfort", "(he held her)");
-    } else if (kind == vf::game::StageKind::Kiss) {
+    } else if (kind == vf::game::StageKind::Kiss || kind == vf::game::StageKind::Straddle) {
         g.state.flags.insert("done:sophia_kiss");
-        sophiaNoteEvent("the two of you kissed");
+        sophiaNoteEvent(kind == vf::game::StageKind::Straddle
+                            ? "the two of you kissed on the beach towel"
+                            : "the two of you kissed");
     } else if (kind == vf::game::StageKind::Arm) {
         sophiaNoteEvent("he put his arm around you by the fire");
     }

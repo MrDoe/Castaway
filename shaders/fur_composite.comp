@@ -31,7 +31,8 @@ layout(set = 0, binding = 41, rgba16f) uniform readonly highp image2D uAccB;
 layout(set = 0, binding = 42, rgba16f) uniform readonly highp image2D uAccC;
 layout(set = 0, binding = 43, rgba16f) uniform readonly highp image2D uAccD;
 layout(set = 0, binding = 44, rgba16f) uniform readonly highp image2D uAccE;
-// Optional TAA-only world position for the visible card surface. A 1x1 dummy
+// Optional, for the TAA only: how far off the visible card is, and where it was last
+// frame, from where it is (m; wind). A 1x1 dummy
 // means disabled; the code below checks the image extent before using it.
 layout(set = 0, binding = 45, rgba16f) uniform writeonly highp image2D uTaaPos;
 
@@ -113,7 +114,9 @@ void main()
     vec3 nAvg = normalize(C.xyz);
     const float hair = D.w / sumA; // the share of hair strands in this pixel
     const vec3 pAvg = B.xyz / sumA;
-    const vec3 pRest = E.xyz / sumA;
+    // a blade or a leaf (B.w) has no rest position of its own: E says how it moved
+    const bool card = abs(B.w) > 0.5 * sumA;
+    const vec3 pRest = card ? pAvg : E.xyz / sumA;
     const float aoAvg = (gRenderFlags & 1) != 0 ? (A.z / sumA) : 1.0;
     const uint matId = uint(clamp(A.w / sumA + 0.5, 0.0, 21.0));
 
@@ -261,5 +264,5 @@ void main()
     // unchanged unless temporal AA is active for this frame.
     if ((gRenderFlags & (1 << 15)) != 0 &&
         imageSize(uTaaPos) == uvec2(uint(pc.a.z), uint(pc.a.w)) && coverage > 0.03)
-        imageStore(uTaaPos, pix, vec4(pAvg, 3.0));
+        imageStore(uTaaPos, pix, vec4(distance(pAvg, pc.camPos.xyz), card ? E.xyz / sumA : vec3(0.0)));
 }

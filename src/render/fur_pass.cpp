@@ -1049,6 +1049,16 @@ void FurPass::setTaaPositionEnabled(bool enabled)
     } else {
         ensureTaaPosition(0, 0);
     }
+    // The composite writes into the image there is NOW. (Switched on after
+    // updateDescriptors, as every start does, it kept writing into the 1x1
+    // stand-in: no blade was ever marked, and the resolve smeared the meadow.)
+    if (!m_set)
+        return;
+    const VkDescriptorImageInfo at { VK_NULL_HANDLE, m_taaPos.img ? m_taaPos.view : m_dummyTaaPos.view,
+                                     VK_IMAGE_LAYOUT_GENERAL };
+    const VkWriteDescriptorSet w { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 45, 0, 1,
+                                   VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &at, nullptr, nullptr };
+    vkUpdateDescriptorSets(m_ctx->device(), 1, &w, 0, nullptr);
 }
 
 void FurPass::updateDescriptors(const Image3D& hdrImage, const Image3D& gposImage)
@@ -1204,9 +1214,10 @@ void FurPass::record(VkCommandBuffer cmd, const RaymarchPush& push)
     // cost of the feature when it is off, and it guarantees the frame is
     // byte-identical to the frame without it.
     const bool hasFur = m_coats && m_objectCount != 0 && m_cardCount != 0;
+    const bool inCave = (uint32_t(push.misc.x + 0.5f) & 262144u) != 0; // (App::frameRenderFlags)
     const bool hasGrassCards = m_grassCount != 0 && m_grassDrawPipe != VK_NULL_HANDLE &&
-                               m_grassDepthPipe != VK_NULL_HANDLE;
-    const bool hasLeaves = m_leafCount != 0 && m_leafPipe != VK_NULL_HANDLE;
+                               m_grassDepthPipe != VK_NULL_HANDLE && !inCave;
+    const bool hasLeaves = m_leafCount != 0 && m_leafPipe != VK_NULL_HANDLE && !inCave;
     if ((!hasFur && !hasGrassCards && !hasLeaves) || !m_compPipe || !m_set)
         return;
     if (!m_acc[0].img)

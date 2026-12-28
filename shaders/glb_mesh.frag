@@ -410,8 +410,8 @@ void main()
     const vec3 ro = pc.camPos.xyz;
     const vec3 p = vWorld;
     const vec3 rd = normalize(p - ro);
-    gUnderwater = ((gRenderFlags & 8) != 0) && ro.y < kWaterLevel && underWater(ro.xz);
-    if (gUnderwater && p.y > kWaterLevel - 0.004)
+    gUnderwater = ((gRenderFlags & 8) != 0) && seaAt(ro);
+    if ((gUnderwater && p.y > kWaterLevel - 0.004) || outOfCave(p, ro))
         discard;
 
     // nearer than the world wins; the slack keeps soles standing on the ground
@@ -613,7 +613,7 @@ void main()
     // (greyed: the clear sky's own blue turned cream wool slate)
     const vec3 sky = skyIrradiance(n);
     const vec3 fill = mix(sky, vec3(dot(sky, vec3(0.30, 0.55, 0.15))) * vec3(1.08, 1.0, 0.88), 0.8);
-    const float open = skyVisibilitySvo(p, n);
+    const float open = skyVisibilitySvo(p, n) * (1.0 - buried(p));
     col += albedo * fill * (0.20 + 0.20 * skinAo) * open;
     // light that has gone into skin and come out again: shadows on a face are
     // softer and a shade redder than on cloth
@@ -762,7 +762,10 @@ void main()
     }
     // the water between the eye and it, as for the bed and the stones round it
     if (gUnderwater)
-        col = underwaterFog(col, length(p - ro));
+        col = underwaterFog(col, length(p - ro), seaLitTo(p));
+    const bool pool = inPool(p, ro);
+    if (pool)
+        col = poolOver(col, p, ro);
     // alpha: -1 skin (kept out of the glow, post.comp), 2 a hair shell (hair_edge.comp), 3 a wet one, else 1
     // (a hair shell first: its file marks it skin too)
     imageStore(uOutHdr, pix, vec4(col, vShell > 0.5 ? 2.0 + wetHair : vSkin > 0.5 || eyeball ? -1.0 : 1.0));
@@ -771,5 +774,5 @@ void main()
         imageStore(uOutMotion, pix, vec4(vBefore, 1.0));
     // (w = 1: no reflections in ssr.comp. Hit type 2 is water to that pass, which
     // laid a tenth of sky over skin, hair and cloth, more at a slant.)
-    imageStore(uOutGNorm, pix, vec4(n, 1.0));
+    imageStore(uOutGNorm, pix, vec4(n, pool ? kPoolMark : 1.0));
 }

@@ -154,7 +154,7 @@ void main()
     kSunDir = normalize(pc.sunDir.xyz);
     gRenderFlags = int(pc.misc.x + 0.5);
     vec3 ro = pc.camPos.xyz;
-    gUnderwater = ((gRenderFlags & 8) != 0) && ro.y < kWaterLevel && underWater(ro.xz);
+    gUnderwater = ((gRenderFlags & 8) != 0) && seaAt(ro);
 
     // exact per-pixel ray (== the FS's perspective-correct vView at the
     // pixel centre); NDC y=-1 is the top row under the VS projection

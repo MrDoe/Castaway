@@ -122,6 +122,7 @@ void App::loadMicroObjects()
         return;
     }
     const std::string dir = std::filesystem::path(m_manifestPath).parent_path().string();
+    loadSea(dir);
     // the scenery may name which materials grow a coat
     if (auto coats = vf::voxel::worldfile::loadFurMaterials(m_manifestPath); !coats.empty())
         m_furMaterials = std::move(coats);
@@ -164,6 +165,7 @@ void App::loadMicroObjects()
     m_microFields.clear();
     m_microHidden.clear(); // every world starts shown
     m_microDark.clear();   // and glowing
+    m_microGlow.clear();
     m_powerOff = 0;
     m_microOccluders.clear();
     m_furObjects.clear();
@@ -261,7 +263,6 @@ void App::loadMicroObjects()
             // clothes with a shape of their own: what of the model they cover
             std::vector<vf::voxel::GlbModel> clothes;
             for (const auto& [variant, file] : l.outfits) {
-                vf::voxel::GlbModel worn;
                 // the same clothes in another colour: one shape for both
                 if (const auto same = std::find_if(p.outfits.begin(), p.outfits.end(),
                                                    [&](const auto& o) { return o.file == file; });
@@ -269,6 +270,7 @@ void App::loadMicroObjects()
                     same->variants.push_back(variant);
                     continue;
                 }
+                vf::voxel::GlbModel worn;
                 if (clothes.size() >= 8 || !vf::voxel::loadGlb(dir + "/" + file, worn, gerr)) {
                     spdlog::error("micro: layer '{}': outfit '{}': {}", l.file, variant,
                                   clothes.size() >= 8 ? std::string("one too many") : gerr);
@@ -841,6 +843,7 @@ void App::loadMicroObjects()
         occluderFiles.push_back(l.file);
         behaviourFiles.push_back(l.behaviour);
         hollowLayers.push_back(l.hollow);
+        m_microGlow.push_back(std::clamp(l.glow, 0.f, 4.f));
         commandFiles.push_back(l.command);
         layerScales.push_back(p.scale);
         layerRots.push_back(l.rotDeg);
@@ -978,6 +981,9 @@ void App::loadMicroObjects()
     // APPENDED to, so a world reload left the old sets in front of the new
     // ones and every index past the first reload pointed at the wrong clip.
     m_microClips.clear();
+    // (the way she stands points into one of them: it crashed when a file changed under a running game)
+    m_game.mind.stand.now = m_game.mind.stand.was = nullptr;
+    m_game.mind.stand.mix = 1.f;
     for (size_t i = 0; i < m_microFields.size(); ++i) {
         vf::voxel::MicroOccluder oc;
         oc.field = &m_microFields[i];

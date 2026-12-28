@@ -8,6 +8,7 @@
 
 #include <glm/glm.hpp>
 
+#include <limits>
 #include <map>
 #include <string>
 #include <utility>
@@ -392,6 +393,37 @@ struct SophWorkDef {
     std::string message;                  // text shown on delivery
 };
 
+// When something of hers holds: flags, the nights spent on the island ([from, to]),
+// hours of the day, and whether she is cool towards him (SophRegardDef::coolAt).
+struct SophWhen {
+    std::vector<std::string> needs, unless;
+    int nightFrom = 0, nightTo = std::numeric_limits<int>::max();
+    std::vector<std::pair<float, float>> hours;
+    int cool = -1; // 1: only while she is, 0: only while she is not, -1: either way
+};
+
+// A stop on her round from door to door (SophActionDef::visit). She stands there
+// for `seconds`; what she does, says and what is heard comes by the clock (`beats`).
+struct SophStopDef {
+    glm::vec3 spot { 0.f };
+    glm::vec2 face { 0.f };
+    std::string door;  // the group of a hinge: the stop is for while that
+    bool open = false; // stands open or shut, and one stop per door is enough
+    SophWhen when;
+    float seconds = 3.f;
+    struct Beat {
+        float at = 0.f;
+        std::string clip;         // her motion from here on,
+        std::string hand, left;   // with the clips that close her right and left hand
+        std::string line;         // a line of audio/lines.json, hers or his: it waits until nobody speaks
+        float near = 0.f;         // his only while he is so near (m; 0 = always)
+        std::string sound;
+        float shake = 0.f;        // s the door shakes in its frame
+        SophWhen when;
+    };
+    std::vector<Beat> beats; // in the order of their time
+};
+
 // Something Sophia can be asked (or decide) to do. A job has a spot: she walks
 // there, works `seconds`, comes back and hands the outcome over. With `goto`
 // (game.json "goto": true) the place is the whole order: she walks there and
@@ -490,6 +522,9 @@ struct SophActionDef {
         float minutes = 3.f;    // real ones, until her hair is dry there
         std::string lies, dry;  // what she says lying down, and getting up again
         std::string away;       // shown when he would spread the towels too far from there
+        // These flags, and she moves over to him as they both lie there, saying `beside`.
+        std::vector<std::string> besideNeeds;
+        std::string beside;
     } sun;
     std::string asked;                // said when she takes it up because he wanted it earlier (sophia.will.later)
     std::vector<std::string> mishaps; // now and then, done with it: what went wrong, and she laughs at herself
@@ -499,6 +534,9 @@ struct SophActionDef {
     std::string persuaded;
     std::string stage;                // a moment close with him: kiss, hug, arm (StageKind)
     bool quiet = false;               // never offered to the model: the game asks for it
+    // A round from door to door instead of work at a spot (sophia_visit.cpp). `message`
+    // and `line` are for him only where he was not with her.
+    std::vector<SophStopDef> visit;
     // Which of her own needs it stills (SophBodyDef::states) -> the flag that
     // must hold for that ("" = always): the camp fire warms while it burns.
     std::map<std::string, std::string> eases;
@@ -622,6 +660,40 @@ struct SophRegardDef {
                 return &k;
         return nullptr;
     }
+};
+
+// What goes on in her (game.json sophia.heart, sophia_heart.hpp): how it is with her
+// now, told to the model, and moments in which she says so by herself, each once.
+struct SophHeartDef {
+    struct Stage {
+        SophWhen when;
+        std::string you;
+    };
+    struct Moment {
+        std::string id;           // "said:heart_<id>" holds once it was
+        SophWhen when;
+        std::vector<std::string> says; // lines of audio/lines.json, hers and his, one after the other
+        float near = 5.f;         // m: he is with her
+        float alone = 0.f;        // or she has had nothing to do for so many s (0 = only with him)
+        std::string does;         // the action she takes up with it
+        std::string clip;         // her motion meanwhile, standing,
+        float seconds = 0.f;      // for so long,
+        bool hasFace = false;     // turned to this place
+        glm::vec2 face { 0.f };
+    };
+    std::vector<Stage> stages;    // the first that holds
+    std::vector<Moment> moments;  // the first that holds and has not been
+    float first = 20.f, pause = 90.f; // s before the first, and from one to the next
+    // What she holds against him from the start: with this flag her cool measure
+    // stands at `level`, and only what he does brings it down again. His excuse is
+    // in the first talk: another one alone does not count. `amends`: flags of what
+    // he does for them both that count as `amendKind` of sophia.chat.regard.
+    std::string grudge;
+    float grudgeLevel = 0.f;
+    std::string excuseKind, amendKind;
+    std::vector<std::string> amends;
+    std::string refuse;           // what she says instead of "hurt" until she has forgiven him
+    std::string forgiven;         // the moment (its id) in which she does
 };
 
 struct SophChatDef {
@@ -1022,6 +1094,7 @@ struct GameData {
     std::vector<SophActionDef> sophiaActions; // game.json sophia.actions
     std::vector<SophTourDef> sophiaTours;     // game.json sophia.tours
     SophBagDef sophiaBag;                     // game.json sophia.bag
+    SophHeartDef sophiaHeart;                 // game.json sophia.heart
     SophBodyDef sophiaBody;
     SophStandsDef sophiaStands;
     SophKissDef sophiaKiss;                   // game.json sophia.kissInitiation

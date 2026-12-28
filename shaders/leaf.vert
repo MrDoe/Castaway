@@ -12,7 +12,7 @@ layout(push_constant) uniform PC {
     vec4 camUp;
     vec4 camFwd;
     vec4 a; // tanHalfFov, aspect, extentX, extentY
-    vec4 b; // x = wind strength, yz = wind heading (world x, z)
+    vec4 b; // x = wind strength, yz = wind heading (world x, z), w = s since the last frame
     vec4 sunDir;
     vec4 misc; // x=renderFlags, y=animTime
 } pc;
@@ -33,6 +33,7 @@ layout(location = 1) out vec3 vN;
 layout(location = 2) out vec2 vUV;
 layout(location = 3) flat out vec4 vCard; // layer, openness, seed, -
 layout(location = 4) flat out vec3 vTint;
+layout(location = 6) out vec3 vMove; // where it was last frame, from where it is (m)
 // bark: the length of limb the quad has to cover
 layout(location = 7) flat out vec4 vEndA; // xyz, radius
 layout(location = 8) flat out vec4 vEndB; // xyz, radius
@@ -76,11 +77,13 @@ void main()
         pos = mid + (pc.camRight.xyz * us + pc.camUp.xyz * (s * 2.0 - 1.0)) * grow * 1.15;
     }
 
-    const float t = pc.misc.y;
-    const float sway = sin(t * 1.4 + dot(base.xz, pc.b.yz) * 0.5) +
-                       0.5 * sin(t * (4.0 + 3.0 * seed) + seed * 40.0);
-    pos += (vec3(pc.b.y, 0.0, pc.b.z) * 0.6 + vec3(0.0, 0.4, 0.0)) *
-           (sway * (bark ? 0.0 : tint.w) * pc.b.x * s);
+    const vec2 t = pc.misc.y - vec2(0.0, pc.b.w); // now, and at the last frame
+    const vec2 sway = sin(t * 1.4 + dot(base.xz, pc.b.yz) * 0.5) +
+                      0.5 * sin(t * (4.0 + 3.0 * seed) + seed * 40.0);
+    const vec3 gives = (vec3(pc.b.y, 0.0, pc.b.z) * 0.6 + vec3(0.0, 0.4, 0.0)) *
+                       ((bark ? 0.0 : tint.w) * pc.b.x * s);
+    pos += gives * sway.x;
+    vMove = gives * (sway.y - sway.x);
 
     vWorld = pos;
     vN = nOpen.xyz;

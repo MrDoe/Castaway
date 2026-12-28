@@ -157,6 +157,9 @@ struct WorldLayer {
     // A glTF layer one can get into (a wreck's hull): only its surfaces stop a
     // body, not the box around it.
     bool hollow = false;
+    // How far a glowing micro object lights what is round it, against what its size and colour
+    // say (1). Below that a faint thing, as glow-worms are: it is seen, and lights only its place.
+    float glow = 1.f;
     // LOOKS of a glTF model: each names the parts (mesh nodes, joined by "+")
     // that show in it; a part no look names always shows. The game says which
     // look is drawn, the first one to begin with (Sophia's hair wet, then dry;

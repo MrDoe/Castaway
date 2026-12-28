@@ -123,12 +123,14 @@ public:
     // again costs nothing; the ground grass is not affected.
     void setCoats(bool on) { m_coats = on; }
     bool coatsDrawn() const { return m_coats && m_cardCount != 0; }
+    // Seconds the wind has blown since the last frame: how far each card moved, for the TAA.
+    void setWindStep(float seconds) { m_wind.w = seconds; }
     // Wind over the ground grass: strength 0 is still air; the heading is in
     // degrees, 0 = +x (east), 90 = +z (north).
     void setWind(float strength, float headingDeg)
     {
         const float a = glm::radians(headingDeg);
-        m_wind = glm::vec4(strength, std::cos(a), std::sin(a), 0.0f);
+        m_wind = glm::vec4(strength, std::cos(a), std::sin(a), m_wind.w);
     }
 
     // Record the dispatch. Must run AFTER the micro overlay has written the

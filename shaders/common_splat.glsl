@@ -165,6 +165,8 @@ vec3 splatHeightNormal(vec3 p)
 // forbids for normals. Captured AFTER detailAlbedo (the material colour the
 // photo binds) and BEFORE applyFlora (which tints for shading, not for
 // material identity).
+// how far the ground being shaded lies in a cave (buried), set by the caller
+float gUnder = 0.0;
 vec3 shadeSurfel(vec3 p, vec3 rd, vec3 alb, vec2 rr, vec3 ro, vec3 n,
                  vec3 bent, float sh, float ao, uint mId, float shRaw,
                  float packedAo, out vec3 effAlbedo)
@@ -184,7 +186,10 @@ vec3 shadeSurfel(vec3 p, vec3 rd, vec3 alb, vec2 rr, vec3 ro, vec3 n,
     }
     alb = detailAlbedo(alb, p, n, mId);
     effAlbedo = alb;
-    n = detailNormal(n, p, mId);
+    if (gUnder > 0.5)
+        n = normalize(mix(n, detailNormal(n, p, mId, 0.018), 0.65));
+    else
+        n = detailNormal(n, p, mId);
     applyFlora(p, rd, ro, mId, true, sh, alb, n, sh, ao);
 
     float ndl = max(dot(n, kSunDir), 0.0);
@@ -227,8 +232,9 @@ vec3 shadeSurfel(vec3 p, vec3 rd, vec3 alb, vec2 rr, vec3 ro, vec3 n,
     // Measured: a carved interior rendered 45.26 mean luma with enclosure ON
     // and 45.84 with it OFF, because `sh` was 1 exactly where it was needed.
     enclosed = max(enclosed, aoShEnclosure(ao, surfelBakedShadow(shRaw)));
-    float skyAmb = mix(1.0, 0.16, enclosed);
-    float skyIbl = mix(1.0, 0.04, enclosed);
+    enclosed = max(enclosed, gUnder);
+    float skyAmb = mix(1.0, 0.16, enclosed) * (1.0 - gUnder);
+    float skyIbl = mix(1.0, 0.04, enclosed) * (1.0 - gUnder);
 
     // DEAD END, measured 2026-10-21: the ambient direction was tried with
     // the GEOMETRIC normal instead of the baked bent normal (a foliage cell
@@ -294,7 +300,9 @@ vec3 col = alb * (1.0 - fAvg) * (sunCol() * ndl * sh + amb + bounce)
     // Enclosed-space fill: a dim, albedo-scaled bounce standing in for the
     // multi-bounce a cave wall would actually return. Without it, removing the
     // daylight ambient just pushes cave surfaces under the black-pixel gate.
-    col += alb * vec3(0.075, 0.080, 0.090) * enclosed * (0.35 + 0.65 * ao);
+    col += alb * vec3(0.075, 0.080, 0.090) * enclosed * (0.35 + 0.65 * ao) * (1.0 - gUnder);
+    if (gUnder > 0.0)
+        col += caveLight(p, n, V, alb, 0.42, ao) * gUnder;
 
     // backlit foliage translucency (canopy scatters light through leaves)
     if ((gRenderFlags & 4) != 0 && mId == 8u) {
@@ -311,10 +319,10 @@ vec3 col = alb * (1.0 - fAvg) * (sunCol() * ndl * sh + amb + bounce)
         col += sssColor * sunCol() * ndl * sh;
     }
 
-    if (p.y < kWaterLevel && underWater(p.xz) && !gUnderwater) {
+    if (seaAt(p) && !gUnderwater) {
         float depth = kWaterLevel - p.y;
         col *= exp(-depth * vec3(0.35, 0.18, 0.12) * 3.0);
-        col = mix(col, vec3(0.05, 0.14, 0.13), clamp(depth * 0.8, 0.0, 0.85));
+        col = mix(col, vec3(0.05, 0.14, 0.13) * (1.0 - 0.95 * gUnder), clamp(depth * 0.8, 0.0, 0.85));
         // refracted-sun caustics on the bed: the brightest thing in shallow
         // water, and the depth cue that tells the eye the water is moving.
         // Fades fast with depth (the focus is lost) and follows the sun.
@@ -473,6 +481,14 @@ vec3 shadeWaterSplat(vec3 pw, vec3 rd, vec3 ro, float tWater, out float outA)
     float footprint = waterFootprint(rd, tWater);
     float roughness;
     vec3 n = waterNormal(pw.xz, footprint, roughness);
+    // a pool in a cave, from in it: the dark over it (from the air: poolOver)
+    if (fromBelow && landOver(pw - vec3(0.0, 0.01, 0.0)) > 0.5) {
+        n = normalize(mix(vec3(0.0, 1.0, 0.0), n, 0.30));
+        const float fres = 0.02 + 0.98 * pow(1.0 - abs(dot(rd, n)), 5.0);
+        const vec3 mirrored = splatReflectObjects(pw, reflect(rd, -n));
+        outA = 1.0;
+        return vec3(0.0050, 0.0088, 0.0092) + 0.30 * caveSea() * (1.0 - fres) + max(mirrored, vec3(0.0)) * fres;
+    }
     if (!fromBelow) {
         vec3 R = reflect(rd, n);
         R.y = abs(R.y);
@@ -497,15 +513,14 @@ vec3 shadeWaterSplat(vec3 pw, vec3 rd, vec3 ro, float tWater, out float outA)
 // edge as a line across the sea.)
 vec3 seaFromInside(vec3 ro, vec3 rd)
 {
-    // the open water is lighter and greener towards the surface, darker below
-    const vec3 water = underwaterFog(vec3(0.0), 1000.0);
-    const vec3 deep = water * mix(vec3(0.88, 0.90, 0.88), vec3(1.0, 1.9, 1.45),
-                                  smoothstep(-0.25, 0.45, rd.y));
+    const float lit = 1.0 - 0.42 * landOver(ro);
+    const vec3 water = underwaterFog(vec3(0.0), 1000.0, lit);
+    const vec3 deep = water * seaTowards(rd.y);
     if (rd.y <= 0.02)
         return deep;
     const float t = (kWaterLevel - ro.y) / rd.y;
     float alpha = 1.0;
-    const vec3 surface = underwaterFog(shadeWaterSplat(ro + rd * t, rd, ro, t, alpha), t);
+    const vec3 surface = underwaterFog(shadeWaterSplat(ro + rd * t, rd, ro, t, alpha), t, lit);
     return mix(deep, surface, smoothstep(0.02, 0.16, rd.y)); // no seam at the horizon
 }
 
@@ -527,6 +542,9 @@ vec3 openSea(vec3 ro, vec3 rd, vec3 sky)
         return sky;
     float alpha = 1.0;
     vec3 sea = shadeWaterSplat(pw, rd, ro, t, alpha);
+    // (ssr.comp lays some more of the sky on the water inside the world, and knows nothing of this one)
+    if ((gRenderFlags & 32) != 0)
+        sea = mix(sea, skyColor(vec3(rd.x, -rd.y, rd.z)), max(0.22 * pow(1.0 + rd.y, 3.0), 0.10));
     // near, it is the water itself (as inside the world); far, it is the sky
     return mix(sea, sky, seaHaze(rd, t));
 }

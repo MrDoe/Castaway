@@ -484,6 +484,8 @@ float App::viewTanHalfFov() const
         return m_game.shotCam.tanHalf;
     if (m_game.active && m_game.staging)
         return glm::mix(tanHalfFov60(), vf::game::kKissTanHalf, m_game.shot.close);
+    if (m_game.active && m_game.mind.cuddle.kissing())
+        return glm::mix(tanHalfFov60(), vf::game::kKissTanHalf, m_game.mind.cuddle.kissShare());
     return tanHalfFov60();
 }
 

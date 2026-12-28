@@ -384,6 +384,7 @@ void App::setupCameraAndShots()
 // a completely still frame" symptom.
 void App::advancePrevCam()
 {
+    m_prevAnimTime = m_animTime;
     m_prevCam.pos = m_camera.pos;
     m_taaPrevRight = m_camera.right();
     m_taaPrevUp = m_camera.up();
@@ -776,6 +777,8 @@ void App::applyStartupEnvOverrides(FrameInputs& fx)
         setTaaEnabled(atoi(e) != 0);
         m_taaInTests = atoi(e) != 0 && m_args.smokeFrames > 0;
     }
+    if (const char* e = getenv("VF_TEST_WIND"))
+        m_windInTests = atoi(e) != 0 && m_args.smokeFrames > 0;
     if (const char* e = getenv("VF_TAA_BLEND"))
         m_taaBlend = std::clamp(float(atof(e)), 0.0f, 0.99f);
     // The default (on) never travels through setTaaEnabled, so hand the fur

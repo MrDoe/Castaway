@@ -29,6 +29,7 @@ layout(location = 2) in vec2 vUV;
 layout(location = 3) flat in vec4 vCard;  // layer, alpha, material id, tone
 layout(location = 4) flat in float vEnergy;
 layout(location = 5) flat in vec3 vTint;
+layout(location = 6) in vec3 vMove;
 
 // Specialisation constant: the depth PRE-pass of the same shader. The cards are accumulated
 // (summed and averaged in the composite), which mixes every card in a pixel, so a daisy in
@@ -61,7 +62,8 @@ void main()
     const float cell = round(fract(vCard.x) * 8.0) - 1.0;
     if (vCard.w > 0.5)
         uv.x = 1.0 - uv.x; // half the cards are mirrored
-    if (cell >= 4.0) { // the three grass tufts side by side
+    const bool stand = cell >= 4.0;
+    if (stand) { // the three stands of grass blades side by side
         uv.y = 1.0 - uv.y;
         uv.x = (uv.x + cell - 4.0) / 3.0;
     } else if (cell >= 0.0) {
@@ -86,8 +88,9 @@ void main()
         vec4 best = tex;
         for (int i = 0; i < 4; ++i) {
             const vec4 s = textureLod(uTexAtlas, vec3(clamp(uv + taps[i] * texel, vec2(0.0), vec2(1.0)), layer), lod);
-            if (s.a * 0.9 * far > best.a)
-                best = vec4(s.rgb, s.a * 0.9 * far);
+            const float wider = s.a * (stand ? 0.55 : 0.9) * far;
+            if (wider > best.a)
+                best = vec4(s.rgb, wider);
         }
         tex = best;
     }
@@ -108,7 +111,10 @@ void main()
     // opaque), so a threshold at 0.5 left daisies and clumps as ghosts that show through each
     // other: anything over about a quarter is a plant, and plant is solid.
     // (Close up, where every texel shows, that would add its soft rim to the blade.)
-    const float crisp = smoothstep(mix(0.22, 0.04, far), mix(0.55, 0.26, far), tex.a);
+    // (The blades of a stand of grass are all over its card: there a quarter is the gap
+    // between two, and as a plant it would make the card one solid strip.)
+    const vec2 fromFar = stand ? vec2(0.24, 0.62) : vec2(0.04, 0.26);
+    const float crisp = smoothstep(mix(0.22, fromFar.x, far), mix(0.55, fromFar.y, far), tex.a);
     const float solid = clamp(crisp * max(vCard.y, 0.97), 0.0, 0.995);
     // The root fades in over the first tenth of the card, so no blade shows
     // the card's straight lower edge: it sinks into the turf instead.
@@ -164,14 +170,14 @@ void main()
     alb.r = max(alb.r, 0.70 * alb.g);
 
     oA = vec4(alpha, alpha * ndl, alpha * ao, alpha * vCard.z);
-    oB = vec4(alpha * vWorld, 0.0);
+    oB = vec4(alpha * vWorld, -alpha); // w below 0: a blade, and oE holds how it moves
     oC = vec4(alpha * n, 0.0);
     oD = vec4(alpha * alb, 0.0);
-    // xyz is the world position (the composite's rest-position stand-in for
-    // cards, which have no skeleton). w carries THIS card's raw sun term
+    // xyz is how it moved since the last frame, for the TAA (a card has no skeleton, so
+    // the composite takes its position for the rest position). w carries THIS card's raw sun term
     // (alpha * ndl) so the composite can apply sun occlusion to grass cards
     // only: fur cards leave w = 0 and keep their CPU-baked sun shadow. That
     // is why the two card kinds can share one accumulator set and one
     // composite without the grass shadow double-darkening the fleece.
-    oE = vec4(alpha * vWorld, alpha * ndl);
+    oE = vec4(alpha * vMove, alpha * ndl);
 }

@@ -826,16 +826,34 @@ bool LayeredWorld::buildInto(bool full, const std::vector<int>& dirty,
     for (size_t i = 0; i < gBlocks; ++i)
         blockSolid[i] |= objMask[i];
 
-    ctx.blockSolid = blockSolid.data();
-
+    auto chunkOf = [](int x, int y, int z) {
+        return (size_t(z) / CHUNK_N) * GRID_N * GRID_N + (size_t(y) / CHUNK_N) * GRID_N + size_t(x) / CHUNK_N;
+    };
     for (size_t i = 0; i < m_records.size(); ++i) {
         const VoxelRecord& v = m_records[i];
-        size_t ci = (size_t(v.z) / CHUNK_N) * GRID_N * GRID_N +
-                    (size_t(v.y) / CHUNK_N) * GRID_N + size_t(v.x) / CHUNK_N;
-        ctx.chunkRecords[ci].push_back(uint32_t(i));
+        ctx.chunkRecords[chunkOf(v.x, v.y, v.z)].push_back(uint32_t(i));
     }
 
+    // A cave has no record in it and lies under the ground's top, where a block without
+    // records counts as solid: it and the cells round it are looked at cell by cell.
     const size_t numChunks = ctx.chunkRecords.size();
+    std::vector<uint8_t> hasCave(numChunks, 0);
+    {
+        std::vector<glm::ivec3> cut;
+        outField.carvedCells(cut);
+        for (const glm::ivec3& c : cut)
+            for (int a = -1; a < 6; ++a) {
+                glm::ivec3 n = c;
+                if (a >= 0)
+                    n[a / 2] += a % 2 ? 1 : -1;
+                if (glm::any(glm::lessThan(n, glm::ivec3(0))) || glm::any(glm::greaterThanEqual(n, glm::ivec3(kLatN))))
+                    continue;
+                markBlock(n.x, n.y, n.z);
+                hasCave[chunkOf(n.x, n.y, n.z)] = 1;
+            }
+    }
+    ctx.blockSolid = blockSolid.data();
+
     outPools.clear();
     outPools.resize(numChunks);
     if (reusedOut)
@@ -886,7 +904,7 @@ bool LayeredWorld::buildInto(bool full, const std::vector<int>& dirty,
                     }
                     continue;
                 }
-                if (ctx.chunkRecords[ci].empty()) {
+                if (ctx.chunkRecords[ci].empty() && !hasCave[ci]) {
                     // no records: drop any previous geometry (the post-process
                     // step may promote fully-below-ground chunks to solid)
                     outPools[ci].reset();
@@ -976,7 +994,7 @@ bool LayeredWorld::buildInto(bool full, const std::vector<int>& dirty,
     // chunks without any record: fully-below-ground becomes a solid terminal,
     // everything else stays an empty root
     for (size_t ci = 0; ci < numChunks; ++ci) {
-        if (outGpu.chunkGrid[ci] != -1 || !ctx.chunkRecords[ci].empty())
+        if (outGpu.chunkGrid[ci] != -1 || !ctx.chunkRecords[ci].empty() || hasCave[ci])
             continue;
         int cz = int(ci / (GRID_N * GRID_N));
         int cy = int((ci / GRID_N) % GRID_N);

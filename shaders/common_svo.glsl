@@ -700,7 +700,7 @@ vec3 shadeTerrain(vec3 p, vec3 rd, vec3 alb, vec2 rr, vec3 ro)
         col += sssColor * sunCol() * ndl * sh;
     }
 
-    if (p.y < kWaterLevel && underWater(p.xz) && !gUnderwater) {
+    if (seaAt(p) && !gUnderwater) {
         float depth = kWaterLevel - p.y;
         col *= exp(-depth * vec3(0.35, 0.18, 0.12) * 3.0);
         col = mix(col, vec3(0.05, 0.14, 0.13), clamp(depth * 0.8, 0.0, 0.85));

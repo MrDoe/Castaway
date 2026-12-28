@@ -79,7 +79,7 @@ void App::drawGameHud()
     if (drawGameFadeIn())
         return;
     // the kiss has the screen to itself (and a script's picture); leaning on each other they may talk
-    if ((g.staging && !g.armHold && !g.chatting && !g.talkLine) || g.shotCam.on)
+    if ((g.staging && !g.armHold && !g.chatting && !g.talkLine) || g.mind.cuddle.kissShare() > 0.1f || g.shotCam.on)
         return;
     if (g.console)
         drawGameConsole();

@@ -219,6 +219,7 @@ bool terrainSurface(const VoxelField& field, int x, int y, int z) {
     if (y < 0 || y >= latN || x < 0 || x >= latN || z < 0 || z >= latN) return false;
     const int16_t colTop = field.colTops()[size_t(z) * latN + size_t(x)];
     if (colTop < 0 || y > colTop) return false;
+    if (field.carvedOut(x, y, z)) return false; // (a cave's mouth in a slope)
     if (y == colTop) return true;
     if (x > 0) {
         int16_t n = field.colTops()[size_t(z) * latN + size_t(x - 1)];
@@ -320,6 +321,31 @@ glm::vec3 meanNormal(const FieldT& field, int x, int y, int z) {
     }
     const float len = glm::length(n);
     return len > 1e-6f ? (n / len) : glm::vec3(0.0f);
+}
+
+// The rock of a cave is rounded, but its cells are steps: from the six cells beside it a disk took one of a
+// few directions and stood out of the wall like a coin. What is open within 0.3 m gives the way out of the
+// rock, and how much of that is open how far the smoothed wall lies from the cell's middle (`out`, in cells).
+glm::vec3 wallNormal(const VoxelField& field, int x, int y, int z, float& out)
+{
+    constexpr int kReach = 3, kReach2 = 11;
+    glm::vec3 way(0.0f);
+    int open = 0, all = 0;
+    for (int dz = -kReach; dz <= kReach; ++dz)
+        for (int dy = -kReach; dy <= kReach; ++dy)
+            for (int dx = -kReach; dx <= kReach; ++dx) {
+                if (dx * dx + dy * dy + dz * dz > kReach2)
+                    continue;
+                ++all;
+                if (field.sample(x + dx, y + dy, z + dz).d > 0.0f) {
+                    ++open;
+                    way += glm::vec3(float(dx), float(dy), float(dz));
+                }
+            }
+    // (a plane at a height h above the middle of a ball leaves 0.5 - 0.75 h / r of it open)
+    out = std::max((0.5f - float(open) / float(all)) * 3.4f / 0.75f, 0.0f);
+    const float len = glm::length(way);
+    return len > 1e-3f ? way / len : meanNormal(field, x, y, z);
 }
 
 // Anisotropy from the local normal field: the surface bends toward the
@@ -1312,6 +1338,31 @@ SurfelSet buildSurfels(const VoxelField& field, const SurfelParams& params) {
         }
     }
 
+    // the walls of what carve layers cut out: a cave has them where no column's top is
+    std::vector<glm::ivec3> walls;
+    field.carvedWalls(walls);
+    std::vector<uint64_t> wallKeys; // the wall and two more skins in the rock behind it: looked along, two disks of a
+                                    // floor leave a slit, and through it one saw the underside of the meadow
+    for (const glm::ivec3& c : walls) {
+        keys.push_back(packKey(c.x, c.y, c.z));
+        const auto buried = [&](glm::ivec3 b) {
+            return b.x >= 0 && b.z >= 0 && b.x < latN && b.z < latN &&
+                   b.y < field.colTops()[size_t(b.z) * size_t(latN) + size_t(b.x)];
+        };
+        if (buried(c))
+            wallKeys.push_back(packKey(c.x, c.y, c.z));
+        for (int a = 0; a < 12; ++a) {
+            glm::ivec3 b = c;
+            b[a % 6 / 2] += (a % 2 ? 1 : -1) * (a / 6 + 1);
+            const auto s = field.sample(b.x, b.y, b.z);
+            if (s.d <= 0.0f && !s.obj && buried(b))
+                wallKeys.push_back(packKey(b.x, b.y, b.z));
+        }
+    }
+    std::sort(wallKeys.begin(), wallKeys.end());
+    wallKeys.erase(std::unique(wallKeys.begin(), wallKeys.end()), wallKeys.end());
+    keys.insert(keys.end(), wallKeys.begin(), wallKeys.end());
+
     const auto& blk = field.objectBlockMask();
     const int nBlocks = VoxelField::globalBlocks(); // 256
     const int blkSize = VoxelField::blockSize();    // 4
@@ -1348,6 +1399,7 @@ SurfelSet buildSurfels(const VoxelField& field, const SurfelParams& params) {
     std::vector<Surfel> surfels(n);
     std::vector<uint8_t> isObj(n);    // pass-2 snapshot: object-field winners
     std::vector<uint8_t> layerId(n);  // owning .vxw layer, 0 = terrain/unowned
+    std::vector<float> wallOut(n, -1.0f); // a cave's wall: how far from the cell's middle it lies (wallNormal)
     std::vector<uint8_t> tightened(n); // 1 = this parent's radius was reduced by
                                       // edgeShrink (the only case a crease
                                       // bridge is needed to fill)
@@ -1371,7 +1423,9 @@ SurfelSet buildSurfels(const VoxelField& field, const SurfelParams& params) {
                     for (int i = begin; i < end; ++i) {
                     int x, y, z;
                     unpackKey(keys[i], x, y, z);
-                    rawNormals[i] = meanNormal(field, x, y, z);
+                    rawNormals[i] = std::binary_search(wallKeys.begin(), wallKeys.end(), keys[i])
+                                        ? wallNormal(field, x, y, z, wallOut[i])
+                                        : meanNormal(field, x, y, z);
                     }
                 }
             });
@@ -1643,6 +1697,13 @@ SurfelSet buildSurfels(const VoxelField& field, const SurfelParams& params) {
                             anisotropyFromBend(bendSum, n, aspect, tanDir);
                         rChaos = s.obj ? 1.0f : 1.0f + 0.8f * dis;
                     }
+                    const bool caveWall = wallOut[i] >= 0.0f && !s.obj && !exactEntry[i];
+                    if (caveWall) {
+                        rChaos = wallOut[i] > 1.0f ? 1.8f : 1.25f; // (steps of a slope lie further apart than a flat's
+                                                                   // cells; the skin behind is never seen: wide)
+                        aspect = 1.0f;
+                        tanDir = glm::vec3(0.0f);
+                    }
 
                     // TERRAIN ANALYTIC: a terrain top cell is a sample of a
                     // HEIGHTFIELD, not a voxel face. Its surfel is therefore
@@ -1680,7 +1741,11 @@ SurfelSet buildSurfels(const VoxelField& field, const SurfelParams& params) {
                         // the heightfield surface point: the cell's top face
                         pos = cellCentre + glm::vec3(0.0f, 0.5f * voxel, 0.0f);
                     else
-                        pos = cellCentre + n * (0.5f * voxel);
+                        // (the skin behind a wall lies half a cell under it: at the same height, one look
+                        // along the floor went through both; it has the light of the wall before it)
+                        pos = cellCentre + n * ((caveWall ? std::clamp(wallOut[i] > 1.0f ? wallOut[i] - 0.5f : wallOut[i], 0.0f, 1.0f)
+                                                          : 0.5f) * voxel);
+                    const glm::vec3 lit = caveWall ? pos + n * ((wallOut[i] > 1.0f ? std::max(0.5f, wallOut[i] - 1.0f) : 0.0f) * voxel) : pos;
 
                     // baked sun shadow (binary march on the exact oracle) +
                     // bent-normal AO; backfaces skip the march (FS gates too).
@@ -1689,7 +1754,7 @@ SurfelSet buildSurfels(const VoxelField& field, const SurfelParams& params) {
                     // origins inside neighbouring solid and self-shadows.
                     float shadow = 1.0f;
                     if (glm::dot(n, sunDir) > 0.02f) {
-                        shadow = shadowMarch(field, pos + n * 0.3f, sunDir);
+                        shadow = shadowMarch(field, lit + n * 0.3f, sunDir);
                         // The micro objects are not in the VoxelField, so their
                         // cast shadow is a second, separate test.
                         // The micro test gets its OWN origin. The world march
@@ -1703,7 +1768,7 @@ SurfelSet buildSurfels(const VoxelField& field, const SurfelParams& params) {
                     }
                     float ao = 1.0f;
                     glm::vec3 bent = n;
-                    aoBake(field, pos + n * 0.02f, n, ao, bent);
+                    aoBake(field, lit + n * 0.02f, n, ao, bent);
                     if (!s.obj)
                         ao *= hollowShade(params.microOccluders, pos + n * 0.02f);
 

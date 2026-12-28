@@ -142,18 +142,21 @@ void main()
     gRenderFlags = int(pc.misc.x + 0.5);
     gTexOv = vTex; // per-surfel override; 0 = use the material's atlas slot
     vec3 ro = pc.camPos.xyz;
+    float seaFloor = 0.0; // 0.75 = the bed seen by a diver: no mirror (ssr.comp), and ssao_apply.comp leaves it alone; kPoolMark
     float seaRim = 0.0; // how far a bed fragment is lost at the world's edge
 
     if (SKY_MODE == 1) {
         // fullscreen sky: vView carries the per-vertex view direction
         vec3 rd = normalize(vView);
         vec3 col = skyColor(rd);
-        bool uw = ((gRenderFlags & 8) != 0) && ro.y < kWaterLevel && underWater(ro.xz);
+        bool uw = ((gRenderFlags & 8) != 0) && seaAt(ro);
         gUnderwater = uw;
         if (!uw && (gRenderFlags & 8) != 0)
             col = openSea(ro, rd, col);
         if (uw)
             col = seaFromInside(ro, rd);
+        else if (buried(ro) > 0.5 && !seesOut(ro, rd)) // (no daylight between two stones of a cave)
+            col = caveSlit(ro, rd);
         oHdr = vec4(col, 1.0);
         oGPos = vec4(0.0, 0.0, 0.0, 0.0);
         oGNorm = vec4(0.0, 0.0, 0.0, 0.0);
@@ -164,7 +167,7 @@ void main()
         return;
     }
 
-    gUnderwater = ((gRenderFlags & 8) != 0) && ro.y < kWaterLevel && underWater(ro.xz);
+    gUnderwater = ((gRenderFlags & 8) != 0) && seaAt(ro);
 
     vec3 rd = normalize(vView);
     vec3 n = normalize(vN);
@@ -408,6 +411,8 @@ void main()
         if (!(tW > 0.0))
             discard;
         vec3 pw = ro + rd * tW;
+        if (ro.y > kWaterLevel && landOver(pw - vec3(0.0, 0.01, 0.0)) > 0.5)
+            discard; // a cave's pool: its floor has the water over it (poolOver)
         float wa = 1.0;
         col = shadeWaterSplat(pw, rd, ro, tW, wa);
         // Planar water carries no material albedo — the reflection and
@@ -474,6 +479,12 @@ void main()
         shB *= figure.x;
         if (PASS_MODE != 5 && shB > 0.0)
             shB *= sunMapVis(q, n, 0.0);
+        // (seen from in a cave, all that bears its picture is its wall, however thin the ground over it)
+        const bool caveWall = (gRenderFlags & 262144) != 0 && vTex > 0.5 && !gUnderwater;
+        // (the rocks of the shore are objects: where the way in goes through them, they are its wall too)
+        const float under = surfelIsObject(vMat.w) ? landOver(q) : caveWall ? 1.0 : buried(q);
+        gUnder = under;
+        shB *= 1.0 - under;
         vec3 bentB = normalize(vShade.xyz);
         vec3 albEff = alb;  // the albedo shadeSurfel actually shaded with
         if (PASS_MODE == 5) {
@@ -493,48 +504,57 @@ void main()
         }
         // The sea bed: pale sand in ripples, as on a reef. Done on the lit colour,
         // because the material's own texture would override an albedo change.
-        const bool seaSand = PASS_MODE != 5 && !surfelIsObject(vMat.w) &&
-                             q.y < kWaterLevel - 0.25 && underWater(q.xz);
+        const bool seaSand = PASS_MODE != 5 && (!surfelIsObject(vMat.w) || under > 0.5) &&
+                             q.y < kWaterLevel - 0.25 && seaAt(q);
         if (seaSand) {
             const float into = smoothstep(0.25, 0.7, kWaterLevel - q.y);
+            // a cave keeps its own stone (as every carved wall does), in the light of what glows there
+            // and in what the water brings in from outside
+            const float cave = max(under, vTex > 0.5 ? 1.0 : 0.0);
+            const vec3 pale = mix(alb, vec3(dot(alb, vec3(0.299, 0.587, 0.114))), 0.65); // (yellow stone went green in it)
+            vec3 own = col + pale * caveSea() * (0.35 + 0.65 * aoB) * mix(2.2, 1.0, under) * (gUnderwater ? 1.0 : into);
+            if (gUnderwater && vTex > 0.5 && under < 1.0) {
+                // round its mouth it is the rock of the slope, in the sea's own light
+                // (all its disks on the slope's own direction: each on its own, they were scales)
+                const vec3 slope = seaBedNormal(q.xz);
+                own = mix(seaBedColour(q, normalize(vec3(slope.x, min(slope.y, 0.45), slope.z) + 0.25 * nShade), aoB, 1.0, t), own, under);
+            }
             const float near = 1.0 - smoothstep(7.0, 18.0, t); // far detail would shimmer
-            // not swept clean: silt lies in patches, the ripples come and go and run crooked
-            const float silt = smoothstep(0.38, 0.72, 0.6 * vnoise(q.xz * 0.37 + 3.1) + 0.4 * vnoise(q.xz * 1.35 + 9.7));
-            const float scour = smoothstep(0.30, 0.70, vnoise(q.xz * 0.24 + 21.0));
-            const float wave = dot(q.xz, vec2(0.93, 0.37)) * 23.0 + 5.0 * vnoise(q.xz * 0.8) +
-                               2.3 * sin(q.x * 1.7 + q.z * 0.6) + 1.6 * sin(q.z * 2.9 - q.x * 0.4);
-            const float crest = pow(0.5 + 0.5 * sin(wave), 2.0);
             // the light on the bed's broad shape: the sand picture's own bumps, lit by a low sun,
             // made sandpaper of it. A little of them stays.
-            const float e = 0.45;
-            const vec3 broad = normalize(vec3(heightAt(q.xz - vec2(e, 0.0)) - heightAt(q.xz + vec2(e, 0.0)), 2.0 * e,
-                                              heightAt(q.xz - vec2(0.0, e)) - heightAt(q.xz + vec2(0.0, e))));
+            // (and drawn where the smooth slope lies: on the voxels' steps, each a little nearer or
+            // further than it, a steep wall fell into rectangles)
+            vec3 bed = q;
+            vec3 broad = seaBedNormal(q.xz);
+            if (cave < 0.5 && broad.y < 0.97) {
+                for (int i = 0; i < 6; ++i) { // (a wall takes more steps than a slope)
+                    const float on = clamp((heightAt(bed.xz) - bed.y) * broad.y / min(dot(rd, broad), -0.08), -0.35, 0.35);
+                    bed += rd * on;
+                    if (abs(on) < 0.01)
+                        break;
+                }
+                broad = seaBedNormal(bed.xz);
+            }
             const float rough = dot(col, vec3(0.299, 0.587, 0.114));
             const float even = dot(alb * (skyIrradiance(broad) * (0.12 + 0.14 * aoB) * 1.8 * dayAmbient(0.0) +
                                           sunCol() * max(dot(broad, kSunDir), 0.0) * shB),
                                    vec3(0.299, 0.587, 0.114));
             const float luma = mix(even, rough, 0.22 * near);
             // (light in the sea comes from all round: what stands close above takes the sun's share too)
-            vec3 sand = luma * vec3(1.95, 1.86, 1.66) * smoothstep(0.0, 0.85, aoB);
-            sand *= mix(1.0, mix(0.96, 0.78 + 0.45 * crest, scour * (1.0 - 0.7 * silt)), near);
-            sand = mix(sand, luma * vec3(0.98, 1.04, 0.80) * (0.85 + 0.3 * vnoise(q.xz * 6.0)), 0.72 * silt);
-            sand *= mix(1.0, 0.86 + 0.28 * vnoise(q.xz * 17.0), near);
-            // pebbles and bits of shell, a few to the square metre
-            const vec2 cell = floor(q.xz / 0.17);
-            const float pick = hashN(cell + 0.5);
-            if (pick > 0.80 && near > 0.0) {
-                const vec2 at = (cell + 0.25 + 0.5 * vec2(hashN(cell + 7.3), hashN(cell + 13.9))) * 0.17;
-                const float turn = 6.2831853 * hashN(cell + 3.7);
-                const vec2 d = mat2(cos(turn), -sin(turn), sin(turn), cos(turn)) * (q.xz - at);
-                const float size = 0.012 + 0.030 * hashN(cell + 29.1);
-                const float in_ = smoothstep(1.0, 0.75, length(d / vec2(size, size * 0.62))) * near;
-                const vec3 bit = pick > 0.955 ? vec3(2.7, 2.5, 2.2) : mix(vec3(0.55, 0.50, 0.42), vec3(0.95, 0.80, 0.62), hashN(cell + 41.0));
-                sand = mix(sand, luma * bit * (0.75 + 0.5 * smoothstep(-size, size, d.y)), in_);
-            }
+            const vec3 sand = luma * bedSand(bed.xz, near, smoothstep(0.0, 0.85, aoB));
             col = mix(col, sand, 0.85 * into);
+            if (gUnderwater) {
+                seaFloor = 0.75;
+                // on a steep slope every voxel step darkens the next: that is the grid's, not the bed's
+                const float steep = smoothstep(0.92, 0.75, broad.y);
+                col = mix(col, seaBedColour(bed, broad, mix(smoothstep(0.0, 0.85, aoB), 1.0, steep), mix(shB, 1.0, steep), t), into);
+            }
+            col = mix(col, own, cave);
             // towards the end of the world the bed is lost in the water, so it
             // has no straight rim against the open sea (applied after the fog)
-            seaRim = smoothstep(5.0, 0.4, 0.5 * pc.b.x - max(abs(q.x), abs(q.z))) * into;
+            // (not where the sea has a floor out there: sea.frag)
+            if ((gRenderFlags & 131072) == 0)
+                seaRim = smoothstep(5.0, 0.4, 0.5 * pc.b.x - max(abs(q.x), abs(q.z))) * into;
         }
         gAlbedo = albEff;
         gLight = col;  // captured HERE: the fog/mist composite below is a
@@ -546,26 +566,57 @@ void main()
             gRough = 2.0;
             gRefl = 0.0;
         }
+        if (PASS_MODE != 5 && inPool(q, ro)) {
+            col = poolOver(col, q, ro);
+            seaFloor = kPoolMark;
+        }
         float fog = 1.0 - exp(-t * 0.0016);
         vec3 fc = fogColor(rd, q);
         // valley mist over the stream + damp hollows (reference river mood)
-        float mist = mistFactor(ro, q, t);
+        float mist = seaFloor == kPoolMark ? 0.0 : mistFactor(ro, q, t); // (the haze of the valley is not over a cave's pool)
         fc = mix(fc, fc * vec3(1.04, 0.99, 0.94) + vec3(0.02, 0.015, 0.01), mist);
         col = mix(col, fc, clamp(fog + mist * 0.45, 0.0, 1.0));
+    }
+
+    // From in a cave nothing of the open is seen but through a hole: where a look along the floor slips
+    // between two disks, it came out under the meadow, and the floor had a bright green slit.
+    // (Nor is what stands in the ground beside it, the white foot of the lighthouse.)
+    const bool beyond = vTex < 0.5 ? buried(q) < 0.5 : (gRenderFlags & 262144) != 0 && !gUnderwater && surfelIsObject(vMat.w);
+    if (PASS_MODE != 5 && !isWater && beyond && buried(ro) > 0.5 && seaFloor != kPoolMark && !seesOut(ro, rd)) {
+        col = caveSlit(ro, rd);
+        gAlbedo = vec3(0.0);
+        gLight = col;
+        gRough = 2.0;
+        gRefl = 0.0;
     }
 
     // Under water nothing above the surface is seen: there one sees the surface from
     // below (its own splats face upwards and are not drawn from there, so the island
     // stood clear in front of the sky).
     const bool aboveSea = gUnderwater && !isWater && q.y > kWaterLevel - 0.004;
-    if (aboveSea) {
+    // Seen from out at sea the water before the isle lies outside the square, where no water disk covers
+    // the bed: it is the surface the background goes on with (openSea).
+    vec3 onSea = q;
+    bool farSea = !gUnderwater && !isWater && (gRenderFlags & 8) != 0 && (gRenderFlags & 131072) != 0 &&
+                  ro.y > kWaterLevel && q.y < kWaterLevel && max(abs(ro.x), abs(ro.z)) > 0.5 * pc.b.x;
+    if (farSea) {
+        onSea = ro + rd * ((kWaterLevel - ro.y) / rd.y);
+        farSea = max(abs(onSea.x), abs(onSea.z)) > 0.5 * pc.b.x;
+    }
+    if (farSea) {
+        col = openSea(ro, rd, skyColor(rd));
+        gAlbedo = vec3(0.0);
+        gLight = col;
+        gRough = 2.0;
+        gRefl = 0.0;
+    } else if (aboveSea) {
         col = seaFromInside(ro, rd);
         gAlbedo = vec3(0.0);
         gLight = col;
         gRough = 2.0;
         gRefl = 0.0;
     } else if (gUnderwater) {
-        col = underwaterFog(col, t);
+        col = underwaterFog(col, t, seaLitTo(q));
         if (seaRim > 0.0) // into exactly the colour of the open water behind
             col = mix(col, seaFromInside(ro, vec3(rd.x, min(rd.y, 0.0), rd.z)), seaRim);
     }
@@ -686,11 +737,11 @@ void main()
     // the shared site, so the standard G-buffer position write cannot clobber
     // the transmittance accumulation.
     // (to the screen-space effects the surface in front of the island is background)
-    oGPos = (PASS_MODE == 5) ? vec4(alpha) : (aboveSea ? vec4(0.0) : vec4(q, hitType));
+    oGPos = (PASS_MODE == 5) ? vec4(alpha) : (aboveSea ? vec4(0.0) : vec4(farSea ? onSea : q, hitType));
     // Shading normal for the screen-space effects (SSAO/SSR). Water writes
     // the flat plane normal: SSR's water reflection must stay plane-stable
     // (the ripple normal is a shading-only detail, applied in-shader).
-    oGNorm = aboveSea ? vec4(0.0) : vec4(isWater ? vec3(0.0, 1.0, 0.0) : nShade, 0.0);
+    oGNorm = aboveSea ? vec4(0.0) : vec4(isWater || farSea ? vec3(0.0, 1.0, 0.0) : nShade, seaFloor);
     // Guidance lanes. Never blended (see the declaration comment): the base pass
     // writes them opaquely and the band pass's blend state leaves them alone, so
     // the surviving value is the same fragment's that won the depth test.

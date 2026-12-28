@@ -59,19 +59,79 @@ uint heightMatNearest(vec2 xz)
 }
 
 bool underWater(vec2 xz) { return heightAt(xz) < kWaterLevel; }
+// Is there water at p? In a world with a sea (flag 131072) everything below its level is in it, as it
+// is for the player who swims there: also a wall whose top just stands out of it, and a cave.
+bool seaAt(vec3 p) { return p.y < kWaterLevel && ((gRenderFlags & 131072) != 0 || underWater(p.xz)); }
 bool gUnderwater = false; // camera currently below the fixed water plane
+// How far a place lies under the ground (1 = in a cave, where no sun and no sky come): the ground all
+// round it is higher than it is.
+float buried(vec3 p)
+{
+    if (max(abs(p.x), abs(p.z)) > 0.5 * pc.b.x || heightAt(p.xz) < p.y + 0.35)
+        return 0.0;
+    const float e = 0.7; // (all round, or a cliff's own face would count)
+    const float over = min(min(heightAt(p.xz + vec2(e, 0.0)), heightAt(p.xz - vec2(e, 0.0))),
+                           min(heightAt(p.xz + vec2(0.0, e)), heightAt(p.xz - vec2(0.0, e))));
+    return smoothstep(0.4, 1.6, over - p.y);
+}
+// What one sees of a cave by the light of nothing much: an eye used to the dark, as if a small lamp were
+// held up to its left. It gives the rock its form and lets wet stone glint; far walls stay dark.
+vec3 caveLight(vec3 p, vec3 n, vec3 V, vec3 alb, float rough, float ao)
+{
+    const vec3 l = normalize(V + vec3(0.0, 0.30, 0.0) + 0.55 * normalize(vec3(-V.z, 0.0, V.x) + vec3(1e-4)));
+    const float d = length(p - pc.camPos.xyz);
+    const float falls = min(4.4 / (1.0 + d * d * 0.25), 2.4);
+    const float facing = clamp((dot(n, l) + 0.10) / 1.10, 0.0, 1.0);
+    const float gloss = 2.0 / max(rough * rough * rough * rough, 0.0008) - 2.0;
+    const float glint = (gloss + 8.0) * 0.04 * 0.045 * pow(max(dot(n, normalize(l + V)), 0.0), gloss) * facing;
+    return vec3(1.0, 0.90, 0.76) * (alb * (0.020 + 0.44 * facing * (0.4 + 0.6 * facing) * falls) + min(glint, 6.0) * 0.44 * falls) *
+           (0.25 + 0.75 * ao);
+}
+float landOver(vec3 p) { return seaAt(p) ? buried(p) : 0.0; } // the same for a place in the water
+// Whether one looks out into the open from inside the ground: through a hole, where the ground beside the ray
+// is suddenly far below it. Where the ray only comes up through the ground there is rock in the way.
+bool seesOut(vec3 ro, vec3 rd)
+{
+    for (int i = 1; i <= 64; ++i) {
+        const vec3 p = ro + rd * (0.4 * float(i));
+        if (max(abs(p.x), abs(p.z)) > 0.5 * pc.b.x)
+            return true;
+        const float over = p.y - heightAt(p.xz);
+        if (over > 0.0) // (a dug shaft ends at the cave's floor, far below; a mere slope of the isle does not)
+            return over > (ro.y > kWaterLevel ? 1.5 : 0.5);
+    }
+    return false;
+}
+// Whether p stands out on the land while the eye is in a cave (App::frameRenderFlags) and no hole leads to it.
+bool outOfCave(vec3 p, vec3 ro)
+{
+    return (gRenderFlags & 262144) != 0 && p.y > heightAt(p.xz) && !seesOut(ro, normalize(p - ro));
+}
+// What is seen instead in the slit between two stones, where a look goes along them: rock like that round it.
+vec3 caveSlit(vec3 ro, vec3 rd)
+{
+    return caveLight(ro + rd * 4.5, normalize(vec3(0.0, 0.6, 0.0) - rd), -rd, vec3(0.20, 0.125, 0.07), 0.9, 0.5);
+}
 
 #include "sea_light.glsl"
+// What light a flooded cave has by day: it comes in through the mouth and lies in the water.
+vec3 caveSea() { return vec3(0.034, 0.100, 0.132) * smoothstep(-0.10, 0.45, kSunDir.y); }
 // The water seen from inside it: each colour of light dies at its own rate, red first, and what
-// is far away is lost in the blue-green of the water itself. After the storm the sea is a little
-// murky: some seven metres of sight, so a reef shows its colours near and fades soon; at night the
+// is far away is lost in the blue of the water itself, so a reef shows its colours near; at night the
 // water is dark. (The first constants gave a metre, and everything beyond it was one flat teal.)
-vec3 underwaterFog(vec3 col, float t)
+vec3 underwaterFog(vec3 col, float t, float lit)
 {
-    const vec3 kAbsorb = vec3(0.100, 0.045, 0.034);
-    const vec3 deep = seaWater(kSunDir.y);
+    const vec3 kAbsorb = vec3(0.045, 0.014, 0.010);
+    const vec3 deep = seaWater(kSunDir.y) * lit;
     col *= exp(-t * kAbsorb);
-    return mix(col, deep, 1.0 - exp(-t * 0.18)); // post.comp has the same colour and rate
+    return mix(col, deep, 1.0 - exp(-t * kSeaMurk)); // (post.comp has the same)
+}
+vec3 underwaterFog(vec3 col, float t) { return underwaterFog(col, t, 1.0); }
+// how much of the day is in the water between the eye and p: little where there is land over it
+float seaLitTo(vec3 p)
+{
+    const float in_ = landOver(pc.camPos.xyz);
+    return 1.0 - 0.42 * in_ - mix(0.66, 0.26, in_) * landOver(p); // (into a cave one looks from outside: a dark hole)
 }
 
 // trilinear object-only signed distance (metres) from the coarse bake; the
@@ -106,6 +166,37 @@ float vnoise(vec2 q)
     f = f * f * (3.0 - 2.0 * f);
     return mix(mix(hashN(i), hashN(i + vec2(1, 0)), f.x),
                mix(hashN(i + vec2(0, 1)), hashN(i + vec2(1, 1)), f.x), f.y);
+}
+
+// The sand of the sea bed, as a factor on the light it lies in: pale, rippled, with
+// silt in patches, pebbles and bits of shell. The voxels' bed (splat.frag) and the
+// open sea's (sea.frag) both use it, so that nothing shows where one becomes the
+// other. `near` 1 .. 0: far detail would shimmer; `open`: how free it lies.
+vec3 bedSand(vec2 xz, float near, float open)
+{
+    // not swept clean: silt lies in patches, the ripples come and go and run crooked
+    const float silt = smoothstep(0.38, 0.72, 0.6 * vnoise(xz * 0.37 + 3.1) + 0.4 * vnoise(xz * 1.35 + 9.7));
+    const float scour = smoothstep(0.30, 0.70, vnoise(xz * 0.24 + 21.0));
+    const float wave = dot(xz, vec2(0.93, 0.37)) * 23.0 + 5.0 * vnoise(xz * 0.8) +
+                       2.3 * sin(xz.x * 1.7 + xz.y * 0.6) + 1.6 * sin(xz.y * 2.9 - xz.x * 0.4);
+    const float crest = pow(0.5 + 0.5 * sin(wave), 2.0);
+    vec3 sand = vec3(1.95, 1.86, 1.66) * open;
+    sand *= mix(1.0, mix(0.96, 0.78 + 0.45 * crest, scour * (1.0 - 0.7 * silt)), near);
+    sand = mix(sand, vec3(0.98, 1.04, 0.80) * (0.85 + 0.3 * vnoise(xz * 6.0)), 0.72 * silt);
+    sand *= mix(1.0, 0.86 + 0.28 * vnoise(xz * 17.0), near);
+    // a few pebbles to the square metre
+    const vec2 cell = floor(xz / 0.17);
+    const float pick = hashN(cell + 0.5);
+    if (pick > 0.80 && near > 0.0) {
+        const vec2 at = (cell + 0.25 + 0.5 * vec2(hashN(cell + 7.3), hashN(cell + 13.9))) * 0.17;
+        const float turn = 6.2831853 * hashN(cell + 3.7);
+        const vec2 d = mat2(cos(turn), -sin(turn), sin(turn), cos(turn)) * (xz - at);
+        const float size = 0.012 + 0.030 * hashN(cell + 29.1);
+        const float in_ = smoothstep(1.0, 0.75, length(d / vec2(size, size * 0.62))) * near;
+        const vec3 bit = pick > 0.955 ? vec3(2.7, 2.5, 2.2) : mix(vec3(0.55, 0.50, 0.42), vec3(0.95, 0.80, 0.62), hashN(cell + 41.0));
+        sand = mix(sand, bit * (0.75 + 0.5 * smoothstep(-size, size, d.y)), in_);
+    }
+    return sand;
 }
 
 float fbm(vec2 q)
@@ -368,7 +459,9 @@ vec3 detailAlbedo(vec3 alb, vec3 p, vec3 n, uint mId)
 const float kDetailRelief = 0.08; // metres of relief per unit luma (calibrated: 0.06 ~ +29% HF energy, 0.12 ~ +66%; 0.08 ~ +40%)
 const vec3 kLumaWeights = vec3(0.2126, 0.7152, 0.0722);
 
-vec3 detailNormal(vec3 n, vec3 p, uint mId)
+// `reach`: over which part of a tile the slope is taken - further apart, the grain falls away and
+// what stays is the shape of the stone (a cave seen by one lamp needs that)
+vec3 detailNormal(vec3 n, vec3 p, uint mId, float reach)
 {
     if ((gRenderFlags & 128) == 0 || mId == 8u)
         return n;
@@ -383,7 +476,7 @@ vec3 detailNormal(vec3 n, vec3 p, uint mId)
     if (w.x >= w.y && w.x >= w.z) { uA = vec3(0.0, 0.0, 1.0); vA = vec3(0.0, 1.0, 0.0); }
     else if (w.y >= w.z)          { uA = vec3(1.0, 0.0, 0.0); vA = vec3(0.0, 0.0, 1.0); }
     else                          { uA = vec3(1.0, 0.0, 0.0); vA = vec3(0.0, 1.0, 0.0); }
-    float h = scale * 0.004; // ~2 texels at the 512 atlas layer
+    float h = scale * reach;
     float cL = dot(texTriplanar(p - uA * h, n, scale, slot), kLumaWeights);
     float cR = dot(texTriplanar(p + uA * h, n, scale, slot), kLumaWeights);
     float cD = dot(texTriplanar(p - vA * h, n, scale, slot), kLumaWeights);
@@ -399,6 +492,7 @@ vec3 detailNormal(vec3 n, vec3 p, uint mId)
         g *= 1.0 / gl;
     return normalize(n - (uA * g.x + vA * g.y));
 }
+vec3 detailNormal(vec3 n, vec3 p, uint mId) { return detailNormal(n, p, mId, 0.004); } // ~2 texels at the 512 atlas layer
 
 // ---- flora field (deterministic, shared by both backends) ------------------
 // Shading-level micro geometry: tapered grass blades in tufts (kind 0) and
@@ -1372,6 +1466,62 @@ vec3 skyIrradiance(vec3 n)
     return skyColorFast(a) * 0.42 + skyColorFast(b) * 0.28 + skyColorFast(c) * 0.30;
 }
 
+// The bed's broad shape at a place: the way up from it, over a metre or so.
+vec3 seaBedNormal(vec2 xz)
+{
+    const float e = 0.45, rim = 0.5 * pc.b.x;
+    const vec2 a = clamp(xz - e, vec2(-rim), vec2(rim)), b = clamp(xz + e, vec2(-rim), vec2(rim));
+    return normalize(vec3((heightAt(vec2(a.x, xz.y)) - heightAt(vec2(b.x, xz.y))) / (b.x - a.x), 1.0,
+                          (heightAt(vec2(xz.x, a.y)) - heightAt(vec2(xz.x, b.y))) / (b.y - a.y)));
+}
+
+// What the sand slides off: bare rock in uneven beds, broken, pitted, with a green fur in places.
+float rockGrain(vec2 at)
+{
+    return 0.44 * vnoise(at) + 0.27 * vnoise(at * 2.3 + 3.7) + 0.18 * vnoise(at * 5.7 + 9.1) + 0.11 * vnoise(at * 14.0 + 1.3);
+}
+vec3 seaRock(vec3 p)
+{
+    const vec2 across = vec2(p.x + p.z, p.x - p.z) * 0.7;
+    const float bend = p.y + 0.45 * vnoise(p.xz * 0.6);
+    const float grain = 0.5 * (rockGrain(vec2(across.x * 2.6, bend * 4.2)) + rockGrain(vec2(across.y * 2.6 + 7.0, bend * 4.2)));
+    const float bed = 0.5 * (vnoise(vec2(across.x * 0.5, bend * 6.5)) + vnoise(vec2(across.y * 0.5 + 5.0, bend * 6.5)));
+    const float big = vnoise(vec2(across.x * 0.7 + 0.5 * across.y, bend * 0.9));
+    const float fur = smoothstep(0.48, 0.70, 0.7 * vnoise(vec2(across.x * 1.4 + 11.0, bend * 1.2)) + 0.3 * grain);
+    vec3 rock = mix(vec3(0.74, 0.65, 0.54), vec3(1.10, 1.00, 0.86), big);
+    rock *= (0.30 + 1.40 * smoothstep(0.22, 0.78, grain)) * (0.72 + 0.50 * smoothstep(0.30, 0.62, bed));
+    return mix(rock, vec3(0.46, 0.58, 0.36) * (0.35 + 1.2 * grain), 0.55 * fur);
+}
+
+// The sandy bed as a diver sees it, `t` metres away. One light and one sand for the
+// voxels' bed (splat.frag) and for the open sea's (sea.frag), where the reef and its
+// animals stand in the same light: so nothing shows where the two meet, at any hour.
+vec3 seaBedColour(vec3 p, vec3 n, float open, float shadow, float t)
+{
+    const float deep = max(kWaterLevel - p.y, 0.0);
+    const float bare = smoothstep(0.82, 0.62, n.y + 0.24 * (vnoise(p.xz * 0.9 + 5.0) - 0.5)); // too steep for sand
+    const float net = causticAt((p.xz + kSunDir.xz / max(kSunDir.y, 0.25) * deep * 0.75) * 0.62, pc.misc.y * 0.9);
+    const float sharp = exp(-deep * 0.10) * (1.0 - smoothstep(0.05, 0.25, t * 0.0012)) * (1.0 - 0.6 * bare);
+    const vec3 sunDir = normalize(vec3(kSunDir.x * 0.75, max(kSunDir.y, 0.05), kSunDir.z * 0.75)); // (bent by the water)
+    const vec3 sun = sunCol() * exp(-deep * vec3(0.060, 0.018, 0.014)) * shadow * mix(1.0, 0.52 + 1.55 * net, clamp(sharp + 0.25, 0.0, 1.0));
+    const float hemi = 0.55 + 0.45 * n.y;
+    vec3 lit = sun * max(dot(n, sunDir), 0.0) * mix(open, 1.0, 0.45) +
+               skyIrradiance(vec3(0.0, 1.0, 0.0)) * vec3(0.72, 1.0, 1.02) * dayAmbient(0.0) * open * (0.45 + 0.70 * hemi) +
+               sun * vec3(0.80, 0.95, 0.95) * (0.07 + 0.12 * (1.0 - hemi)) * open;
+    lit += vec3(0.10, 0.30, 0.36) * exp(-deep * vec3(0.20, 0.07, 0.04)) * seaDay(kSunDir.y) * open * (0.55 + 0.45 * hemi) *
+           (1.0 - smoothstep(0.0, 0.45, kSunDir.y));
+    lit += moonLight(n, open);
+    vec3 bed = bedSand(p.xz, 1.0 - smoothstep(7.0, 18.0, t), 1.0);
+    if (bare > 0.0) {
+        // (a slope's disks lie at slightly different heights, which cut the pattern: there the ground's
+        // own height is taken, 0.15 m under the voxels' tops; a wall has only the point itself)
+        const float onSlope = max(abs(p.x), abs(p.z)) < 0.5 * pc.b.x ? smoothstep(0.30, 0.55, n.y) : 0.0;
+        bed = mix(bed, seaRock(vec3(p.x, mix(p.y, heightAt(p.xz) + 0.15, onSlope), p.z)), bare);
+    }
+    const vec3 col = 0.25 * bed * lit;
+    return mix(vec3(dot(col, vec3(0.299, 0.587, 0.114))), col, 0.70);
+}
+
 // aerial-perspective fog: sky-tinted, sun-warmed, altitude-attenuated
 vec3 fogColor(vec3 rd, vec3 p)
 {
@@ -1669,11 +1819,34 @@ vec3 waterNormal(vec2 xz, float footprint, out float roughness)
     return normalize(vec3(-slope.x, 1.0, -slope.y));
 }
 
+// THE POOL OF A CAVE is clear: its stones, its floor and whoever stands in it are drawn as they are, and the
+// water between and its face are laid over them here. No water surfel is drawn there (shadeWaterSplat).
+const float kPoolMark = 0.25; // in the G-buffer normal's w: ssr.comp mirrors the cave on the plane over it
+bool inPool(vec3 p, vec3 ro)
+{
+    if (gUnderwater || ro.y <= kWaterLevel || !seaAt(p))
+        return false;
+    return landOver(mix(ro, p, (ro.y - kWaterLevel) / (ro.y - p.y)) - vec3(0.0, 0.01, 0.0)) > 0.5;
+}
+vec3 poolOver(vec3 col, vec3 p, vec3 ro)
+{
+    const vec3 pw = mix(ro, p, (ro.y - kWaterLevel) / (ro.y - p.y));
+    const vec3 rd = normalize(p - ro);
+    float roughness;
+    const vec3 n = normalize(mix(vec3(0.0, 1.0, 0.0), waterNormal(pw.xz, waterFootprint(rd, length(pw - ro)), roughness), 0.30));
+    const float through = 0.98 - 0.98 * pow(1.0 - abs(dot(rd, n)), 5.0);
+    const vec3 left = exp(-length(p - pw) * vec3(1.9, 0.85, 0.70)); // of the light on its way up
+    return (col * left + (1.0 - left) * (vec3(0.0022, 0.0042, 0.0046) + 0.025 * caveSea())) * through +
+           applyLights(pw, n, -rd, vec2(0.02, 0.16), vec3(0.0), 1.0);
+}
+
 // Where the open sea melts into the sky: 0 near, 1 at the horizon. post.comp
-// has the same two lines (its sky gain must follow the same haze).
+// has the same lines (its sky gain must follow the same haze).
+// By distance, not by how flat one looks along it: the water inside the voxel world has no haze, and from
+// a swimmer's eyes the angle was flat ten metres off - its edge showed as a step. From higher up one sees further.
 float seaHaze(vec3 rd, float t)
 {
-    return max(1.0 - smoothstep(0.0, 0.03, -rd.y), smoothstep(80.0, 500.0, t));
+    return smoothstep(70.0, clamp(10.0 - 100.0 * rd.y * t, 260.0, 500.0), t);
 }
 
 // The sky as the water mirrors it, blurred by the waves not resolved.

@@ -5,6 +5,7 @@
 // her head to him; does she not care for him, she speaks with her eyes shut.
 // The poses: game/sunbathe.hpp. The changing itself: sophia_swim.cpp.
 #include "app/app.hpp"
+#include "app/game/lying.hpp"
 #include "game/sunbathe.hpp"
 
 #include <glm/gtc/quaternion.hpp>
@@ -20,10 +21,13 @@ namespace {
 using Behaviour = vf::voxel::MicroBehaviour;
 using vf::game::LiePose;
 namespace LieAt = vf::game::LieAt;
+using lying::eased;
+using lying::hipsOf;
+using lying::hisLying;
+using lying::kHisHead;
+using lying::kHisHips;
 
 constexpr float kTowelThick = 0.012f; // m of cloth between her and the sand
-constexpr float kHisHips = 0.84f;     // m his hip joints are over his soles
-constexpr float kHisHead = 0.22f;     // m his eyes stand before his hips (micro_behaviours kBehindEyes)
 constexpr float kMostTurn = 1.3f;     // rad her face turns to him, lying
 constexpr float kStays = 240.f;       // s longer she lies there while he lies beside her
 constexpr float kAtLeast = 20.f;      // s she lies there at any rate
@@ -31,12 +35,6 @@ constexpr const char* kClothes = "beach:clothes";
 constexpr const char* kTowel = "beach:towel";
 constexpr const char* kHisTowel = "beach:his_towel";
 constexpr float kSpreads = 15.f; // m from their place: near enough to spread the towels
-
-float eased(float t)
-{
-    t = std::clamp(t, 0.f, 1.f);
-    return t * t * (3.f - 2.f * t);
-}
 
 // test hook: she lies so where she is (LieAt), for captures without the game
 float heldAt()
@@ -46,19 +44,6 @@ float heldAt()
         return e ? float(std::atof(e)) : -1.f;
     }();
     return at;
-}
-
-// The middle between the hip joints, in the model's frame.
-glm::vec3 hipsOf(const Behaviour& b)
-{
-    glm::vec3 sum(0.f);
-    int n = 0;
-    for (size_t k = 0; k < b.rig.bones.size() && k < b.boneRot.size() && k < b.boneXform.size(); ++k)
-        if (b.rig.bones[k].name == "thigh_l" || b.rig.bones[k].name == "thigh_r") {
-            sum += b.boneRot[k] * b.rig.bones[k].a + b.boneXform[k];
-            ++n;
-        }
-    return n ? sum / float(n) : b.rig.center;
 }
 
 float yawOf(glm::vec2 way) { return std::atan2(way.x, way.y); }
@@ -179,6 +164,8 @@ std::string App::sophiaSunWords() const
 bool App::sophiaSunSteer(size_t i, Behaviour& b, float dt)
 {
     GameRuntime& g = m_game;
+    if (g.staging && g.stagingKind == vf::game::StageKind::Straddle)
+        return true; // the straddle blend, not the towel's get-up cycle, owns her
     SophiaMind& m = g.mind;
     using Command = Behaviour::Command;
     const vf::game::SophActionDef* a = nullptr;
@@ -293,6 +280,25 @@ bool App::sophiaSunSteer(size_t i, Behaviour& b, float dt)
             stage(7);
             return true;
         }
+        // her bag off first, on to the sand beside the towel, on the side away from his
+        if (sophiaBagLoad() && m.bag.clip >= 0.f) {
+            sophiaBagHands(b, dt);
+            m.dressT = 0.f;
+            return true;
+        }
+        if (sophiaBagWorn() && m.dressHeld <= 0.f) {
+            const BeachPlace his = beachPlace(a->sun.hisTowel, a->face);
+            glm::vec2 aside(place.feet.y, -place.feet.x);
+            if (his.on && glm::dot(aside, glm::vec2(his.pos.x, his.pos.z) - at) > 0.f)
+                aside = -aside;
+            if (!sophiaWalkTo(i, b, dt, at + 0.95f * aside - 0.35f * place.feet, 0.25f, true) && m.dressT < 25.f)
+                return true;
+            sophiaBagPutDown(b);
+            sophiaForgetWay();
+            m.best = 1e9f;
+            m.lost = 0.f;
+            return true;
+        }
         const glm::vec2 stand = at + vf::game::lieStances()[0].ahead * place.feet;
         if (m.dressHeld <= 0.f && !sophiaWalkTo(i, b, dt, stand, 0.2f, true) && m.dressT < 40.f)
             return true;
@@ -327,7 +333,8 @@ bool App::sophiaSunSteer(size_t i, Behaviour& b, float dt)
             m.sunFor += dt;
         const bool dry = a->swim.empty() ? m.sunFor > 60.f * a->sun.minutes : g.state.has("sophia:dry");
         const bool withHim = gameLies() && g.lieGoal > 0.f;
-        const bool enough = dry && !g.inTalk() && m.sunFor > kAtLeast &&
+        sophiaCuddleTick(dt);
+        const bool enough = dry && !g.inTalk() && m.sunFor > kAtLeast && !sophiaCuddles() &&
                             !(withHim && m.sunFor < 60.f * a->sun.minutes + kStays);
         if (m.sunGoal > 0.f && (called || dark || enough)) {
             m.sunGoal = 0.f;
@@ -335,8 +342,9 @@ bool App::sophiaSunSteer(size_t i, Behaviour& b, float dt)
                 sophiaMeans(a->sun.dry);
             spdlog::info("game: sophia gets up from her towel ({:.0f} s)", m.sunFor);
         } else if (m.sunGoal > 0.f && !m_sophiaInTalk && !g.inTalk()) // (she does not turn over in a talk)
-            m.sunGoal = vf::game::lieGoal(m.sunFor);
-        m.sunAt = vf::game::lieStep(m.sunAt, m.sunGoal, dt);
+            m.sunGoal = sophiaCuddles() ? LieAt::kBack : vf::game::lieGoal(m.sunFor);
+        if (!sophiaCuddles() || m.sunGoal > 0.f) // (first back on to her own towel)
+            m.sunAt = vf::game::lieStep(m.sunAt, m.sunGoal, dt);
         if (m.sunGoal <= 0.f && m.sunAt <= 0.f) {
             m.sunAt = -1.f;
             b.followGround = true;
@@ -442,11 +450,15 @@ void App::sophiaSunFace(Behaviour& b, float dt)
     const bool talks = m_game.active && (m_sophiaInTalk || m_game.inTalk());
     const bool comes = gameLies() && m_game.lieGoal > 0.f && m_game.lieAt < LieAt::kBack;
     const bool lies = m.sunAt > LieAt::kSits + 0.5f && m.sunGoal > 0.f;
-    const bool looks = lies && (talks || comes) && sophiaMindsHim();
-    const bool shut = lies && !looks && (talks || m.sunAt > LieAt::kElbows + 0.6f);
+    const bool near = sophiaCuddles(); // (her head: sophiaCuddleBody)
+    const bool looks = lies && (near ? m.cuddle.near > 0.5f : (talks || comes) && sophiaMindsHim());
+    // (in his arm she dozes, and looks up at him by turns; and she shuts them for the kiss)
+    const float kiss = m.cuddle.kissShare();
+    const bool shut = near ? !talks && (m.cuddle.kissing() ? kiss > 0.7f : std::fmod(m.cuddle.held, 24.f) > 9.f)
+                           : lies && !looks && (talks || m.sunAt > LieAt::kElbows + 0.6f);
     m.sunLook += ((looks ? 1.f : 0.f) - m.sunLook) * (1.f - std::exp(-3.f * dt));
     m.sunShut += ((shut ? 1.f : 0.f) - m.sunShut) * (1.f - std::exp(-4.f * dt));
-    if (m.sunLook < 0.005f)
+    if (near || m.sunLook < 0.005f)
         return;
     const size_t n = b.rig.bones.size();
     const auto eyesIt = m_glbEyes.find(m_sophiaMicro);
@@ -481,26 +493,6 @@ void App::sophiaSunFace(Behaviour& b, float dt)
 // ---- the player on his own towel ------------------------------------------------
 
 bool App::gameLies() const { return m_game.active && m_game.sitting && m_game.lieAt >= 0.f; }
-
-namespace {
-struct HisLying {
-    LiePose pose;
-    glm::vec3 eyes, hips;
-};
-HisLying hisLying(const App::BeachPlace& at, float lieAt, float eye)
-{
-    HisLying h;
-    h.pose = vf::game::liePose(lieAt, kHisHips);
-    const glm::vec2 e = vf::game::lieEyes(h.pose, lieAt, kHisHips, eye, kHisHead);
-    const float rise = std::tan(glm::radians(at.slope));
-    const auto over = [&](float ahead, float y) {
-        return at.pos + glm::vec3(at.feet.x * ahead, y - ahead * rise, at.feet.y * ahead);
-    };
-    h.eyes = over(e.x, e.y);
-    h.hips = over(h.pose.ahead, h.pose.hips);
-    return h;
-}
-} // namespace
 
 void App::gameLieDown()
 {
@@ -574,7 +566,7 @@ void App::gameLieTick(float dt)
     GameRuntime& g = m_game;
     if (g.lieAt < 0.f)
         return;
-    if (g.sitting)
+    if (g.sitting && (g.lieGoal > 0.f || g.mind.cuddle.near < 0.4f)) // (she takes her head off his shoulder first)
         g.lieAt = vf::game::lieStep(g.lieAt, g.lieGoal, 1.25f * dt);
     if (!g.sitting || (g.lieGoal <= 0.f && g.lieAt <= 0.f)) { // up, or put somewhere else
         if (g.sitting)
@@ -607,6 +599,7 @@ void App::gameLieView(float dt)
         m_camera.yaw = g.sitYaw + std::clamp(rel, -2.3f, 2.3f);
         m_camera.pitch = std::clamp(m_camera.pitch, -0.8f, 1.45f);
     }
+    gameCuddleView();
 }
 
 // His body: the joints before the behaviour's step, its place after it.
@@ -617,15 +610,112 @@ void App::gameLieBody(Behaviour& b, bool placed)
     const BeachPlace place = a ? beachPlace(a->sun.hisTowel, a->face) : BeachPlace {};
     if (!place.on)
         return;
-    const HisLying h = hisLying(place, g.lieAt, g.data.player.eye);
+    const lying::His h = hisLying(place, g.lieAt, g.data.player.eye);
     if (!placed) {
         b.command = Behaviour::Command::Stop;
         posedLying(b, h.pose);
+        gameCuddleArm(b);
         return;
     }
     const float share = eased(g.lieAt);
     const float faces = turned(g.lieGoal > 0.f ? g.lieYaw : yawOf(place.feet), yawOf(place.feet), share);
     placedLying(b, faces, h.pose.pitch * (1.f - place.slope / 90.f), h.hips + (m_camera.pos - h.eyes));
+}
+
+// Sitting over the lying player on his beach towel. Every frame starts again
+// from her towel pose, then blends that pose and its placement towards the
+// straddle. Releasing the scene therefore blends back instead of snapping.
+void App::sophiaStraddle(Behaviour& b, float dt)
+{
+    (void)dt;
+    GameRuntime& g = m_game;
+    if (!g.active || !g.staging || g.stagingKind != vf::game::StageKind::Straddle ||
+        g.stagingBehaviour != m_sophiaMicro)
+        return;
+    SophiaMind& m = g.mind;
+    // The source pose is always the towel, not last frame's blended pose.
+    posedLying(b, vf::game::liePose(m.sunAt, m.sunStand));
+    b.animateBones();
+    sophiaSunPlace(b);
+    const float share = std::clamp(g.straddle, 0.f, 1.f);
+    if (share <= 0.f)
+        return;
+    const vf::game::SophActionDef* a = sunAction();
+    const BeachPlace place = a ? beachPlace(a->sun.hisTowel, a->face) : BeachPlace {};
+    if (!place.on)
+        return;
+    const lying::His h = hisLying(place, g.lieAt, g.data.player.eye);
+    const size_t n = b.rig.bones.size();
+    if (b.boneRot.size() != n || b.boneXform.size() != n)
+        return;
+
+    const glm::vec3 baseHips = b.toWorld(hipsOf(b));
+    const glm::mat3 baseRot = b.rot;
+    const float lean = std::clamp(g.shot.lean, 0.f, 1.f);
+    std::vector<glm::mat3> from(n), to(n), local(n), rot;
+    std::vector<glm::vec3> xform;
+    for (size_t k = 0; k < n; ++k) {
+        const int up = b.rig.bones[k].parent;
+        from[k] = up >= 0 ? glm::transpose(b.boneRot[size_t(up)]) * b.boneRot[k] : b.boneRot[k];
+        to[k] = from[k]; // hands, fingers and the face keep their towel pose
+    }
+    const auto set = [&](size_t k, glm::vec3 deg) { to[k] = vf::voxel::boneEulerMatrix(deg); };
+    for (size_t k = 0; k < n; ++k) {
+        const std::string& nm = b.rig.bones[k].name;
+        const bool left = nm.ends_with("_l");
+        const float side = left ? 1.f : -1.f;
+        if (nm == "spine")
+            set(k, { 10.f + 30.f * lean, 0.f, 0.f });
+        else if (nm == "chest")
+            set(k, { 8.f + 24.f * lean, 0.f, 0.f });
+        else if (nm == "neck")
+            set(k, { 2.f - 12.f * lean, 0.f, 0.f });
+        else if (nm == "head")
+            set(k, { -14.f * lean, 0.f, 0.f });
+        else if (nm.starts_with("thigh"))
+            set(k, { -105.f - 10.f * lean, 0.f, side * 16.f });
+        else if (nm.starts_with("shin"))
+            set(k, { (115.f + 10.f * lean) *
+                      (b.rig.bones[k].role == vf::voxel::BoneRole::Knee ? 0.5f : 1.f), 0.f, 0.f });
+        else if (nm.starts_with("foot"))
+            set(k, { 15.f, 0.f, 0.f });
+        else if (nm.starts_with("upperarm"))
+            set(k, { -45.f - 25.f * lean, 0.f, side * (18.f + 12.f * lean) });
+        else if (nm.starts_with("forearm"))
+            set(k, { -50.f - 20.f * lean, 0.f, 0.f });
+    }
+    for (size_t k = 0; k < n; ++k)
+        local[k] = glm::mat3_cast(glm::slerp(glm::normalize(glm::quat_cast(from[k])),
+                                             glm::normalize(glm::quat_cast(to[k])), share));
+    vf::voxel::composeBoneChain(b.rig, local, rot, xform);
+    b.boneRot = rot;
+    b.boneXform = xform;
+
+    const glm::vec3 towardHead(-place.feet.x, 0.f, -place.feet.y);
+    const glm::vec3 targetHips = h.hips + glm::vec3(0.f, 0.22f, 0.f) + 0.04f * towardHead;
+    const float targetYaw = yawOf(-place.feet);
+    const glm::mat3 targetRot(
+        glm::vec3(std::cos(targetYaw), 0.f, -std::sin(targetYaw)),
+        glm::vec3(0.f, 1.f, 0.f),
+        glm::vec3(std::sin(targetYaw), 0.f, std::cos(targetYaw)));
+    b.rot = glm::mat3_cast(glm::slerp(glm::normalize(glm::quat_cast(baseRot)),
+                                      glm::normalize(glm::quat_cast(targetRot)), share));
+    b.bodyRot = glm::mat3(1.f);
+    b.heading = targetYaw;
+    b.hasHeadingTarget = false;
+    glm::vec3 hips = glm::mix(baseHips, targetHips, share);
+    hips.y += 0.10f * 4.f * share * (1.f - share); // a small step-over arc
+    b.offset += hips - b.toWorld(hipsOf(b));
+    b.escapeValid = false;
+    b.followGround = false;
+
+    static const bool trace = std::getenv("VF_TRACE_STRADDLE") != nullptr;
+    if (trace && m_frameIdx % 20 == 0) {
+        const glm::vec3 at = b.toWorld(hipsOf(b));
+        spdlog::info("straddle: share {:.2f} lean {:.2f} hips {:.3f} {:.3f} {:.3f} target {:.3f} {:.3f} {:.3f}",
+                     double(share), double(lean), double(at.x), double(at.y), double(at.z),
+                     double(targetHips.x), double(targetHips.y), double(targetHips.z));
+    }
 }
 
 } // namespace app

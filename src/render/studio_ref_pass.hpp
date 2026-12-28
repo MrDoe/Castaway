@@ -19,14 +19,13 @@ public:
     void destroy();
     bool valid() const { return m_pipeline != VK_NULL_HANDLE; }
 
-    // The image post writes (storage read+write). Call on offscreen
-    // (re)creation; drains the queue first (descriptor update).
-    void setOutputImage(VkImageView view);
-    // The reference picture (sampled). VK_NULL_HANDLE = the 1x1 black dummy.
+    // The image post writes (storage read+write), and the G-buffer mask (sampled by texelFetch in mode 4:
+    // alpha > 0.5 = subject; layout GENERAL, the micro pass writes it with imageStore). Call when they are
+    // made anew, with both: one at a time, the set was written once with the other's destroyed view, and
+    // the driver crashed on it as the player changed the resolution. Drains the queue first.
+    void setImages(VkImageView out, VkImageView mask, VkImageLayout maskLayout);
+    // The reference picture (null = the dummy).
     void setReferenceImage(VkImageView view);
-    // G-buffer mask (sampled by texelFetch in mode 4: alpha > 0.5 = subject).
-    // Layout is GENERAL: the micro pass writes it with imageStore.
-    void setMaskImage(VkImageView view, VkImageLayout layout);
 
     // mode: 1 overlay, 2 difference, 3 wipe, 4 match (photo over the subject,
     // post-tonemap, exact display sRGB). `scale`/`offset`: picture pixel

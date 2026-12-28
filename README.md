@@ -17,6 +17,8 @@ lamp burning before a ship passes in the night.
 |---|---|---|
 | ![The lighthouse](docs/images/lighthouse.jpg) | ![The cottage](docs/images/cottage.jpg) | ![The camp fire](docs/images/fire.jpg) |
 
+![Diving at the reef](docs/images/reef.jpg)
+
 ## Download (Linux x86_64)
 
 Get the archive from the [releases page](https://github.com/MrDoe/Castaway/releases),
@@ -55,6 +57,8 @@ The first call builds the game, later ones only start it. `./play.sh --new-game`
   grass, food from the garden, the palms and the sea.
 - A day on the island lasts half an hour. Towels from the backpack can be spread on the north
   beach to lie in the sun.
+- The sea round the island can be dived in, some 250 m out in every direction: coral, fish, rocks
+  and a wreck. Keep an eye on your air.
 - With a fire burning you can cook. Corn goes on a stick and is held into the flames; for soup
   you need a pot to hang over them.
 - Sophia has her own needs and opinions. Call her with `V`, say something to her with `T`, or

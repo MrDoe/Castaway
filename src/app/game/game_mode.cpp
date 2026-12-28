@@ -411,6 +411,7 @@ void App::gamePlacePlayer()
     GameRuntime& g = m_game;
     g.player = {};
     g.player.pos = g.state.pos;
+    followSea(g.player.pos);
     if (!g.player.unstick(gameSolid(g.player.pos), g.data.player)) {
         spdlog::warn("game: the saved position is inside solid ground - back to the start");
         g.player.pos = g.data.spawn;
@@ -823,8 +824,9 @@ void App::gameSyncVariants()
             continue;
         m.shown = want;
         m_microSvoPass.setGlbVariant(m.world, want);
-        spdlog::info("game: '{}' wears '{}'", m.layer,
-                     want >= 0 ? m.names[size_t(want)] : std::string("its standard texture"));
+        spdlog::info("game: '{}' wears '{}' (world {}, sophia {})", m.layer,
+                     want >= 0 ? m.names[size_t(want)] : std::string("its standard texture"),
+                     m.world, m_sophiaMicro);
     }
 }
 

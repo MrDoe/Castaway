@@ -10,6 +10,7 @@
 #include "ai/ollama_client.hpp"
 #include "audio/audio_engine.hpp"
 #include "game/attention.hpp"
+#include "game/cuddle.hpp"
 #include "game/game_keys.hpp"
 #include "game/game_state.hpp"
 #include "game/gamepad.hpp"
@@ -305,7 +306,28 @@ struct SophiaMind {
     float sunStand = 0.9f;       // and how high her hips are, standing
     float sunShut = 0.f;         // her eyes: 0 open .. 1 shut
     float sunLook = 0.f;         // her head: 0 as she lies .. 1 turned to him
+    vf::game::Cuddle cuddle;     // and how near she has moved to him there
     SophiaBag bag;               // her shoulder bag (sophia_bag.cpp)
+    // Her round from door to door (sophia_visit.cpp).
+    struct Visit {
+        std::string order;          // the action it belongs to
+        size_t stop = 0, beat = 0;
+        float t = -1.f;             // s at the stop (< 0: on her way there)
+        float turnFor = 0.f;        // s she has been coming round to the door
+        float clipLeft = 0.f;       // s of her motion
+        std::set<std::string> been; // the doors she is done with
+        std::string hand;           // the clip that closes her right hand
+        glm::vec3 door { 0.f };     // where her eyes rest while her hands are at it
+        bool withHim = false;       // he was there, at one of them at least
+    } visit;
+    float leftHand = 0.f, leftWant = 0.f; // how far her left hand is closed, and shall be
+    // What goes on in her (sophia_heart.cpp): s until she may next say so, and
+    // what she does meanwhile, standing.
+    float heartIn = -1.f;
+    std::string act;
+    float actFor = 0.f;
+    glm::vec2 actFace { 1e9f };
+    std::set<std::string> heard; // her recordings that have played: from then on in her own words
     // Out of one pose into the next: where her joints were when the clip changed.
     std::vector<glm::quat> poseLast, poseFrom;
     glm::vec3 poseLastOffset { 0.f }, poseFromOffset { 0.f };
@@ -534,6 +556,8 @@ struct GameRuntime {
     // On his own towel beside her (sunbathe.cpp): `sitting` too, and how far
     // down he is (game/sunbathe.hpp LieAt; < 0 = not on it).
     float lieAt = -1.f, lieGoal = 0.f;
+    float cuddleYaw = 0.f, cuddlePitch = 0.f; // where he looked as she kissed him there
+    bool cuddleLooks = false;                 // his view is with her for it
     bool towelsSpread = false; // he has laid both towels on the beach himself (gameTowels)
     glm::vec3 lieFrom { 0.f }; // his eyes when it began
     float lieYaw = 0.f;        // the way he faced then (the body's heading)
@@ -687,6 +711,13 @@ struct GameRuntime {
     bool splitHinted = false;        // "no log to split" said for this hold
     float stagingWait = 0.f;         // how long he has waited for her to turn to him
     float heldKiss = -1.f;           // a script holds the shot at this share of it
+    // The beach straddle: her blend from the towel to sitting over him, and
+    // the hold/release of that pose. The sun cycle is frozen for the scene.
+    float straddle = 0.f;            // 0 = lying on her towel, 1 = mounted
+    float straddleFor = 0.f;         // seconds the mounted pose has been held
+    bool straddleHold = false;       // E, movement or patience releases it
+    float heldStraddle = -1.f;       // a script pins her blend for captures
+    float straddleSunGoal = 0.f;     // her towel cycle to restore afterwards
     // A script's own camera (`camera`): pictures from a place and with a lens the
     // player does not have, to compare with a reference picture; no HUD in them.
     struct ShotCam {

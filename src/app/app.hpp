@@ -57,6 +57,7 @@
 #include "render/ssao_pass.hpp"
 #include "render/svo_pass.hpp"
 #include "render/micro_svo_pass.hpp"
+#include "render/sea_pass.hpp"
 #include "render/fur_pass.hpp"
 #include "render/taa_pass.hpp"
 #include "render/texture_atlas.hpp"
@@ -295,6 +296,9 @@ private:
     // a door mesh gets its sun from the world, per vertex (micro_objects.cpp)
     void bakeMeshSun(std::vector<glm::vec4>& verts) const;
     void loadMicroObjects();
+    void loadSea(const std::string& sceneryDir);
+    void followSea(const glm::vec3& at); // the tiles round this place
+    void recordSea(VkCommandBuffer cmd, const vf::RaymarchPush& push);
     MicroObjectPick pickMicroObjects(const std::vector<vf::voxel::MicroOccluder>& occ,
                                      glm::vec3 ro, glm::vec3 rd) const;
     // THE pick, at a window position (logical pixels, top-left origin): the
@@ -334,6 +338,7 @@ private:
     void sophiaHandTo(vf::voxel::MicroBehaviour& b, bool left, const glm::vec3& at, const glm::vec3& fingers,
                       const glm::vec3& inward, float much, const glm::vec3& pole = { 0.5f, -0.6f, -0.6f });
     void sophiaOnLap(vf::voxel::MicroBehaviour& b, float share, const glm::vec3& toHim, const glm::vec3& fwd);
+    void sophiaStraddle(vf::voxel::MicroBehaviour& b, float dt); // beach towel -> over him -> back
     void sophiaHandsOnLap(vf::voxel::MicroBehaviour& b, float dt);
     // No arm goes through a body, one's own or the other's: the last word on every pose of
     // these two (who: 0 = Sophia, 1 = the player's body), `other` the world of the other or -1.
@@ -950,6 +955,13 @@ private:
     // to the splat or water pass. Empty = the feature is off and record() is a
     // single branch.
     vf::MicroSvoPass m_microSvoPass;
+    // The sea round the voxel square, where the scenery has one (scenery/<name>/sea):
+    // read in tiles while one swims, drawn from under water before the micro objects.
+    vf::voxel::SeaWorld m_sea;
+    vf::SeaPass m_seaPass;
+    std::string m_seaDir;
+    glm::vec3 m_seaAt { 1e9f };   // where it was last asked for
+    float m_seaTime = 0.f;        // animation time of the frame before
     // The translucent hair-card layer over the micro objects. It follows the
     // micro overlay and composites into the same HDR image, so the fur can be
     // transparent without touching the opaque pipeline. Empty = the feature
@@ -1001,6 +1013,8 @@ private:
     vf::Image3D m_taaResolved;
     bool m_taaEnabled = true;
     bool m_taaInTests = false; // VF_TAA=1: also in --smoke runs, which go without it
+    bool m_windInTests = false; // VF_TEST_WIND=1: the wind blows in --smoke runs, 1/60 s a frame
+    float m_prevAnimTime = 0.0f; // the last frame's clock: how far the wind moved the cards since
     bool m_taaPending = false;
     bool m_taaPendingValue = true;
     bool m_taaActive = false;
@@ -1607,6 +1621,7 @@ public:
     void gameSyncProps();
     void gameSyncPower();
     std::vector<char> m_microDark; // per micro world: a lamp without power (gameSyncPower)
+    std::vector<float> m_microGlow; // per micro world: how far its glow lights (WorldLayer::glow)
     int m_powerOff = 0;            // what the lamps show: 1 dark, 0 lit
     std::vector<char> m_microHidden; // per micro world: moved away by gameSyncProps
     void gameApplyClock();
@@ -1813,6 +1828,11 @@ public:
     glm::vec3 sophiaPlaceByHim(glm::vec2 prefer);
     bool sophiaBesideHim(glm::vec3 feet, float within);
     void sophiaTourTick(float dt);
+    // Her round from door to door (game/sophia_visit.cpp): true once it is over.
+    bool sophiaVisitSteer(const vf::game::SophActionDef& a, size_t micro, vf::voxel::MicroBehaviour& b, float dt);
+    // What goes on in her (game/sophia_heart.cpp).
+    void sophiaHeartTick(float dist, float dt, bool agency);
+    void sophiaSaysLine(const std::string& id); // a line of audio/lines.json, hers or his, as recorded
     bool sophiaTourSteer(size_t micro, vf::voxel::MicroBehaviour& b, float dt);
     void sophiaStance(vf::voxel::MicroBehaviour& b, float dt); // standing about (sophia_stand.cpp)
     const vf::voxel::MicroClip* sophiaStandNext();
@@ -1882,19 +1902,27 @@ public:
     bool sophiaMindsHim() const;  // she cares for his company (else she talks with her eyes shut)
     bool sophiaSunSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt); // dress stages 4 to 7
     void sophiaBeachCleared();    // nothing of hers lies there any more
+    void sophiaSunAsked(vf::voxel::MicroBehaviour& b); // asked on to her towel, in her bikini already
+    std::string sophiaSunWords() const; // how she lies there, for the model
     void sophiaSunPose(vf::voxel::MicroBehaviour& b);
     void sophiaSunPlace(vf::voxel::MicroBehaviour& b);
     void sophiaSunFace(vf::voxel::MicroBehaviour& b, float dt); // her head to him in a talk
     void posedLying(vf::voxel::MicroBehaviour& b, const vf::game::LiePose& p) const;
     void placedLying(vf::voxel::MicroBehaviour& b, float faces, float pitch, const glm::vec3& hips) const;
     bool gameLies() const;        // he is on his towel
+    // In love she moves over to him there (game/sophia_cuddle.cpp, game/cuddle.hpp).
+    bool sophiaCuddles() const;
+    void sophiaCuddleTick(float dt);
+    bool sophiaCuddleKiss();
+    void sophiaCuddleBody(vf::voxel::MicroBehaviour& b);
+    void gameCuddleArm(vf::voxel::MicroBehaviour& b) const;
+    void gameCuddleView();
     void gameLieDown();
+    bool gameTowels(); // the towels in the bag: spread on the beach, or taken up again
     void gameLieTick(float dt);   // on the way down, lying, and up again
     void gameLieView(float dt);   // his eyes there
     void gameLieBody(vf::voxel::MicroBehaviour& b, bool placed);
     void sophiaSwimFinish(const std::string& swum); // ashore and dressed: the swim's tail
-    void sophiaSunAsked(vf::voxel::MicroBehaviour& b); // asked on to her towel, in her bikini already
-    std::string sophiaSunWords() const; // how she lies there, for the model
     // Splitting firewood, and the one axe (sophia_chop.cpp).
     bool gameItemGone(const vf::game::ItemDef& item) const;
     std::string gameChopItem() const; // what he carries that chops ("": nothing)
@@ -1902,7 +1930,6 @@ public:
     void sophiaErrandStart(const vf::game::SophActionDef& a);
     void sophiaTakeTool(const vf::game::SophActionDef& a);
     void sophiaToolBack();
-    bool gameTowels(); // the towels in the bag: spread on the beach, or taken up again
     void sophiaAxeHands(vf::voxel::MicroBehaviour& b, float dt); // both on the haft
     void sophiaAimBlow(const vf::game::SophActionDef& a, glm::vec3& hand, glm::vec3& haft,
                        glm::vec3& side) const;
@@ -1960,6 +1987,7 @@ public:
     bool sophiaNear(float metres) const; // of the player
     void sophiaFadePose(vf::voxel::MicroBehaviour& b, float dt); // no jump from one clip into the next
     vf::game::SophNeedInput sophiaNeeds() const; // how she feels, and what the hour is
+    vf::game::SophNeedInput sophiaAsked() const; // ... as he asks her for something
     // What she says instead of doing it, when she would rather not; "" = she will.
     std::string sophiaRefusal(const vf::game::SophActionDef& action) const;
     bool sophiaMouth(glm::vec3& out) const;    // where her voice comes from; false: not there
@@ -1971,7 +1999,6 @@ public:
     // event's lines in turn, and keeps quiet if it spoke the same event in the last
     // `cooldown` seconds or is speaking now.
     void gameSay(const std::string& event, float cooldown = 90.f);
-    vf::game::SophNeedInput sophiaAsked() const; // ... as he asks her for something
     // The breath below the surface, and what he says about the water (game.json "dive").
     void gameAdvanceBreath(float dt);
     bool gameEmitterPlace(size_t i, vf::audio::Place& out);

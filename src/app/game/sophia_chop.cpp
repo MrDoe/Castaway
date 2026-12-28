@@ -95,6 +95,7 @@ void App::sophiaErrandStart(const vf::game::SophActionDef& a)
     m.logsLeft = m.split = 0;
     m.beat = 0.f;
     m.warned = false;
+    m.visit = {};
 }
 
 // Out of his hands into hers.

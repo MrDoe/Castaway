@@ -140,7 +140,7 @@ add_library(vf_core STATIC src/core/camera.cpp
                           src/voxel/micro_behaviour.cpp src/voxel/micro_rig.cpp src/voxel/arm_reach.cpp src/voxel/body_shape.cpp src/voxel/neck.cpp
                           src/voxel/micro_clip.cpp
                           src/voxel/micro_mesh.cpp
-                          src/voxel/mesh_lod.cpp
+                          src/voxel/mesh_lod.cpp src/voxel/sea_world.cpp
                           src/voxel/glb_mesh.cpp src/voxel/prop_track.cpp
                           src/voxel/fur_cards.cpp
                           src/voxel/grass_cards.cpp
@@ -162,7 +162,7 @@ add_library(vf_game STATIC src/game/json.cpp
                           src/game/player.cpp
                           src/game/game_state.cpp src/game/dig.cpp src/game/settings.cpp
                           src/game/well.cpp src/game/gamepad.cpp src/game/sophia_intent.cpp
-                          src/game/sophia_regard.cpp src/game/talk.cpp src/game/day_plan.cpp
+                          src/game/sophia_regard.cpp src/game/sophia_heart.cpp src/game/talk.cpp src/game/day_plan.cpp
                           src/game/own_will.cpp src/game/timing.cpp
     src/game/memory.cpp src/game/gesture.cpp src/game/hand_in_hand.cpp
                           src/game/walk_path.cpp
@@ -208,6 +208,7 @@ target_link_libraries(vf_rhi PUBLIC vf_platform vf_vma spdlog::spdlog)
 add_library(vf_render STATIC src/render/svo_pass.cpp src/render/post_pass.cpp src/render/taa_pass.cpp src/render/studio_ref_pass.cpp src/render/splat_pass.cpp
     src/render/micro_svo_pass.cpp
     src/render/micro_sun_map.cpp
+    src/render/sea_pass.cpp
     src/render/fur_pass.cpp
     src/render/ssr_pass.cpp src/render/ssao_pass.cpp
     src/render/motion_blur_pass.cpp src/render/dof_pass.cpp src/render/exposure_pass.cpp src/render/oit_composite_pass.cpp src/render/environment_pass.cpp
@@ -236,6 +237,9 @@ set(VF_SHADER_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/svo_raymarch.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_mesh.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/glb_mesh.vert
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/glb_mesh.frag
+    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sea_floor.vert
+    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sea_thing.vert
+    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sea.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/hair_edge.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/fur.vert
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/fur.frag
@@ -263,7 +267,7 @@ foreach(src_file ${VF_SHADER_SRCS})
     set(out_file ${CMAKE_CURRENT_BINARY_DIR}/shaders/${name}.spv)
     add_custom_command(OUTPUT ${out_file}
         COMMAND ${GLSLANG_VALIDATOR} -V --target-env vulkan1.3 -I${CMAKE_CURRENT_SOURCE_DIR}/shaders -o ${out_file} ${src_file}
-        DEPENDS ${src_file} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_base.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_svo.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_splat.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_surfel.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_irradiance.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_fur.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_shade.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_rig.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_weights.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_motion.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/mirror_cut.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/glb_lids.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sun_map.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sea_light.glsl
+        DEPENDS ${src_file} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_base.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_svo.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_splat.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_surfel.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_irradiance.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common_fur.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_shade.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_rig.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_weights.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/micro_motion.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/mirror_cut.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/glb_lids.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sun_map.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sea_light.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sea_place.glsl
         COMMENT "glslangValidator ${name}")
     list(APPEND VF_SHADER_SPVS ${out_file})
 endforeach()
@@ -287,6 +291,7 @@ add_executable(voxelforge
     src/app/world/micro_load.cpp src/app/world/micro_pick.cpp
     src/app/world/micro_fur.cpp src/app/world/micro_behaviours.cpp
     src/app/world/micro_studio.cpp
+    src/app/world/sea.cpp
     src/app/world/studio_lamps.cpp
     src/app/world/studio_reference.cpp
     src/app/world/lamps.cpp
@@ -343,12 +348,15 @@ add_executable(voxelforge
     src/app/game/game_room.cpp
     src/app/game/sophia_swim.cpp
     src/app/game/sunbathe.cpp
+    src/app/game/sophia_cuddle.cpp
     src/app/game/sophia_bottle.cpp
     src/app/game/sophia_chop.cpp
     src/app/game/sophia_corn.cpp
     src/app/game/sophia_hands.cpp
     src/app/game/sophia_handhold.cpp
     src/app/game/sophia_bag.cpp
+    src/app/game/sophia_visit.cpp
+    src/app/game/sophia_heart.cpp
     src/app/game/sophia_body.cpp
     src/app/game/sophia_stand.cpp
     src/app/game/sophia_close.cpp

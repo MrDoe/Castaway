@@ -47,6 +47,8 @@ void App::collectMicroEmitters(const std::vector<glm::vec3>& emission)
         std::vector<vf::voxel::VoxelField::EmissiveCluster> own;
         vf::voxel::clusterEmissiveCells(
             cells, 1, [this](const glm::vec3& p) { return !worldSolidAt(p); }, own);
+        for (auto& c : own)
+            c.radius *= i < m_microGlow.size() ? m_microGlow[i] : 1.f;
         m_microClusters.insert(m_microClusters.end(), own.begin(), own.end());
         if (std::getenv("VF_TRACE_LIGHTS") && !own.empty())
             spdlog::info("light of {} at ({:.2f},{:.2f},{:.2f})", m_microOccluders[i].layerFile, own[0].pos.x,

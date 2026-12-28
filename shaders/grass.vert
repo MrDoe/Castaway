@@ -17,7 +17,7 @@ layout(push_constant) uniform PC {
     vec4 camUp;
     vec4 camFwd;
     vec4 a; // tanHalfFov, aspect, extentX, extentY
-    vec4 b; // this draw only: x = wind strength, yz = wind heading (world x, z)
+    vec4 b; // this draw only: x = wind strength, yz = wind heading (world x, z), w = s since the last frame
     vec4 sunDir;
     vec4 misc; // x=renderFlags, y=animTime, z=tonemapLook, w=exposure
 } pc;
@@ -33,6 +33,7 @@ layout(location = 2) out vec2 vUV;
 layout(location = 3) flat out vec4 vCard; // layer, alpha, material id, tone
 layout(location = 4) flat out float vEnergy; // ink conservation on widen
 layout(location = 5) flat out vec3 vTint;    // the colour of the blades of this stretch of meadow
+layout(location = 6) out vec3 vMove;         // where it was last frame, from where it is (m): the TAA follows it
 
 const float kMinCardPx = 1.5;
 
@@ -41,9 +42,8 @@ const float kMinCardPx = 1.5;
 // the tip sinks as it leans, so a blade keeps its length. A pure function of
 // the root, the clock and the scenery's wind: a pinned clock (headless shots)
 // gives the same frame every time.
-vec3 windBend(vec3 root, float len, float seed)
+vec3 windBend(vec3 root, float len, float seed, float t)
 {
-    const float t = pc.misc.y;
     const vec2 along = pc.b.yz;
     const vec2 across = vec2(-along.y, along.x);
     const float u = dot(root.xz, along);
@@ -96,9 +96,11 @@ void main()
     const bool buried = bladePx < 0.6;
     const float windFade = smoothstep(2.0, 8.0, bladePx);
     const float coverFade = smoothstep(0.6, 2.2, bladePx);
-    vec3 bend = vec3(0.0);
-    if (windy && windFade > 0.0)
-        bend = windBend(root, len, seed) * windFade;
+    vec3 bend = vec3(0.0), before = vec3(0.0);
+    if (windy && windFade > 0.0) {
+        bend = windBend(root, len, seed, pc.misc.y) * windFade;
+        before = pc.b.w > 0.0 ? windBend(root, len, seed, pc.misc.y - pc.b.w) * windFade : bend;
+    }
     const vec3 axis = (windy && !buried) ? normalize(dir * len + bend) : dir;
 
     // Billboard the card about its strand: the width axis is perpendicular
@@ -118,15 +120,13 @@ void main()
     const float energy = wid / wEff;
 
     const float s = (gl_VertexIndex & 2) == 0 ? 0.0 : 1.0;
-    // (a grass tuft - cells 4..6, grass.frag - is slim at the foot: half the card
-    // is enough there, and the empty rest costs time)
-    const float slim = fract(layer) > 0.56 && s == 0.0 ? 0.5 : 1.0;
-    const float us = ((gl_VertexIndex & 1) == 0 ? -1.0 : 1.0) * slim;
+    const float us = (gl_VertexIndex & 1) == 0 ? -1.0 : 1.0;
     vec3 pos = root + dir * (s * len) + bend * s + side * (us * wEff * 0.5);
     if (buried)
         pos = root; // sub-pixel blade: degenerate quad at the root
 
     vWorld = pos;
+    vMove = (before - bend) * s;
     vN = n;
     vUV = vec2(us * 0.5 + 0.5, s);
     vCard = vec4(layer, alpha * coverFade, tintM.w, seed);

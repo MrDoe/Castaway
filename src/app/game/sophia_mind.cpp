@@ -12,6 +12,7 @@
 #include "audio/clip.hpp"
 #include "game/day_plan.hpp"
 #include "game/own_will.hpp"
+#include "game/sophia_heart.hpp"
 #include "game/sophia_intent.hpp"
 #include "game/sophia_regard.hpp"
 #include "game/talk.hpp"
@@ -438,6 +439,8 @@ std::string App::sophiaKnows()
     if (const std::string then = vf::game::fittingMoments(g.state.sophiaMemory, talk, g.state.hoursLived()); !then.empty())
         s += " You remember, and may come back to it where it fits: " + then;
     s += sophiaWillWords();
+    if (const std::string heart = vf::game::heartWords(g.data, g.state, sophiaNeeds().clockHour, sophiaCool()); !heart.empty())
+        s += "\n\nHow it is in you now: " + heart;
     return s + vf::game::regardWords(g.data.sophiaChat.regard, g.state.regard, &g.state.flags);
 }
 
@@ -661,7 +664,10 @@ std::string App::sophiaRefusal(const vf::game::SophActionDef& action) const
 {
     if (!action.id.empty() && m_game.mind.givesIn == action.id)
         return {}; // he has talked her into it
-    const auto it = action.refuse.find(vf::game::sophiaUnwilling(action, sophiaAsked()));
+    const std::string why = vf::game::sophiaUnwilling(action, sophiaAsked());
+    if (why == "hurt" && m_game.state.quarrel.stage == vf::game::SophQuarrel::None && !m_game.data.sophiaHeart.refuse.empty() && vf::game::holdsGrudge(m_game.data, m_game.state))
+        return m_game.data.words(m_game.data.sophiaHeart.refuse);
+    const auto it = action.refuse.find(why);
     return it != action.refuse.end() ? it->second : std::string();
 }
 
@@ -681,6 +687,15 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
     using Command = vf::voxel::MicroBehaviour::Command;
     if (m.baseSpeed < 0.f)
         m.baseSpeed = b.speed;
+    if (g.staging && g.stagingKind == vf::game::StageKind::Straddle) {
+        // The beach blend owns her body; no order, towel cycle or walker response
+        // may move her underneath it.
+        b.command = Command::Stop;
+        b.hasHeadingTarget = false;
+        b.escapeValid = false;
+        b.followGround = false;
+        return true;
+    }
     const vf::voxel::MicroOccluder& oc = m_microOccluders[i];
     const glm::vec3 centre = 0.5f * (oc.aabbMin + oc.aabbMax) + b.offset;
     const glm::vec2 here(centre.x, centre.z);
@@ -765,7 +780,8 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
         return true;
     // she finishes what she is saying first (an axe in full swing does not wait for it)
     const vf::game::SophActionDef* now = actionDef(g.data, m.order);
-    const bool swings = now && now->logs > 0 && m.phase == Phase::Working;
+    const bool swings = now && m.phase == Phase::Working &&
+                        (now->logs > 0 || (!now->visit.empty() && m.visit.t >= 0.f && !g.inTalk()));
     if (dialogue && m.order != "follow" && !swings) {
         if (m.order != "none" && b.command == Command::Walk) { // (not on and on, unsteered)
             b.command = Command::Stop;
@@ -780,6 +796,19 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
         return true;
 
     if (m.order == "none") {
+        if (m.actFor > 0.f) { // what goes with what she feels (sophia_heart.cpp)
+            m.actFor -= dt;
+            if (!m.working && !(b.clip && b.clipActive)) {
+                if (const vf::voxel::MicroClip* c = clipNamed(m.act)) {
+                    b.startClip(c);
+                    m.working = true;
+                }
+            }
+            if (m.actFor <= 0.f)
+                release();
+            face(m.actFace.x < 1e8f ? m.actFace : him, m.actFace.x < 1e8f);
+            return true;
+        }
         // calling across to him: a raised hand (only when already on her feet)
         if (m.wave > 0.f) {
             m.wave -= dt;
@@ -802,6 +831,13 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
             return true;
         }
         return false;
+    }
+    // The open sea round the voxels is his alone: she stays on the isle and looks after him.
+    if ((m.order == "come" || m.order == "follow") &&
+        std::max(std::abs(him.x), std::abs(him.y)) > 0.5f * vf::voxel::WORLD - 2.f) {
+        rest(m.order == "come");
+        face(him);
+        return true;
     }
     if (m.order == "come") {
         const glm::vec3 f = m_camera.forward();
@@ -893,7 +929,22 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
             return true;
         }
         const bool forBag = g.data.sophiaBag.enabled && a->id == g.data.sophiaBag.action;
-        if (forBag && m.phase == Phase::Going) {
+        if (!a->visit.empty() && (m.phase == Phase::Going || m.phase == Phase::Working)) {
+            m.phase = Phase::Working;
+            if (sophiaVisitSteer(*a, i, b, dt)) {
+                release();
+                g.state.flags.insert(a->sets);
+                if (!m.visit.withHim) { // he was not there: she tells him
+                    g.sophiaPendingLine = a->line;
+                    g.sophiaPendingMsg = a->message;
+                }
+                m.phase = Phase::Returning;
+                m.t = 0.f;
+                m.best = 1e9f;
+                spdlog::info("game: sophia finished '{}'", a->id);
+                gameSave();
+            }
+        } else if (forBag && m.phase == Phase::Going) {
             if (!sophiaBagLoad())
                 rest(true);
             else if (sophiaBagSearch(i, b, dt)) {
@@ -1301,6 +1352,7 @@ void App::sophiaMindTick(float dt)
     sophiaNoticeTick(her, dist, dt);
     sophiaPlanTick(her, dist, agency);
     sophiaWillTick(dist, dt, agency);
+    sophiaHeartTick(dist, dt, agency);
     sophiaTimingTick(dist, heSitsOnLog() && sheSitsOnLog(), dt);
 
     // She stays where she sits until he gets up: then she does too.
@@ -1653,6 +1705,19 @@ void App::sophiaMindReset()
     m.dressT = m.dressHeld = 0.f;
     m.towelUp = false;
     m.sunAt = -1.f;
+    m.sunGoal = 0.f;
+    m.cuddle = {};
+    // A new/loaded game cancels any staged close scene and its input lock.
+    g.staging = false;
+    g.stagingKind = vf::game::StageKind::Kiss;
+    g.stagingBehaviour = -1;
+    g.stagingLayerFile.clear();
+    g.stagingT = 0.f;
+    g.armHold = g.armHers = g.lapNext = g.straddleHold = false;
+    g.lap = g.leansFor = g.straddle = g.straddleFor = 0.f;
+    g.heldKiss = g.heldLap = g.heldStraddle = -1.f;
+    g.straddleSunGoal = 0.f;
+    g.shot = {};
     g.lieAt = -1.f; // (and he is on his feet)
     sophiaBeachCleared(); // a game saved during her swim: she is dressed, nothing lies about
     g.state.flags.erase("beach:his_towel");

@@ -105,6 +105,14 @@ void main()
             ao = sum / wsum;
     }
 
+    // Under water (65536) the picture already holds the water between the eye and the thing, which no
+    // corner darkens; and on the bed (0.75 in the normal's w: splat.frag) the term drew every voxel
+    // step as a dark row.
+    if ((int(pc.misc.x + 0.5) & 65536) != 0)
+        ao *= abs(imageLoad(uGNorm, pix).w - 0.75) < 0.1 ? 0.0 : exp(-0.10 * distance(worldPos, pc.camPos.xyz));
+    else if (abs(imageLoad(uGNorm, pix).w - 0.25) < 0.1)
+        ao = 0.0; // the pool of a cave, seen from over it (common_base.glsl: kPoolMark): its water has no creases
+
     vec3 darkened = base * (1.0 - clamp(pc.params.y, 0.0, 1.0) * ao);
     imageStore(uOut, pix, vec4(darkened, 1.0));
 }

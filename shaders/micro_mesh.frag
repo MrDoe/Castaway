@@ -94,8 +94,8 @@ void main()
     const vec3 ro = pc.camPos.xyz;
     const vec3 p = vWorld;
     const vec3 rd = normalize(p - ro);
-    gUnderwater = ((gRenderFlags & 8) != 0) && ro.y < kWaterLevel && underWater(ro.xz);
-    if (gUnderwater && p.y > kWaterLevel - 0.004)
+    gUnderwater = ((gRenderFlags & 8) != 0) && seaAt(ro);
+    if ((gUnderwater && p.y > kWaterLevel - 0.004) || outOfCave(p, ro))
         discard; // above the sea, seen from in it: the surface is in front (splat.frag)
 
     // THE WORLD/MICRO BOUNDARY is the same distance comparison the traced path
@@ -195,7 +195,7 @@ void main()
     gMeshAo = vAo;
     vec3 col = shadeMicroLit(w, p, vRest, n, rd, alb, rr, mId);
     if (gUnderwater) // the water between the eye and it, as for the bed round it
-        col = underwaterFog(col, length(p - ro));
+        col = underwaterFog(col, length(p - ro), seaLitTo(p));
     if (any(isnan(col)) || any(isinf(col))) {
         // DIAGNOSTIC: paint yellow for NaN/Inf (proves the speckle source).
         imageStore(uOutHdr, pix, vec4(1.0, 1.0, 0.0, 1.0));
