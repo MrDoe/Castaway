@@ -468,7 +468,7 @@ bool App::sophiaComesNearer(size_t i, vf::voxel::MicroBehaviour& b, float dt)
     b.headingTarget = std::atan2(dir.x, dir.y);
     const float want = std::clamp(1.4f * (apart - m.nearer), 0.35f, 1.1f);
     b.speed += std::clamp(want - b.speed, -4.f * dt, 2.2f * dt);
-    b.stride = std::clamp(b.speed / 0.9f, 0.75f, 1.8f);
+    b.stride = vf::voxel::personStride(b.speed);
     return true;
 }
 

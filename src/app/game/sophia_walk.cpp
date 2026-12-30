@@ -505,8 +505,7 @@ bool App::sophiaWalkTo(size_t i, Behaviour& b, float dt, glm::vec2 p, float arri
     b.speed += glm::clamp(dv, -rate, rate);
     b.hasHeadingTarget = true;
     b.headingTarget = std::atan2(dir.x, dir.y);
-    // A person's stride grows with the pace: about 108 steps a minute.
-    b.stride = std::clamp(b.speed / 0.9f, 0.75f, 1.8f);
+    b.stride = vf::voxel::personStride(b.speed);
     return false;
 }
 

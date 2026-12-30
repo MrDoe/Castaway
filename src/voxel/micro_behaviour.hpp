@@ -32,6 +32,11 @@
 
 namespace vf::voxel {
 
+// A person's stride (m per gait cycle, two steps) at a walking pace (m/s): it grows with the pace.
+float personStride(float speed);
+// The share of a stride a person's foot is on the ground at that stride.
+float personDuty(float stride);
+
 struct MicroBehaviour {
     // WHAT KIND of motion. A grazer walks the ground and minds obstacles (all
     // of the above); a spinner turns about an axis through its centre (a

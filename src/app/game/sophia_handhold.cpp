@@ -184,7 +184,7 @@ bool App::sophiaWalksHand(size_t i, Behaviour& b, float dt)
     b.command = Behaviour::Command::Walk;
     b.headingTarget = std::atan2(to.x, to.y);
     b.speed += std::clamp(want - b.speed, -8.f * dt, 6.f * dt);
-    b.stride = std::clamp(b.speed / 0.9f, 0.75f, 1.8f);
+    b.stride = vf::voxel::personStride(b.speed);
     return true;
 }
 
