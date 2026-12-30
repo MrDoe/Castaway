@@ -279,7 +279,9 @@ void main()
     vec3 col = edge(pix, orig);
     if (lying >= 0) {
         if (sNearCount > 0u)
-            col = freeHairs(pix, col, uFace[lying * kFaceRows + 7].z);
+            // (these loose hairs go down with the light as she does: glb_mesh.frag's lieLight)
+            col = freeHairs(pix, col, uFace[lying * kFaceRows + 7].z *
+                                          mix(0.09, 1.0, smoothstep(-0.06, 0.04, pc.sunDir.y))); // (the sun's own fade, common_base.glsl sunFade)
     }
     if (col != orig.rgb)
         imageStore(uOutHdr, pix, vec4(col, orig.a));
@@ -360,7 +362,12 @@ bool strands(ivec2 pix, out vec3 soft)
 // evenly the two meet round the pixel, the more of it.
 bool hairOnSkin(ivec2 pix, inout vec3 c)
 {
-    const float px = clamp(float(gExt.y) / 1000.0, 0.6, 2.0); // a pixel of a 1000 high picture
+    // (its size is one on her, not one in the picture: far off, a few pixels wide would be her whole face)
+    const float closeUp = 0.0014 / pixelMetres(imageLoad(uOutGPos, pix).xyz); // pixels that make 1.4 mm
+    const float px = min(clamp(float(gExt.y) / 1000.0, 0.6, 2.0), closeUp); // a pixel of a 1000 high picture
+    const float near = smoothstep(0.25, 0.8, closeUp); // (none from about 6 m)
+    if (near <= 0.0)
+        return false;
     float hair = 0.0, skin = 0.0;
     for (int i = 0; i < 16; ++i) {
         const float a = float(i) * 0.3927, r = (i % 2 == 0 ? 5.0 : 10.0) * px;
@@ -368,7 +375,7 @@ bool hairOnSkin(ivec2 pix, inout vec3 c)
         hair += m > 3.5 ? 1.0 : 0.0;
         skin += m < -0.5 ? 1.0 : 0.0;
     }
-    const float meet = clamp(min(hair, skin) / 4.0, 0.0, 1.0);
+    const float meet = near * clamp(min(hair, skin) / 4.0, 0.0, 1.0);
     if (meet <= 0.0)
         return false;
     vec3 sum = vec3(0.0);

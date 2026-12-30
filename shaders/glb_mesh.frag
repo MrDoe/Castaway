@@ -714,6 +714,9 @@ void main()
     const float day = smoothstep(0.10, 0.60, dot(sunCol(), kLum));
     col *= 1.0 + 0.9 * max(vSkin, 0.0) * (1.0 - day);
     const float soft = day * (eyeball ? 0.85 : clamp(vSkin, 0.0, 1.0));
+    // The soft light on one who lies, and on the bedding, is the room's own: it goes down with
+    // the sun to a dim blue night (it was one brightness at every hour: a white bed in the dark).
+    const vec3 lieLight = mix(vec3(0.085, 0.095, 0.13), vec3(1.0), smoothstep(0.01, 0.50, dot(sunCol(), kLum)));
     if (soft > 0.0) {
         // one colour of light over the whole face: the sky alone, in the small
         // shadows under nose and chin, turned them lilac
@@ -861,9 +864,9 @@ void main()
             const float d = dot(normalize(strand + n * (-0.06 + 0.22 * jitter)), Hb);
             const float e = dot(normalize(strand + n * (0.12 + 0.22 * jitter)), Hb);
             const float lit = smoothstep(-0.5, 0.7, dot(n, above)) * mix(0.35, 1.0, vAo);
-            const vec3 lying = albedo * vec3(1.0, 0.97, 0.92) * mix(0.35, 1.15, lit) +
-                               lit * (vec3(0.55, 0.49, 0.40) * gleam * pow(max(1.0 - d * d, 0.0), 40.0) +
-                                      albedo * 1.5 * pow(max(1.0 - e * e, 0.0), 9.0));
+            const vec3 lying = lieLight * (albedo * vec3(1.0, 0.97, 0.92) * mix(0.35, 1.15, lit) +
+                                           lit * (vec3(0.55, 0.49, 0.40) * gleam * pow(max(1.0 - d * d, 0.0), 40.0) +
+                                                  albedo * 1.5 * pow(max(1.0 - e * e, 0.0), 9.0)));
             col = mix(col, lying, 0.85 * min(hemi, 1.0));
         }
     }
@@ -879,7 +882,7 @@ void main()
         // (the bedding: from the window's side, so that every fold and rounding has a light and a dark flank)
         const float shape = hemi > 1.5 ? mix(0.30, 1.42, pow(0.5 + 0.5 * dot(n, normalize(vec3(-0.75, 0.75, 0.55))), 1.8))
                                        : mix(0.55, 1.50, smoothstep(-0.6, 0.7, up));
-        const vec3 bed = albedo * vec3(1.00, 0.97, 0.92) * kBedLight * shape * mix(0.85, 1.0, vAo);
+        const vec3 bed = lieLight * albedo * vec3(1.00, 0.97, 0.92) * kBedLight * shape * mix(0.85, 1.0, vAo);
         // what lies close keeps the light off: her head and neck off the pillow and the sheet
         // (row 4: the middle of her head, w its radius; row 10: her shoulder)
         float near = 1.0;
@@ -901,8 +904,11 @@ void main()
         // (only her skin: hair and her top keep their own light, a little turned)
         if (hemi > 1.5) // the bedding: whiter, its own folds kept
             col = mix(col, bed, 0.80) * mix(0.30, 1.0, vAo) * mix(vec3(1.0, 0.93, 0.86), vec3(1.0), near) * near;
-        else if (vSkin > 0.5)
-            col = mix(col, bed, 0.85 * min(hemi, 1.0)) * near;
+        else if (vSkin > 0.5 || eyeball) { // (the eyes too: beside lit skin they were two black holes at night)
+            // (in the dark an eye still catches what light there is, and a face loses its red)
+            col = mix(col, eyeball ? bed * mix(1.9, 1.0, lieLight.g) : bed, 0.85 * min(hemi, 1.0)) * near;
+            col = mix(col, dot(col, kLum) * vec3(0.93, 0.98, 1.12), 0.45 * (1.0 - lieLight.g));
+        }
         else if (!hair) // (that has had it)
             col *= near * mix(1.0 - 0.2 * hemi, 1.0 + 0.3 * hemi, smoothstep(-0.6, 0.7, up));
     }
