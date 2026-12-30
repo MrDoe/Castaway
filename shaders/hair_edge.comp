@@ -45,6 +45,8 @@ const float kWispLength = 0.06; // m of her height one strand spans
 const float kReach = 0.022;     // m: the longest strands stand this far off the edge
 const float kBlur = 0.005;      // m: the blur across the edge, either side
 const float kLineBlur = 0.0018; // m: the same where hair meets her own skin (the hairline)
+const float kBabyReach = 0.015;    // m: the longest free hair on the skin beside the hairline
+const float kBabySpacing = 0.0016; // m between their roots along it
 
 ivec2 gExt;
 
@@ -390,12 +392,68 @@ bool hairOnSkin(ivec2 pix, inout vec3 c)
     return true;
 }
 
+// FREE HAIRS along the hairline: short thin ones that leave her dry hair and lie on the skin beside it, each
+// with its own length, slant and bend. Drawn over the skin, which stays as sharp as it is between them.
+vec3 babyHairs(ivec2 pix, vec3 col)
+{
+    // How much dry hair lies round this pixel says how far off its edge it is, smoothly (the nearest pixel of
+    // a ragged edge jumps about and chops the hairs up). At its edge the dry hair is mostly strand ribbons,
+    // alpha 4, which fitEdge does not take for hair; wet hair, 3, clings and has no free ones.
+    const float R = clamp(34.0 * float(gExt.y) / 1600.0, 16.0, 48.0);
+    float f = 0.0, near = 1e9;
+    vec2 toHair = vec2(0.0);
+    ivec2 hq = pix;
+    for (int i = 0; i < 96; ++i) { // a sunflower of samples over the disc
+        const float r = R * sqrt((float(i) + 0.5) / 96.0), a = 2.39996 * float(i);
+        const vec2 o = vec2(cos(a), sin(a)) * r;
+        const ivec2 q = pix + ivec2(round(o));
+        const float m = snap(q).a;
+        if (abs(m - 2.0) < 0.1 || m > 3.5) {
+            f += 1.0 / 96.0;
+            toHair += o;
+            if (r < near) {
+                near = r;
+                hq = q;
+            }
+        }
+    }
+    if (f == 0.0)
+        return col;
+    const bool rows = abs(toHair.x) >= abs(toHair.y); // (the edge runs up and down here)
+    // (an edge has its hair all to one side; among the loose ends on her chest it lies all round: none there)
+    const float oneSide = smoothstep(0.3, 0.5, length(toHair) / (96.0 * f * R));
+    if (oneSide <= 0.0)
+        return col;
+    const vec3 gp = imageLoad(uOutGPos, pix).xyz, hp = imageLoad(uOutGPos, hq).xyz;
+    const float behind = distance(gp, pc.camPos.xyz) - distance(hp, pc.camPos.xyz);
+    if (behind < -0.004 || behind > 0.04)
+        return col;
+    const float pm = pixelMetres(gp);
+    const float d = R * pow(clamp(1.0 - 2.0 * f, 0.0, 1.0), 0.7) * pm; // m from the edge
+    const float along = rows ? gp.y : dot(gp, pc.camRight.xyz);
+    float cover = 0.0;
+    const int cell = int(floor(along / kBabySpacing));
+    for (int i = cell - 14; i <= cell + 14; ++i) {
+        const float key = float(i);
+        const float len = kBabyReach * (0.2 + 0.8 * pow(hash(key + 1.7), 1.5));
+        if (d >= len || hash(key + 9.2) < 0.15)
+            continue;
+        const float slant = 0.9 * hash(key + 4.3) - 0.2, bend = 1.1 * hash(key + 6.1) - 0.3; // (most sweep one way)
+        const float at = (key + hash(key)) * kBabySpacing + slant * d + bend * d * d / len;
+        const float run = slant + 2.0 * bend * d / len;
+        const float px = abs(along - at) / (pm * sqrt(1.0 + run * run));
+        cover = max(cover, max(0.0, 1.0 - px / 1.1) * (1.0 - smoothstep(0.55, 1.0, d / len)) * (0.75 + 0.25 * hash(key + 2.9)));
+    }
+    // (far off, a hair a pixel wide would be a brush stroke)
+    return mix(col, snap(hq).rgb, 0.75 * oneSide * cover * clamp(0.0006 / pm, 0.0, 1.0));
+}
+
 // the picture at pix with the hair's edge blurred across and strands beside it
 vec3 edge(ivec2 pix, vec4 orig)
 {
     // her face and neck (skin, eyes: alpha -1) stay as sharp as drawn: only hair is softened
     if (orig.a < -0.5)
-        return orig.rgb;
+        return pc.b.z < 0.0 ? babyHairs(pix, orig.rgb) : orig.rgb; // (one who lies has free hairs of her own)
     vec3 soft;
     if (strands(pix, soft)) {
         if (orig.a > 1.5)

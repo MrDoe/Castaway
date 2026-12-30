@@ -419,7 +419,11 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
         sorrowWant = 0.6f;
     m_sophiaSorrow += (sorrowWant - m_sophiaSorrow) * std::min(1.f, dt * 1.6f);
     m_microSvoPass.setFaceMood(size_t(m_sophiaMicro), shut ? std::min(m_sophiaSmile, 0.42f) : m_sophiaSmile, m_sophiaSorrow);
-    m_microSvoPass.setFaceAnim(size_t(m_sophiaMicro), glm::vec4(m_jawAngle, m_gazeYaw, m_gazePitch, lid));
+    // (her eyeballs as made look a little up, the iris half under the lid: a sleepy look. Set down to sit in
+    // the middle of the opening.)
+    constexpr float kIrisDown = 0.09f;
+    m_microSvoPass.setFaceAnim(size_t(m_sophiaMicro),
+                               glm::vec4(m_jawAngle, m_gazeYaw, std::max(m_gazePitch - kIrisDown, -0.2f), lid));
     // Hair wind: scenery wind direction into rest space (her behaviour
     // rotation is yaw-only), scaled to a tip displacement in the shader.
     if (m_sophiaAfloat > 0.f) { // under water it floats
