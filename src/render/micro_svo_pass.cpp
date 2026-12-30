@@ -239,6 +239,7 @@ bool MicroSvoPass::setMicroWorlds(const std::vector<voxel::MicroWorld>& worlds)
 {
     m_glbWorlds.clear(); // world indices are about to change
     m_worldCount = 0;
+    m_waits.clear();
     // The world list is being rebuilt, so every mesh flag dies with it: the
     // app uploads the meshes again after this call, and a world that no longer
     // has one must go back to the tracer rather than draw a stale buffer.
@@ -614,6 +615,14 @@ void MicroSvoPass::setWorldAnimation(size_t worldIndex, glm::vec3 offset, glm::m
         return;
     auto* rows = reinterpret_cast<MicroWorldRow*>(m_worldTable.mapped);
     MicroWorldRow& row = rows[worldIndex];
+    if (worldIndex < m_waits.size() && m_waits[worldIndex]) {
+        const bool rests = glm::dot(offset, offset) < 1e-6f;
+        m_waits[worldIndex] = rests ? 2 : 1;
+        if (rests) { // (out of the way of the rays that look for shadows, too)
+            offset.y = -400.f;
+            active = true;
+        }
+    }
     row.anim[0] = offset.x;
     row.anim[1] = offset.y;
     row.anim[2] = offset.z;
@@ -625,6 +634,15 @@ void MicroSvoPass::setWorldAnimation(size_t worldIndex, glm::vec3 offset, glm::m
     row.apivot[0] = pivot.x;
     row.apivot[1] = pivot.y;
     row.apivot[2] = pivot.z;
+}
+
+void MicroSvoPass::setWorldWaits(size_t worldIndex)
+{
+    if (worldIndex >= size_t(m_worldCount))
+        return;
+    m_waits.resize(size_t(m_worldCount), 0);
+    m_waits[worldIndex] = 1;
+    setWorldAnimation(worldIndex, glm::vec3(0.f), glm::mat3(1.f), glm::vec3(0.f), false);
 }
 
 void MicroSvoPass::setWorldDark(size_t worldIndex, bool dark)
@@ -718,6 +736,7 @@ void MicroSvoPass::setGlbMeshes(const std::vector<GlbUpload>& meshes)
         }
         w.flameCount = std::min(g.flameIndices, w.indexCount);
         w.indexCount -= w.flameCount;
+        w.smoke = g.flameWide < 0.f;
         auto shellIn = [&](uint32_t first, uint32_t count) {
             return std::any_of(g.indices.begin() + first, g.indices.begin() + first + count,
                                [&](uint32_t i) { // a hair shell (glb_mesh.vert's fringe)
@@ -795,6 +814,27 @@ void MicroSvoPass::setGlbMeshes(const std::vector<GlbUpload>& meshes)
     }
     if (m_glbWorlds.empty())
         return;
+    // where in each run the hair shell lies: its ribbons are drawn by themselves
+    const auto findShell = [&](auto& run) {
+        uint32_t first = UINT32_MAX, last = 0;
+        for (uint32_t i = run.indexBase; i < run.indexBase + run.indexCount; ++i) {
+            const uint8_t part = verts[run.vertexBase + indices[i]].face[3];
+            if (part == 77 || part == 140) {
+                first = std::min(first, i / 3 * 3);
+                last = i / 3 * 3 + 3;
+            }
+        }
+        run.shellFirst = last > 0 ? first : 0;
+        run.shellCount = last > 0 ? last - first : 0;
+    };
+    for (GlbWorld& w : m_glbWorlds) {
+        findShell(w);
+        for (GlbWorld::Run& run : w.looks)
+            findShell(run);
+        for (GlbWorld::Dressed& d : w.dressed)
+            for (GlbWorld::Run& run : d.runs)
+                findShell(run);
+    }
     if (!uploadSsbo(m_glbVertsBuf, verts.data(), verts.size() * sizeof(voxel::GlbGpuVertex),
                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
         !uploadSsbo(m_glbIndexBuf, indices.data(), indices.size() * sizeof(uint32_t),
@@ -821,7 +861,7 @@ void MicroSvoPass::setGlbMeshes(const std::vector<GlbUpload>& meshes)
             face[g.world * kFaceRows + 3] = g.faceEyeR;
             face[g.world * kFaceRows + 4] = glm::vec4(0.f);
             face[g.world * kFaceRows + 5] = g.faceHead;
-            face[g.world * kFaceRows + 6] = glm::vec4(0.f); // x = the smile
+            face[g.world * kFaceRows + 6] = glm::vec4(0.f); // x = the smile, y = the head's bone, z = the sorrow
             face[g.world * kFaceRows + 7] = glm::vec4(g.flameWide, 0.f, 0.f, 0.f);
             face[g.world * kFaceRows + 8] = glm::vec4(0.f);
             face[g.world * kFaceRows + 9] = glm::vec4(0.f); // no own-shadow tile
@@ -830,6 +870,31 @@ void MicroSvoPass::setGlbMeshes(const std::vector<GlbUpload>& meshes)
             face[g.world * kFaceRows + 12] = g.faceLids[1];
         }
     }
+}
+
+void MicroSvoPass::patchGlbVertices(size_t world, const std::vector<voxel::GlbGpuVertex>& verts, uint32_t from,
+                                    uint32_t to)
+{
+    const auto g = std::find_if(m_glbWorlds.begin(), m_glbWorlds.end(),
+                                [&](const GlbWorld& w) { return w.world == uint32_t(world); });
+    if (!m_ctx || g == m_glbWorlds.end() || !m_glbVertsBuf.buf || from >= to || to > verts.size())
+        return;
+    const VkDeviceSize one = sizeof(voxel::GlbGpuVertex), bytes = (to - from) * one;
+    Buffer staging = makeBuffer(*m_ctx, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_HOST, true);
+    if (staging.buf && staging.mapped) {
+        memcpy(staging.mapped, verts.data() + from, bytes);
+        m_ctx->immediateSubmit([&](VkCommandBuffer cmd) {
+            // (the frame before may still be reading them)
+            VkMemoryBarrier mb { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+            mb.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+            mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0,
+                                 nullptr, 0, nullptr);
+            const VkBufferCopy c { 0, (g->vertexBase + from) * one, bytes };
+            vkCmdCopyBuffer(cmd, staging.buf, m_glbVertsBuf.buf, 1, &c);
+        });
+    }
+    destroyBuffer(*m_ctx, staging);
 }
 
 void MicroSvoPass::setGlbLook(size_t world, int look)
@@ -850,12 +915,13 @@ void MicroSvoPass::setGlbVariant(size_t world, int variant)
         }
 }
 
-void MicroSvoPass::setFaceSmile(size_t world, float smile)
+void MicroSvoPass::setFaceMood(size_t world, float smile, float sorrow)
 {
     if (!m_faceTable.mapped || world >= size_t(kMicroMaxWorlds))
         return;
     auto* face = static_cast<glm::vec4*>(m_faceTable.mapped);
     face[world * kFaceRows + 6].x = smile;
+    face[world * kFaceRows + 6].z = sorrow;
 }
 
 void MicroSvoPass::setFaceAnim(size_t world, glm::vec4 anim)
@@ -891,6 +957,14 @@ void MicroSvoPass::setFaceHair(size_t world, int head, glm::vec3 down, float flo
         return;
     static_cast<glm::vec4*>(m_faceTable.mapped)[world * kFaceRows + 6].y = float(head);
     setFaceWind(world, glm::vec4(down, 4.f + std::max(floorAt, 0.f)));
+}
+
+void MicroSvoPass::setFaceHairAfloat(size_t world, int head, glm::vec3 up, float share)
+{
+    if (!m_faceTable.mapped || world >= size_t(kMicroMaxWorlds))
+        return;
+    static_cast<glm::vec4*>(m_faceTable.mapped)[world * kFaceRows + 6].y = float(head);
+    setFaceWind(world, glm::vec4(up, -share)); // (below 0: afloat, glb_mesh.vert)
 }
 
 void MicroSvoPass::setHairSwing(size_t world, glm::vec4 swing)
@@ -1340,6 +1414,26 @@ bool MicroSvoPass::init(const Context& ctx)
                 vkCreateGraphicsPipelines(dev, m_ctx->pipelineCache(), 1, &prepass, nullptr,
                                           &m_glbDepthPipeline) != VK_SUCCESS)
                 spdlog::error("micro: glTF mesh pipeline failed - glTF models are not drawn");
+            // dry hair's ribbons, seen from both sides
+            VkShaderModule hfs = VK_NULL_HANDLE;
+            if (makeModule("hair_layer.frag.spv", &hfs)) {
+                VkPipelineShaderStageCreateInfo hstages[2] = { gstages[0], gstages[1] };
+                hstages[1].module = hfs;
+                VkGraphicsPipelineCreateInfo layer = prepass;
+                layer.stageCount = 2;
+                layer.pStages = hstages;
+                VkPipelineRasterizationStateCreateInfo both = rs;
+                both.cullMode = VK_CULL_MODE_NONE;
+                layer.pRasterizationState = &both;
+                VkGraphicsPipelineCreateInfo seen = shaded;
+                seen.pRasterizationState = &both;
+                if (vkCreateGraphicsPipelines(dev, m_ctx->pipelineCache(), 1, &seen, nullptr,
+                                              &m_glbHairShadedPipeline) != VK_SUCCESS ||
+                    vkCreateGraphicsPipelines(dev, m_ctx->pipelineCache(), 1, &layer, nullptr,
+                                              &m_glbHairPipeline) != VK_SUCCESS)
+                    spdlog::error("micro: hair pipelines failed - dry hair is only its shell");
+                vkDestroyShaderModule(dev, hfs, nullptr);
+            }
             // flames: in front of the solid things' depth, leaving it alone
             VkPipelineDepthStencilStateCreateInfo dsf = ds;
             dsf.depthCompareOp = VK_COMPARE_OP_LESS;
@@ -1888,6 +1982,8 @@ MicroSvoPass::GlbWorld MicroSvoPass::lookOf(GlbWorld g)
         g.vertexBase = run.vertexBase;
         g.indexBase = run.indexBase;
         g.indexCount = run.indexCount;
+        g.shellFirst = run.shellFirst;
+        g.shellCount = run.shellCount;
         g.unseenCount = run.unseenCount;
         g.flameCount = g.mirrorCount = 0;
     }
@@ -1897,6 +1993,8 @@ MicroSvoPass::GlbWorld MicroSvoPass::lookOf(GlbWorld g)
             g.vertexBase = run.vertexBase;
             g.indexBase = run.indexBase;
             g.indexCount = run.indexCount;
+            g.shellFirst = run.shellFirst;
+            g.shellCount = run.shellCount;
             g.unseenCount = g.flameCount = g.mirrorCount = 0;
         }
     return g;
@@ -1984,6 +2082,8 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
             const glm::vec3 c = posedCentre(r);
             const glm::vec3 d = c - glm::vec3(push.camPos);
             const float zc = glm::dot(d, glm::vec3(push.camFwd));
+            if (waiting(size_t(i)))
+                continue;
             // The rest AABB's half-diagonal, plus the reach of one BONE: a
             // swinging limb carries the surface outside the box it was baked
             // in, and the shader's field answers for it (the field is the rest
@@ -2353,11 +2453,11 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
         // names the world (the fragment stage needs it for the field lookups).
         // The depth attachment orders the objects, so the order they are drawn
         // in does not change the result.
-        auto drawGlbWorlds = [&](VkPipeline pipe, const GlbWorld* only = nullptr) {
+        auto drawGlbWorlds = [&](VkPipeline pipe) {
             if (glbDraws.empty())
                 return;
-            const bool flames = pipe == m_glbFlamePipeline;
-            const bool textured = flames || pipe == m_glbPipeline;
+            const bool ribbons = pipe == m_glbHairPipeline || pipe == m_glbHairShadedPipeline;
+            const bool textured = pipe == m_glbPipeline || pipe == m_glbHairShadedPipeline;
             const VkPipelineLayout layout = textured ? m_glbLayout : m_layout;
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
@@ -2366,7 +2466,7 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
             vkCmdBindVertexBuffers(cmd, 0, 1, &m_glbVertsBuf.buf, &zero);
             vkCmdBindIndexBuffer(cmd, m_glbIndexBuf.buf, 0, VK_INDEX_TYPE_UINT32);
             for (const GlbWorld& g : glbDraws) {
-                if (flames && (g.flameCount == 0 || (only && only != &g)))
+                if (ribbons && g.shellCount == 0)
                     continue;
                 if (textured) {
                     const VkDescriptorSet texSet =
@@ -2380,11 +2480,11 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
                 RaymarchPush mp = push;
                 mp.b.z = float(g.world);
                 vkCmdPushConstants(cmd, layout, kSharedPushStages, 0, sizeof(mp), &mp);
-                vkCmdDrawIndexed(cmd, flames ? g.flameCount : g.indexCount, 1,
-                                 flames ? g.indexBase + g.indexCount : g.indexBase,
-                                 int32_t(g.vertexBase), 0);
-                if (flames)
+                if (ribbons) {
+                    vkCmdDrawIndexed(cmd, g.shellCount, 1, g.shellFirst, int32_t(g.vertexBase), kHairCards);
                     continue;
+                }
+                vkCmdDrawIndexed(cmd, g.indexCount, 1, g.indexBase, int32_t(g.vertexBase), 0);
                 if (mirrored && g.unseenCount > 0)
                     vkCmdDrawIndexed(cmd, g.unseenCount, 1, unseenFirst(g),
                                      int32_t(g.vertexBase), 0);
@@ -2427,6 +2527,9 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
         // resolves by comparison, not by arrival order.
         drawMeshWorlds(m_meshDepthPipeline);
         drawGlbWorlds(m_glbDepthPipeline);
+        const bool hair = m_glbHairPipeline && m_glbHairShadedPipeline;
+        if (hair)
+            drawGlbWorlds(m_glbHairPipeline);
         // No barrier between the two draws: depth tests and writes of one
         // rendering happen in the order the draws were recorded.
         // SHADED pass, EQUAL against the prepass depth: only the fragment that
@@ -2435,36 +2538,24 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
         // late depth test.
         drawMeshWorlds(m_meshPipeline);
         drawGlbWorlds(m_glbPipeline);
+        if (hair)
+            drawGlbWorlds(m_glbHairShadedPipeline);
         vkCmdEndRendering(cmd);
 
         // FLAMES. They read what the solid things wrote and lay their light
         // over it, so they wait for it, and go in a rendering of their own: one
-        // each, for the smoke over a fire reads what the fire wrote.
-        for (const GlbWorld& fire : glbDraws) {
-            if (fire.flameCount == 0 || m_glbFlamePipeline == VK_NULL_HANDLE)
-                continue;
-            VkMemoryBarrier2 mb { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
-            mb.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                              VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-            mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
-                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-            mb.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                              VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
-            mb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
-                               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
-                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
-            VkDependencyInfo di { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            di.memoryBarrierCount = 1;
-            di.pMemoryBarriers = &mb;
-            vkCmdPipelineBarrier2(cmd, &di);
-            depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            vkCmdBeginRendering(cmd, &ri);
-            vkCmdSetViewport(cmd, 0, 1, &gvp);
-            vkCmdSetScissor(cmd, 0, 1, &rect);
-            drawGlbWorlds(m_glbFlamePipeline, &fire);
-            vkCmdEndRendering(cmd);
-        }
+        // each. Smoke waits for the grass and leaves behind it (recordSmoke).
+        m_hairEdgeRect[0] = rectMinX;
+        m_hairEdgeRect[1] = rectMinY;
+        m_hairEdgeRect[2] = rectMaxX;
+        m_hairEdgeRect[3] = rectMaxY;
+        m_smokeDue.clear();
+        m_smokeDepth = meshDepth.view;
+        for (const GlbWorld& fire : glbDraws)
+            if (fire.flameCount > 0 && fire.smoke)
+                m_smokeDue.push_back(fire);
+            else if (fire.flameCount > 0)
+                drawFlame(cmd, push, fire);
 
         // The FRAGMENT stage wrote the G-buffer, and the caller's next barrier
         // only names COMPUTE as the source (it was written for the dispatch).
@@ -2487,11 +2578,84 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
                                     [&](const GlbWorld& g) {
                                         return g.hasShell || (mirrored && g.unseenShell);
                                     });
-        m_hairEdgeRect[0] = rectMinX;
-        m_hairEdgeRect[1] = rectMinY;
-        m_hairEdgeRect[2] = rectMaxX;
-        m_hairEdgeRect[3] = rectMaxY;
+        // (one who lies: her hair hangs along `down`, setFaceHair)
+        m_hairEdgeWorld = -1;
+        if (const auto* face = static_cast<const glm::vec4*>(m_faceTable.mapped))
+            for (const GlbWorld& g : glbDraws)
+                if (g.hasShell && face[g.world * kFaceRows + 4].w > 3.5f)
+                    m_hairEdgeWorld = int(g.world);
     }
+}
+
+void MicroSvoPass::drawFlame(VkCommandBuffer cmd, const RaymarchPush& push, const GlbWorld& fire)
+{
+    if (m_glbFlamePipeline == VK_NULL_HANDLE)
+        return;
+    VkMemoryBarrier2 mb { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+    mb.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+                       VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    mb.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
+    mb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+                       VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+    VkDependencyInfo di { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+    di.memoryBarrierCount = 1;
+    di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(cmd, &di);
+    const VkRect2D rect { { m_hairEdgeRect[0], m_hairEdgeRect[1] },
+                          { uint32_t(m_hairEdgeRect[2] - m_hairEdgeRect[0]),
+                            uint32_t(m_hairEdgeRect[3] - m_hairEdgeRect[1]) } };
+    VkRenderingAttachmentInfo depth { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    depth.imageView = m_smokeDepth;
+    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri { VK_STRUCTURE_TYPE_RENDERING_INFO };
+    ri.renderArea = rect;
+    ri.layerCount = 1;
+    ri.pDepthAttachment = &depth;
+    vkCmdBeginRendering(cmd, &ri);
+    const VkViewport vp { 0.0f, 0.0f, float(push.a.z), float(push.a.w), 0.0f, 1.0f };
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &rect);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_glbFlamePipeline);
+    const VkDescriptorSet sets[] { m_set, fire.texSet != VK_NULL_HANDLE ? fire.texSet : m_glbDummySet, m_glbRefSet };
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_glbLayout, 0, m_glbRefSet ? 3 : 2, sets, 0, nullptr);
+    const VkDeviceSize zero = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &m_glbVertsBuf.buf, &zero);
+    vkCmdBindIndexBuffer(cmd, m_glbIndexBuf.buf, 0, VK_INDEX_TYPE_UINT32);
+    RaymarchPush mp = push;
+    mp.b.z = float(fire.world);
+    vkCmdPushConstants(cmd, m_glbLayout, kSharedPushStages, 0, sizeof(mp), &mp);
+    vkCmdDrawIndexed(cmd, fire.flameCount, 1, fire.indexBase + fire.indexCount, int32_t(fire.vertexBase), 0);
+    vkCmdEndRendering(cmd);
+}
+
+void MicroSvoPass::recordOverCards(VkCommandBuffer cmd, const RaymarchPush& push)
+{
+    recordSmoke(cmd, push);
+    recordHairEdge(cmd, push); // (it writes over the scene's positions, which the smoke reads)
+}
+
+void MicroSvoPass::recordSmoke(VkCommandBuffer cmd, const RaymarchPush& push)
+{
+    if (m_smokeDue.empty())
+        return;
+    for (const GlbWorld& smoke : m_smokeDue)
+        drawFlame(cmd, push, smoke);
+    m_smokeDue.clear();
+    // what follows (the hair's edge, post) reads the picture
+    VkMemoryBarrier2 mb { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+    mb.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    mb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    mb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    VkDependencyInfo di { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+    di.memoryBarrierCount = 1;
+    di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(cmd, &di);
 }
 
 void MicroSvoPass::recordHairEdge(VkCommandBuffer cmd, const RaymarchPush& push)
@@ -2555,7 +2719,7 @@ void MicroSvoPass::recordHairEdge(VkCommandBuffer cmd, const RaymarchPush& push)
             RaymarchPush hp = push;
             hp.b.x = float(x0);
             hp.b.y = float(y0);
-            hp.b.z = float(run);
+            hp.b.z = float(m_hairEdgeWorld);
             vkCmdPushConstants(cmd, m_layout, kSharedPushStages, 0, sizeof(hp), &hp);
             vkCmdDispatch(cmd, uint32_t(x1 - x0 + 7) / 8, uint32_t(y1 - y0 + 7) / 8, 1);
         }
@@ -2622,6 +2786,10 @@ void MicroSvoPass::destroy()
         vkDestroyPipeline(dev, m_glbDepthPipeline, nullptr);
     if (m_glbFlamePipeline)
         vkDestroyPipeline(dev, m_glbFlamePipeline, nullptr);
+    if (m_glbHairPipeline)
+        vkDestroyPipeline(dev, m_glbHairPipeline, nullptr);
+    if (m_glbHairShadedPipeline)
+        vkDestroyPipeline(dev, m_glbHairShadedPipeline, nullptr);
     if (m_glbShadowPipeline)
         vkDestroyPipeline(dev, m_glbShadowPipeline, nullptr);
     if (m_hairEdgePipeline)
@@ -2645,6 +2813,7 @@ void MicroSvoPass::destroy()
     m_glbPipeline = VK_NULL_HANDLE;
     m_glbDepthPipeline = VK_NULL_HANDLE;
     m_glbFlamePipeline = VK_NULL_HANDLE;
+    m_glbHairPipeline = m_glbHairShadedPipeline = VK_NULL_HANDLE;
     m_glbShadowPipeline = VK_NULL_HANDLE;
     m_hairEdgePipeline = VK_NULL_HANDLE;
     m_glbSampler = VK_NULL_HANDLE;

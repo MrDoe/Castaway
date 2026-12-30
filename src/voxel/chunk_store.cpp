@@ -285,6 +285,14 @@ StoreCell ChunkStore::cellAt(int x, int y, int z) const
     return out;
 }
 
+bool ChunkStore::dugAt(int x, int y, int z) const
+{
+    if (x < 0 || y < 0 || z < 0 || x >= m_latN || z >= m_latN || m_colTop.empty() ||
+        y > m_colTop[size_t(z) * size_t(m_latN) + size_t(x)])
+        return false;
+    return !cellAt(x, y, z).solid;
+}
+
 StoreCell ChunkStore::drawnAt(int x, int y, int z) const
 {
     StoreCell c = cellAt(x, y, z);

@@ -105,7 +105,7 @@ bool ensureTtsFor(GameRuntime& g, const std::string& providerIn,
     const std::string url =
         "http://127.0.0.1:" + std::to_string(ttsPortFor(provider));
     auto healthy = [&](int timeoutMs) {
-        vf::ai::OllamaClient probe(url, "", timeoutMs);
+        const vf::ai::OllamaClient probe = vf::ai::OllamaClient::at(url, "", timeoutMs);
         std::string out, err;
         return probe.postJson("/health", "{}", out, err);
     };
@@ -268,6 +268,11 @@ void App::gameUnloadEmbeddingModels()
                           ? "http://127.0.0.1:8080/v1"
                           : g.settings.llmUrl;
     std::string key = g.settings.llmKey;
+    // Her memory embeddings (sophia_mind.cpp) embed beside the talk with
+    // one model: unloading it here (and the watchdog below re-unloading
+    // every reload) would fight that thread for the whole game, so the
+    // configured model stays loaded while the feature is on.
+    std::string keep = g.settings.memoryEmbeddings ? g.settings.embedModel : "";
     if (!g.settingsFile.empty()) {
         // g.settings is only fully applied once the engine is up (see
         // gameChatPreloadTts), so read a custom llmUrl from the file.
@@ -276,6 +281,7 @@ void App::gameUnloadEmbeddingModels()
         if (!s.llmUrl.empty())
             url = s.llmUrl;
         key = s.llmKey;
+        keep = s.memoryEmbeddings ? s.embedModel : "";
     }
     key = vf::ai::llmKey(key);
     vf::ai::OllamaClient client(url, "", 3000);
@@ -284,7 +290,7 @@ void App::gameUnloadEmbeddingModels()
     std::string err, body;
     if (client.getJson("/v1/models", body, err)) {
         for (const auto& [id, status] : modelStatuses(body)) {
-            if (!isEmbeddingId(id))
+            if (!isEmbeddingId(id) || id == keep)
                 continue;
             ids.push_back(id);
             if (status == "loaded")
@@ -293,7 +299,7 @@ void App::gameUnloadEmbeddingModels()
     }
     if (ids.empty()) {
         for (const std::string& id : client.listModels(&err))
-            if (isEmbeddingId(id))
+            if (isEmbeddingId(id) && id != keep)
                 ids.push_back(id);
         if (ids.empty() && !err.empty())
             spdlog::warn("game: could not list models to unload embeddings: {}",
@@ -303,6 +309,7 @@ void App::gameUnloadEmbeddingModels()
     g.embedWasLoaded = wasLoaded;
     g.embedSupervisorUrl = url;
     g.embedSupervisorKey = key;
+    g.embedKeep = keep;
     for (const std::string& id : ids) {
         std::string out, werr;
         const std::string req =
@@ -334,7 +341,7 @@ void App::gameUnloadEmbeddingModels()
             if (!c.getJson("/v1/models", b, e))
                 continue;
             for (const auto& [id, status] : modelStatuses(b)) {
-                if (status != "loaded" || !isEmbeddingId(id))
+                if (status != "loaded" || !isEmbeddingId(id) || id == gr.embedKeep)
                     continue;
                 std::string out, werr;
                 const std::string req = "{\"model\":\"" +
@@ -467,7 +474,7 @@ bool App::sophiaSynthesize(const std::string& text, const vf::game::SophFeelDef&
             why = "TTS server did not start";
             return false;
         }
-        vf::ai::OllamaClient tts(
+        const vf::ai::OllamaClient tts = vf::ai::OllamaClient::at(
             "http://127.0.0.1:" + std::to_string(ttsPortFor(prov)), "", 60000);
         std::string wav, w2;
         if (!tts.postJson("/tts", asked(prov, vce), wav, w2) || wav.empty() || wav.front() == '{') {

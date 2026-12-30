@@ -63,6 +63,15 @@ std::string cleanName(const std::string& typed)
     return out;
 }
 
+GameState GameState::ashore(glm::vec3 hisFeet) const
+{
+    GameState s = *this;
+    s.pos = hisFeet;
+    s.sophiaOrder.clear();
+    s.flags.erase("sophia:bikini");
+    return s;
+}
+
 GameState GameState::newGame(const GameData& d)
 {
     GameState s;
@@ -87,6 +96,14 @@ void GameState::advanceClock(const ClockDef& day, float seconds)
     const float first = nights > 0 && day.morning >= 0.f ? day.morning : day.start;
     clock = std::clamp(clock + std::max(seconds, 0.f) * rate, first, last);
     night = night || (falls && clock >= late);
+}
+
+float GameState::stormLeft(const StormDef& storm) const
+{
+    if (!storm.enabled || nights > 0)
+        return 0.f;
+    const float u = std::clamp((clock - storm.until) / (storm.clear - storm.until), 0.f, 1.f);
+    return 1.f - u * u * (3.f - 2.f * u);
 }
 
 bool GameState::strikeRock(const QuarryDef& quarry, int mat)
@@ -157,6 +174,30 @@ bool GameState::putLog(const ChopDef& chop, int block)
     --rounds;
     blockLog = block;
     chops = 0;
+    return true;
+}
+
+bool GameState::canBuild(const OuthouseDef& def) const
+{
+    return wholeLogs() > 0 && std::all_of(def.needs.begin(), def.needs.end(), [this](const std::string& f) { return has(f); });
+}
+
+std::string GameState::missingFor(const OuthouseDef& def) const
+{
+    for (const std::string& f : def.needs)
+        if (!has(f)) {
+            const auto own = def.missingEach.find(f);
+            return own == def.missingEach.end() ? def.missing : own->second;
+        }
+    return {};
+}
+
+bool GameState::layWholeLog()
+{
+    if (wholeLogs() < 1)
+        return false;
+    trunks = wholeLogs() - 1;
+    --rounds;
     return true;
 }
 
@@ -261,6 +302,30 @@ bool GameState::giveAway(const GameData& d, const std::string& id)
         flags.erase("have:" + kind);
     return true;
 }
+
+int GameState::bites(const GameData& d) const
+{
+    return int(std::count_if(inventory.begin(), inventory.end(), [&](const std::string& id) {
+        const ItemDef* item = d.item(id);
+        return item && item->bite > 0.f;
+    }));
+}
+
+std::string GameState::bite(const GameData& d, const std::string& id)
+{
+    for (const std::string& has : inventory)
+        if (const ItemDef* item = d.item(has); item && item->bite > 0.f && (id.empty() || id == has)) {
+            const std::string eaten = has;
+            if (!giveAway(d, eaten))
+                return {};
+            hunger = std::min(1.f, hunger + item->bite);
+            flags.insert("done:eat");
+            return eaten;
+        }
+    return {};
+}
+
+bool GameState::fireMatters(const GameData& d) const { return night || isDusk(d.clock); }
 
 bool GameState::canRoast(const GameData& d) const
 {
@@ -701,6 +766,15 @@ const RecipeDef* GameState::cook(const GameData& d, bool burning)
     return recipe;
 }
 
+void GameState::drinkMilk(const AnimalsDef& a)
+{
+    for (float* water : { &thirst, &her.water })
+        *water = std::min(1.f, *water + a.milkWater);
+    for (float* food : { &hunger, &her.fed })
+        *food = std::min(1.f, *food + a.milkFood);
+    watered = true;
+}
+
 std::string GameState::toJson() const
 {
     Json root = Json::makeObject();
@@ -741,6 +815,13 @@ std::string GameState::toJson() const
         o.set("words", Json::makeString(quarrel.words));
         root.set("quarrel", std::move(o));
     }
+    if (dive.asked || dive.askedNight >= 0 || dive.lessonNight >= 0) {
+        Json o = Json::makeObject();
+        o.set("asked", Json::makeNumber(dive.asked));
+        o.set("askedNight", Json::makeNumber(dive.askedNight));
+        o.set("lessonNight", Json::makeNumber(dive.lessonNight));
+        root.set("dive", std::move(o));
+    }
     if (!sophiaLater.action.empty()) {
         Json o = Json::makeObject();
         o.set("action", Json::makeString(sophiaLater.action));
@@ -776,6 +857,26 @@ std::string GameState::toJson() const
     root.set("stones", Json::makeNumber(stones));
     root.set("wood", Json::makeNumber(wood));
     root.set("rounds", Json::makeNumber(rounds));
+    if (wholeLogs() > 0)
+        root.set("trunks", Json::makeNumber(wholeLogs()));
+    if (hasPit) {
+        Json p = Json::makeArray();
+        for (const float v : { float(pit.centre.x), float(pit.centre.y), float(pit.centre.z), pit.yaw, float(houseLogs) })
+            p.push(Json::makeNumber(v));
+        root.set("outhouse", std::move(p));
+    }
+    if (hay > 0)
+        root.set("hay", Json::makeNumber(hay));
+    if (!animals.empty()) {
+        Json all = Json::makeObject();
+        for (const auto& [layer, b] : animals) {
+            Json one = Json::makeArray();
+            for (const float v : { b.trust, b.strokedAt, b.fedAt, b.milkedAt, b.hers })
+                one.push(Json::makeNumber(v));
+            all.set(layer, std::move(one));
+        }
+        root.set("animals", std::move(all));
+    }
     root.set("blockLog", Json::makeNumber(blockLog));
     root.set("fire", Json::makeNumber(fireLeft));
     root.set("stove", Json::makeNumber(stoveLeft));
@@ -787,6 +888,18 @@ std::string GameState::toJson() const
     for (const auto& [id, left] : regrow)
         growing.set(id, Json::makeNumber(left));
     root.set("regrow", std::move(growing));
+    if (!felled.empty()) {
+        Json all = Json::makeArray();
+        for (const FelledTree& f : felled) {
+            const int taken = f.tree == herTree && herLog >= 0 ? f.taken & ~(1 << herLog) : f.taken;
+            Json one = Json::makeArray();
+            for (const float v : { float(f.tree), float(f.blows), f.away, f.down ? 1.f : 0.f, f.butt.x, f.butt.y, f.butt.z,
+                                   f.pitch, float(f.cuts), float(taken), f.at })
+                one.push(Json::makeNumber(v));
+            all.push(std::move(one));
+        }
+        root.set("felled", std::move(all));
+    }
     if (hasWell) {
         Json w = Json::makeArray();
         for (const int v : { wellCentre.x, wellCentre.y, wellCentre.z, wellBottom, wellTop,
@@ -881,6 +994,13 @@ bool GameState::fromJson(const std::string& text)
         s.quarrel = { stage ? std::clamp(int(stage->num(0)), 0, 2) : 0, day ? int(day->num(0)) : 0,
                       raised && raised->num(0) > 0, words ? words->s : std::string() };
     }
+    if (const Json* o = root.find("dive"); o && o->type == Json::Type::Object) {
+        const auto whole = [&](const char* key, int otherwise) {
+            const Json* v = o->find(key);
+            return v ? int(v->num(otherwise)) : otherwise;
+        };
+        s.dive = { whole("asked", 0), whole("askedNight", -1), whole("lessonNight", -1) };
+    }
     if (const Json* l = root.find("sophiaLater"); l && l->type == Json::Type::Object) {
         const Json* action = l->find("action");
         const Json* at = l->find("at");
@@ -924,6 +1044,14 @@ bool GameState::fromJson(const std::string& text)
         s.wood = std::max(0, int(v->num(0)));
     if (const Json* v = root.find("rounds"))
         s.rounds = std::max(0, int(v->num(0)));
+    if (const Json* v = root.find("trunks"))
+        s.trunks = std::max(0, int(v->num(0)));
+    if (const Json* p = root.find("outhouse"); p && p->type == Json::Type::Array && p->arr.size() == 5) {
+        s.hasPit = true;
+        s.pit.centre = { int(p->arr[0].num(0)), int(p->arr[1].num(0)), int(p->arr[2].num(0)) };
+        s.pit.yaw = float(p->arr[3].num(0));
+        s.houseLogs = std::max(0, int(p->arr[4].num(0)));
+    }
     if (const Json* v = root.find("blockLog"))
         s.blockLog = std::max(-1, int(v->num(-1)));
     if (const Json* v = root.find("fire"))
@@ -946,6 +1074,25 @@ bool GameState::fromJson(const std::string& text)
     if (const Json* g = root.find("regrow"); g && g->type == Json::Type::Object)
         for (size_t i = 0; i < g->keys.size(); ++i)
             s.regrow[g->keys[i]] = float(g->arr[i].num(0));
+    if (const Json* v = root.find("hay"))
+        s.hay = std::max(0, int(v->num(0)));
+    if (const Json* v = root.find("animals"); v && v->type == Json::Type::Object)
+        for (size_t i = 0; i < v->keys.size(); ++i)
+            if (const Json& one = v->arr[i]; one.type == Json::Type::Array && one.arr.size() >= 4)
+                s.animals[v->keys[i]] = { std::clamp(float(one.arr[0].num(0)), 0.f, 1.f), float(one.arr[1].num(0)),
+                                          float(one.arr[2].num(0)), float(one.arr[3].num(0)),
+                                          one.arr.size() > 4 ? std::clamp(float(one.arr[4].num(0)), 0.f, 1.f) : 0.f };
+    s.felled.clear();
+    s.herTree = s.herLog = -1;
+    if (const Json* v = root.find("felled"); v && v->type == Json::Type::Array)
+        for (const Json& one : v->arr) {
+            if (one.type != Json::Type::Array || one.arr.size() < 11)
+                continue;
+            const auto at = [&](size_t i) { return float(one.arr[i].num(0)); };
+            s.felled.push_back({ .tree = int(at(0)), .blows = int(at(1)), .away = at(2), .down = at(3) > 0.5f,
+                                 .butt = { at(4), at(5), at(6) }, .pitch = at(7), .cuts = int(at(8)),
+                                 .taken = int(at(9)), .at = at(10) });
+        }
     if (const Json* v = root.find("rainDrawn"))
         s.rainDrawn = std::max(0, int(v->num(0)));
     if (const Json* v = root.find("barrelFull"))

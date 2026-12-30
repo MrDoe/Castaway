@@ -4,6 +4,7 @@
 #include "app/app.hpp"
 #include "app/game/game_runtime.hpp"
 #include "game/attention.hpp"
+#include "game/sophia_knows.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -18,8 +19,6 @@ constexpr float kSees = 25.f;      // m: she is there when something happens
 constexpr float kInHand = 1.5f;    // s he must hold a thing: leafing through the tools is nothing
 constexpr float kLookSeconds = 4.f;
 constexpr float kRemarkAgain = 60.f; // s between two remarks on what he does
-
-std::string unseen(const std::string& flag) { return "unseen:" + flag; }
 
 } // namespace
 
@@ -56,7 +55,7 @@ void App::sophiaNoticeTick(const glm::vec3& her, float dist, float dt)
         if (now)
             n.story.insert(e.flag);
         if (fresh && !e.unseen.empty() && (dist > kSees || !awake)) {
-            g.state.flags.insert(unseen(e.flag));
+            g.state.flags.insert(vf::game::unseenFlag(e.flag));
             spdlog::info("game: sophia has not seen '{}'", e.flag);
         }
     }
@@ -92,7 +91,7 @@ void App::sophiaNoticeTick(const glm::vec3& her, float dist, float dt)
     // his eyes rest on something: she looks there too
     const glm::vec3 view = m_camera.forward();
     const glm::vec3 face = her + glm::vec3(0.f, 0.7f, 0.f) - m_camera.pos;
-    const bool with = awake && dist < kFollows && !g.staging && !sophiaSunning() && !sophiaSwimming() &&
+    const bool with = awake && dist < kFollows && !g.staging && !sophiaSunning() && !sophiaInWater() &&
                       g.screen == GameScreen::Playing && m.lookAtFresh <= 0.f;
     if (vf::game::gazeFollowed(n.gaze, view, glm::normalize(face), dt) && with) {
         const float reach = vf::game::gazeReach(view, g.data.player.eye);
@@ -136,23 +135,12 @@ void App::sophiaLearns(const std::string& his)
     for (char& c : low)
         c = char(std::tolower(static_cast<unsigned char>(c)));
     for (const vf::game::SophStoryDef& e : g.data.sophiaStory)
-        if (g.state.has(unseen(e.flag)) && std::any_of(e.about.begin(), e.about.end(), [&](const std::string& w) {
+        if (g.state.has(vf::game::unseenFlag(e.flag)) && std::any_of(e.about.begin(), e.about.end(), [&](const std::string& w) {
                 return low.find(w) != std::string::npos;
             })) {
-            g.state.flags.erase(unseen(e.flag));
+            g.state.flags.erase(vf::game::unseenFlag(e.flag));
             spdlog::info("game: he tells sophia of '{}'", e.flag);
         }
-}
-
-// What has happened so far, as far as she knows it.
-std::string App::sophiaStoryWords() const
-{
-    const GameRuntime& g = m_game;
-    std::string s;
-    for (const vf::game::SophStoryDef& e : g.data.sophiaStory)
-        if (g.state.has(e.flag))
-            s += " " + (g.state.has(unseen(e.flag)) ? e.unseen : e.text);
-    return s;
 }
 
 } // namespace app

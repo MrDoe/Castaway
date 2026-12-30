@@ -46,6 +46,18 @@ public:
         m_baseUrl = std::move(u);
     }
     void setModel(std::string m) { m_model = std::move(m); }
+    // Reasoning effort for chat requests: "", "auto" (send nothing), "off",
+    // "low", "medium" or "high".
+    void setReasoningEffort(std::string effort) { m_reasoningEffort = std::move(effort); }
+    const std::string& reasoningEffort() const { return m_reasoningEffort; }
+    // A server of the game's own (voice, embeddings): this address whatever VF_LLM_URL says.
+    static OllamaClient at(const std::string& url, const std::string& model, int timeoutMs)
+    {
+        OllamaClient c(url, model, timeoutMs);
+        c.m_baseUrl = url;
+        c.m_model = model;
+        return c;
+    }
     const std::string& model() const { return m_model; }
     const std::string& baseUrl() const { return m_baseUrl; }
 
@@ -90,6 +102,7 @@ private:
     std::string m_baseUrl;
     std::string m_model;
     std::string m_bearer; // Authorization: Bearer <token> when set (llama-swap)
+    std::string m_reasoningEffort; // see setReasoningEffort
     int m_timeoutMs;
     // endpoint that last worked ("/api/chat" for Ollama,
     // "/v1/chat/completions" for llama.cpp / OpenAI-compatible servers);

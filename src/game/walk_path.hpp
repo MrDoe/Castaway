@@ -26,7 +26,8 @@ struct WalkRules {
     float radius = kWalkBodyRadius; // and room to each side
     float tight = 0.18f;  // legacy narrower fallback (planWalkPath keeps the body radius)
     float fine = 0.1f;    // spacing of the clearance checks (a voxel)
-    float floorY = 0.3f;  // ground lower than this is water
+    float floorY = 0.3f;  // ground lower than this is not for her, unless she is down there (walkFloor)
+    float waterY = -0.9f; // the sea's surface
     int maxCells = 6000;  // search budget
 };
 
@@ -43,6 +44,11 @@ struct WalkPlan {
     float metric = 0.f;
     int looked = 0; // cells the search visited (what it cost)
 };
+
+// The lowest ground she may take from feet height `fromY`. From above floorY: floorY.
+// On the low beach: all that is dry. In the surf or a step above it: as deep as she
+// wades, so that a dip in the sea bed does not shut her in on her way ashore.
+float walkFloor(float fromY, const WalkRules& rules = {});
 
 // Plan a route from `start` (feet) to within `reach` metres of `goal`.
 // `goalY` (feet height at the goal) makes the reach three-dimensional: a cell

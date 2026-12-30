@@ -54,7 +54,7 @@ void App::sophiaBodyTick(float dt, float dist, bool fire, bool night, bool agenc
         return true;
     });
     const bool walking = b.state == Behaviour::State::Walk || std::abs(b.yawVel) > 0.25f;
-    const bool busy = g.inTalk() || g.staging || sophiaLying() || sophiaSwimming() || m.dressStage >= 3 || g.bedRise >= 0.f ||
+    const bool busy = g.inTalk() || g.staging || sophiaLying() || sophiaInWater() || m.dressStage >= 3 || g.bedRise >= 0.f ||
                       m.bag.clip >= 0.f || g.sophiaBrings() || !g.worldReady ||
                       !g.state.has("done:sophia_talk") || !g.state.has("stood:" + m_sophiaFile);
     const bool stands = !busy && !walking && !m.working && !at.seated && !g.sitting &&
@@ -102,6 +102,10 @@ void App::sophiaBodyTick(float dt, float dist, bool fire, bool night, bool agenc
             m.careAgain[id] = vf::game::kAskPatience;
             return;
         }
+        if (id == "hungry" && sophiaTakesBite(dist)) {
+            m.careIn = 5.f;
+            return;
+        }
         const vf::game::SophActionDef* a = wait ? nullptr : vf::game::sophiaEase(g.data, g.state, in, id);
         if (!a)
             continue;
@@ -121,6 +125,8 @@ void App::sophiaBodyTick(float dt, float dist, bool fire, bool night, bool agenc
         const std::string& without = def.states.at(id).without;
         if (id == "thirsty" && vf::game::sophiaThirst(g.data, g.state, m.askedAgo) != vf::game::Thirst::Nothing)
             continue; // (there is water, she only waits for the bottle)
+        if (id == "cold" && !sophiaMindsFire())
+            continue; // (it is the evening's fire she would ask for)
         if (!tells || m.tellIn > 0.f || without.empty() || !m.toldWithout.insert(id).second)
             continue;
         m.tellIn = 20.f;
@@ -213,7 +219,7 @@ bool App::sophiaSharedDrink()
 {
     GameRuntime& g = m_game;
     if (!g.data.sophiaBody.enabled || m_sophiaMicro < 0 || size_t(m_sophiaMicro) >= m_microBehaviours.size() ||
-        !g.state.has("done:sophia_talk") || sophiaLying() || sophiaSwimming() || sophiaSunning())
+        !g.state.has("done:sophia_talk") || sophiaLying() || sophiaInWater() || sophiaSunning())
         return false;
     if (!sophiaNear(4.f) || g.state.her.water > 0.9f)
         return false;

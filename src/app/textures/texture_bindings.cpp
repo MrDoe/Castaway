@@ -165,6 +165,8 @@ bool App::rebuildGrassCards()
     m_furPass.setWind(wind.strength, wind.headingDeg);
     m_windStrength = wind.strength;
     m_windHeadingDeg = wind.headingDeg;
+    m_haze = vf::voxel::worldfile::loadHazeTuning(m_manifestPath);
+    m_hazeFor = glm::vec3(0.f);
     loadTreeCards(); // the trees keep their leaves with the grass switched off
     m_grassCardsOn = (m_renderFlags & (1 << 13)) != 0;
     // the animation studio's stage is bare: no grass, no trees
@@ -191,6 +193,19 @@ bool App::rebuildGrassCards()
     return m_furPass.setGrassCards(m_grassCardsCache, m_treeCards);
 }
 
+// The haze of the scenery's wood follows the sun: behind the land it goes out.
+void App::feedHaze()
+{
+    const glm::vec3 sun(m_sunDir);
+    if (sun == m_hazeFor)
+        return;
+    m_hazeFor = sun;
+    const auto& field = m_layers.field();
+    const float lit = vf::voxel::worldfile::sunReaches(
+        [&](float x, float z) { return field.terrainHeightAtWorld(x, z); }, m_haze, sun);
+    m_postPass.setHaze({ m_haze.x, m_haze.z, m_haze.radius, m_haze.strength }, lit);
+}
+
 // The scenery's "treeCards" file: leaf cards written by its tree tool.
 void App::loadTreeCards()
 {
@@ -212,6 +227,8 @@ void App::loadTreeCards()
     in.seekg(0);
     in.read(reinterpret_cast<char*>(m_treeCards.data()), size);
     spdlog::info("tree cards: {} from '{}'", m_treeCards.size(), path);
+    m_treeCardsMade = m_treeCards;
+    gameDressWood();
 }
 
 bool App::rebuildGrassCardsRegion(float x0, float z0, float x1, float z1)

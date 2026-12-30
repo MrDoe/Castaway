@@ -82,6 +82,8 @@ void main()
     vec3 p = ro + rd * t;
     if (gUnderwater && p.y > kWaterLevel - 0.004)
         return; // above the sea, seen from in it: the surface is in front (splat.frag)
+    if (underFarSea(ro, p))
+        return;
     vec3 col = shadeMicro(p, rd, microTraceWorld);
     if (any(isnan(col)) || any(isinf(col)))
         return;

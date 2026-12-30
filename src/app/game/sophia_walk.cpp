@@ -104,6 +104,15 @@ std::vector<vf::game::DoorLeaf> App::sophiaDoors(std::vector<int>& index) const
         leaf.open = leaf.hinge + glm::vec2(c * r.x + s * r.y, -s * r.x + c * r.y);
         leaf.bottom = lo.y;
         leaf.top = hi.y;
+        if (d.stoodTurn != glm::mat3(1.f) || d.stoodMove != glm::vec3(0.f)) { // put up elsewhere: the outhouse's
+            const auto there = [&](glm::vec2 q) {
+                const glm::vec3 w = d.stood({ q.x, lo.y, q.y });
+                leaf.bottom = w.y;
+                return glm::vec2(w.x, w.z);
+            };
+            leaf.hinge = there(leaf.hinge), leaf.shut = there(leaf.shut), leaf.open = there(leaf.open);
+            leaf.top = leaf.bottom + (hi.y - lo.y);
+        }
         leaves.push_back(leaf);
         index.push_back(int(k));
     }

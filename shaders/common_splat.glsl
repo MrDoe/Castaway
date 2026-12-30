@@ -249,6 +249,11 @@ vec3 shadeSurfel(vec3 p, vec3 rd, vec3 alb, vec2 rr, vec3 ro, vec3 n,
     // textually identical, so the bent stays.
     vec3 amb = skyIrradiance(bent) * (0.12 + 0.14 * ao)
                * (1.0 + 0.8 * clamp(n.y, 0.0, 1.0)) * skyAmb * dayAmbient(enclosed);
+    // Open ground in the shade gets the sky's light as the grass on it does (fur_composite.comp: over twice
+    // this): under a tree it lay black between lit blades, and each tuft showed as a square.
+    if (!surfelIsObject(packedAo) && gUnder < 0.01 && heightAt(p.xz) - p.y < 0.35)
+        amb = mix(skyIrradiance(vec3(0.0, 1.0, 0.0)) * (0.28 + 0.30 * ao) * dayAmbient(0.0), amb,
+                  clamp(sh * ndl * 3.0, 0.0, 1.0));
     // Moon takes over from the sun at night; scaled by skyAmb so a cave still
     // gets almost none of it (the lamp inside is what should read).
     amb += moonLight(n, ao) * skyAmb;

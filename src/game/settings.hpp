@@ -98,6 +98,17 @@ struct Settings {
     std::string llmModel = "gemma-4-12b-uncensored";
     std::string llmUrl = "http://127.0.0.1:8080/v1";
     std::string llmKey; // the server's API key; "" = the local setup's own (VF_LLM_KEY wins)
+    // How hard Sophia's model thinks before it answers (Options -> Chat):
+    // "auto" sends nothing (the server's own default), "off" asks for no
+    // reasoning, otherwise "low"/"medium"/"high" (reasoning effort; for the
+    // OpenCode provider, the model variant of that name).
+    std::string llmThinking = "auto";
+    // Relevant-memories-only retrieval (Options -> Chat): her lasting facts
+    // are embedded with `embedModel` on the chat endpoint and a prompt gets
+    // the open/promised ones plus the few that fit the talk, instead of all
+    // of them. Off (or no embedding answer) keeps the old all-of-them block.
+    bool memoryEmbeddings = true;
+    std::string embedModel = "qwen3-embedding-0.6b-legacy";
     // Sophia's live-chat voice (Options -> Chat): TTS provider + voice.
     // "chatterbox"/"turbo" clone a named breeze_voices reference clip
     // ("clio" default); "phonon" (31M) and "kokoro" (82M) use preset

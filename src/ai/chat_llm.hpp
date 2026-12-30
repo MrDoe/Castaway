@@ -14,9 +14,11 @@
 
 namespace vf::ai {
 
-// Which model answers (Options -> Chat). VF_LLM_URL / _MODEL / _KEY win.
+// Which model answers (Options -> Chat). VF_LLM_URL / _MODEL / _KEY /
+// _THINKING win. `thinking` is the reasoning level: "", "auto" (server
+// default), "off", "low", "medium" or "high".
 struct LlmChoice {
-    std::string provider, model, url, key;
+    std::string provider, model, url, key, thinking;
 };
 
 // The API key to send: VF_LLM_KEY, else the chosen one, else the local setup's own.

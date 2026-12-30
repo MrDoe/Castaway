@@ -23,7 +23,9 @@ layout(push_constant) uniform PC {
 // colour tint + flutter in metres
 // A layer of 1000 or more marks a length of trunk or limb: a bark picture
 // bent round, with (width at the far end, picture's v at the base, v along the
-// length) where the leaves have their normal.
+// length) where the leaves have their normal. The last number of its tint says how it is cut:
+// 1 a flat face at the far end, 2 at the near end, 4 hewn: bare wood
+// in place of the bark, flat at both ends, and the tint is the way of the stem: the cuts are square to it.
 layout(set = 0, binding = 31, std430) readonly buffer GrassCards {
     vec4 gCards[];
 };
@@ -31,7 +33,7 @@ layout(set = 0, binding = 31, std430) readonly buffer GrassCards {
 layout(location = 0) out vec3 vWorld;
 layout(location = 1) out vec3 vN;
 layout(location = 2) out vec2 vUV;
-layout(location = 3) flat out vec4 vCard; // layer, openness, seed, -
+layout(location = 3) flat out vec4 vCard; // layer, openness, seed, 0 = leaves, else 1 + how the limb is cut
 layout(location = 4) flat out vec3 vTint;
 layout(location = 6) out vec3 vMove; // where it was last frame, from where it is (m)
 // bark: the length of limb the quad has to cover
@@ -89,7 +91,7 @@ void main()
     vN = nOpen.xyz;
     // the picture's top is the card's base
     vUV = vec2(us * 0.5 + 0.5, s);
-    vCard = vec4(bark ? base.w - 1000.0 : base.w, nOpen.w, seed, bark ? 1.0 : 0.0);
+    vCard = vec4(bark ? base.w - 1000.0 : base.w, nOpen.w, seed, bark ? 1.0 + tint.w : 0.0);
     vTint = tint.rgb;
 
     const vec3 rel = pos - pc.camPos.xyz;

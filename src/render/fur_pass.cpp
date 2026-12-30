@@ -1176,8 +1176,40 @@ void FurPass::setLights(const vf::voxel::LightUBO& lights)
     }
 }
 
+void FurPass::updateLeafCards(size_t first, std::vector<voxel::GrassCard> cards)
+{
+    if (first + cards.size() > m_leafCount || cards.empty())
+        return;
+    for (auto& [at, old] : m_leafUpdates)
+        if (at == first && old.size() == cards.size()) { // the later one counts
+            old = std::move(cards);
+            return;
+        }
+    m_leafUpdates.emplace_back(first, std::move(cards));
+}
+
 void FurPass::record(VkCommandBuffer cmd, const RaymarchPush& push)
 {
+    if (!m_leafUpdates.empty() && m_grassCards.buf) {
+        VkMemoryBarrier2 mb { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+        mb.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+        mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        VkDependencyInfo dep { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        dep.memoryBarrierCount = 1;
+        dep.pMemoryBarriers = &mb;
+        vkCmdPipelineBarrier2(cmd, &dep);
+        constexpr size_t kMost = 65536 / sizeof(voxel::GrassCard); // vkCmdUpdateBuffer's limit
+        for (const auto& [first, cards] : m_leafUpdates)
+            for (size_t k = 0; k < cards.size() && first + cards.size() <= m_leafCount; k += kMost)
+                vkCmdUpdateBuffer(cmd, m_grassCards.buf, (m_grassCount + first + k) * sizeof(voxel::GrassCard),
+                                  std::min(kMost, cards.size() - k) * sizeof(voxel::GrassCard), &cards[k]);
+        std::swap(mb.srcStageMask, mb.dstStageMask);
+        std::swap(mb.srcAccessMask, mb.dstAccessMask);
+        vkCmdPipelineBarrier2(cmd, &dep);
+    }
+    m_leafUpdates.clear();
     const uint32_t W = uint32_t(push.a.z);
     const uint32_t H = uint32_t(push.a.w);
     // The optional card-position target is CLEARED every frame, even when this

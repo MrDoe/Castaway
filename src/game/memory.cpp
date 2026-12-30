@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <set>
 #include <sstream>
 
@@ -10,16 +11,11 @@ namespace vf::game {
 namespace {
 
 struct Kind {
-    const char* id;
-    const char* words; // before the facts of this kind in a prompt
+    const char* id; // also the prompt label: caveman style, kind only, no prose header
 };
 // What matters least comes first: it is the first to be forgotten.
-constexpr std::array<Kind, 6> kKinds { { { "together", "What you have been through together" },
-                                         { "quarrel", "What stood between you" },
-                                         { "broken", "What he promised you and did not do, which disappointed you" },
-                                         { "open", "What he meant to tell you or to do" },
-                                         { "promise", "What was promised" },
-                                         { "person", "What you know about him" } } };
+constexpr std::array<Kind, 6> kKinds { { { "together" }, { "quarrel" }, { "broken" },
+                                         { "open" },     { "promise" }, { "person" } } };
 constexpr size_t kLongest = 200;
 const char* const kSettled = "settled"; // no fact: what was open or promised is over
 constexpr float kDay = 24.f;
@@ -92,6 +88,46 @@ std::string stripped(const std::string& s, const char* what)
 } // namespace
 
 bool factKindKnown(const std::string& kind) { return known(kind); }
+
+std::vector<std::string> memoryLines(const std::vector<SophFact>& memory, float now)
+{
+    std::vector<std::string> lines;
+    for (size_t i = 0; i < memory.size(); ++i)
+        lines.push_back(std::to_string(i + 1) + " " + memory[i].kind + ": " + sentence(memory[i], now) +
+                        (memory[i].feel.empty() ? "" : " [" + memory[i].feel + "]"));
+    if (lines.empty())
+        lines.push_back("she remembers nothing yet");
+    return lines;
+}
+
+std::string addMemory(std::vector<SophFact>& memory, const std::string& words, float now)
+{
+    std::string text = stripped(words, " \t");
+    SophFact fact;
+    fact.kind = "person";
+    fact.at = now;
+    if (const std::string first = text.substr(0, text.find(' ')); known(first)) {
+        fact.kind = first;
+        text = stripped(text.substr(first.size()), " \t");
+    }
+    if (text.empty()) {
+        std::string kinds;
+        for (const Kind& k : kKinds)
+            kinds += std::string(kinds.empty() ? "" : ", ") + k.id;
+        return "memory add [KIND] WORDS, KIND one of " + kinds;
+    }
+    fact.text = text;
+    rememberFact(memory, std::move(fact));
+    return {};
+}
+
+bool forgetMemory(std::vector<SophFact>& memory, int n)
+{
+    if (n < 1 || n > int(memory.size()))
+        return false;
+    memory.erase(memory.begin() + (n - 1));
+    return true;
+}
 
 bool rememberFact(std::vector<SophFact>& memory, SophFact fact, size_t cap)
 {
@@ -171,7 +207,7 @@ std::string factsInWords(const std::vector<SophFact>& memory, float now, bool la
             if (f.kind == kind && !f.text.empty())
                 of += " " + sentence(f, now);
         if (!of.empty())
-            s += (s.empty() ? "" : " ") + std::string(k->words) + ":" + of;
+            s += (s.empty() ? "" : "\n") + std::string(k->id) + ":" + of;
     }
     return s;
 }
@@ -196,8 +232,53 @@ std::string fittingMoments(const std::vector<SophFact>& memory, const std::strin
     std::string s;
     for (const auto& [score, i] : order)
         s += (s.empty() ? "" : " ") + sentence(memory[i], now) +
-             (memory[i].feel.empty() ? "" : " (You felt " + memory[i].feel + ".)");
+             (memory[i].feel.empty() ? "" : " (felt: " + memory[i].feel + ")");
     return s;
+}
+
+float cosineSimilarity(const std::vector<float>& a, const std::vector<float>& b)
+{
+    if (a.empty() || a.size() != b.size())
+        return 0.f;
+    double dot = 0.0, na = 0.0, nb = 0.0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        dot += double(a[i]) * b[i];
+        na += double(a[i]) * a[i];
+        nb += double(b[i]) * b[i];
+    }
+    return (na <= 0.0 || nb <= 0.0) ? 0.f : float(dot / std::sqrt(na * nb));
+}
+
+std::vector<SophFact> relevantFacts(const std::vector<SophFact>& memory,
+                                    const std::vector<float>& query,
+                                    const std::vector<std::vector<float>>& factVecs,
+                                    size_t most, float minScore)
+{
+    std::vector<char> take(memory.size(), 0);
+    std::vector<std::pair<float, size_t>> scored;
+    for (size_t i = 0; i < memory.size(); ++i) {
+        const SophFact& f = memory[i];
+        if (f.kind == "open" || f.kind == "promise" || f.kind == "broken") {
+            take[i] = 1; // still owed: never left out for a low score
+            continue;
+        }
+        if (query.empty() || i >= factVecs.size() || factVecs[i].empty())
+            continue;
+        const float score = cosineSimilarity(query, factVecs[i]);
+        if (score >= minScore)
+            scored.push_back({ score, i });
+    }
+    std::sort(scored.begin(), scored.end(), [](const std::pair<float, size_t>& a,
+                                                const std::pair<float, size_t>& b) {
+        return a.first != b.first ? a.first > b.first : a.second < b.second;
+    });
+    for (size_t n = 0; n < most && n < scored.size(); ++n)
+        take[scored[n].second] = 1;
+    std::vector<SophFact> out;
+    for (size_t i = 0; i < memory.size(); ++i)
+        if (take[i])
+            out.push_back(memory[i]);
+    return out;
 }
 
 bool hisPromise(const SophFact& fact) { return fact.kind == "promise" && startsWithHe(fact.text); }

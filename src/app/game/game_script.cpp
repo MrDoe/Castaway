@@ -134,6 +134,7 @@ constexpr ConsoleHelp kConsoleHelp[] = {
     { "Things", "stones N", "N stones for the well" },
     { "Things", "rain N", "N bottles left in the rain barrel" },
     { "Things", "dig N", "N strokes of the tool" },
+    { "Things", "tunnel X Y Z [SECONDS]", "he goes there and digs away what bars his way" },
     { "Things", "use", "the E key" },
     { "Things", "drink", "the drink key" },
     { "Things", "meal", "the eat key" },
@@ -151,8 +152,12 @@ constexpr ConsoleHelp kConsoleHelp[] = {
     { "Sophia", "spirit LEVEL", "0 desperate, 1 in good spirits" },
     { "Sophia", "feel", "what she thinks of him, in percent, and the last sentences noted" },
     { "Sophia", "feel MEASURE PERCENT", "set it: feel affection 85 (the hearts follow)" },
+    { "Sophia", "memory", "what she remembers, numbered" },
+    { "Sophia", "memory add [KIND] WORDS", "a new one: memory add He is afraid of sharks. (KIND: person, promise, open, broken, quarrel, together)" },
+    { "Sophia", "memory forget NUMBER", "she forgets that one" },
     { "Sophia", "stance CLIP", "how she stands (stand_easy, stand_clasp, stand_hip, stand_wait); 'stance none' ends that" },
     { "Sophia", "gesture ID", "her hands do it again and again; 'gesture none' ends that" },
+    { "Sophia", "herdive X Y Z YAWDEG PITCHDEG CLIP", "hold her there under water (dive, hover); 'herdive off' ends that" },
     { "Sophia", "smile LEVEL", "hold her smile, 0 to 1; 'smile none' ends that" },
     { "World", "clock HH:MM", "the time of day" },
     { "World", "taa on|off", "the smoothing of the picture over time" },
@@ -163,6 +168,7 @@ constexpr ConsoleHelp kConsoleHelp[] = {
     { "World", "menu ACTION", "press a menu button" },
     { "World", "pause", "the menu key" },
     { "Pictures", "camera X Y Z TX TY TZ [TANHALF [ROLL]]", "look from there; 'camera off' goes back" },
+    { "Pictures", "camera NAME LEFT UP AHEAD [TANHALF]", "look at that animal, or a person's face, from beside it" },
     { "Pictures", "screenshot", "what F12 does" },
     { "Pictures", "snaplater FRAMES", "a picture that many frames on" },
     { "Pictures", "stroke SHARE", "hold the tool at this share of a blow, -1 lets go" },
@@ -410,6 +416,30 @@ GameKeys App::gameScriptKeys(float dt)
             g.shotCam = {};
             m_camera.roll = 0.f;
             done = true;
+        } else if (!first.empty() && std::isalpha(static_cast<unsigned char>(first[0]))) {
+            // beside an animal, as it is turned just now
+            glm::vec3 by(0.f);
+            GameRuntime::ShotCam c;
+            is >> by.x >> by.y >> by.z;
+            const bool whole = bool(is);
+            is >> c.tanHalf;
+            for (const vf::voxel::worldfile::WorldLayer& l : m_worldLayers)
+                for (size_t k = 0; whole && l.name == first && k < m_microOccluders.size() && k < m_microBehaviours.size(); ++k)
+                    if (m_microOccluders[k].layerFile == l.file && m_microBehaviours[k].active) {
+                        const vf::voxel::MicroOccluder& o = m_microOccluders[k];
+                        const vf::voxel::MicroBehaviour& b = m_microBehaviours[k];
+                        c.at = 0.5f * (o.aabbMin + o.aabbMax) + b.renderOffset();
+                        for (size_t j = 0; !b.rig.swims && j < b.rig.bones.size() && j < b.boneRot.size() && j < b.boneXform.size(); ++j)
+                            if (b.rig.bones[j].name == "head") // (a person: her head, wherever it is)
+                                c.at = b.toWorld(b.boneRot[j] * (b.rig.bones[j].a + glm::vec3(0.f, 0.06f, 0.f)) + b.boneXform[j]);
+                        c.pos = c.at + b.rot * by;
+                        c.on = done = true;
+                        break;
+                    }
+            if (done)
+                g.shotCam = c;
+            else
+                failure = "camera NAME needs LEFT UP AHEAD [TANHALF] of an animal that is there";
         } else {
             GameRuntime::ShotCam c;
             float roll = 0.f;
@@ -485,6 +515,11 @@ GameKeys App::gameScriptKeys(float dt)
     } else if (cmd == "use") {
         keys.use = s.tick == 1;
         done = s.tick >= 2;
+    } else if (cmd == "swell") { // swell SECONDS: breathes with it, as the lesson asks
+        float seconds = 0.f;
+        is >> seconds;
+        keys.use = sophiaLessonSwell() > 0.f;
+        done = s.elapsed >= seconds;
     } else if (cmd == "jump") {
         keys.jump = s.tick == 1;
         done = s.tick >= 2;
@@ -538,6 +573,28 @@ GameKeys App::gameScriptKeys(float dt)
             m_camera.pitch = std::atan2(d.y, std::sqrt(d.x * d.x + d.z * d.z));
             done = true;
         }
+    } else if (cmd == "sawn") { // sawn X Z: the tree of the wood nearest to there is down and cut into logs
+        glm::vec2 at(0.f);
+        is >> at.x >> at.y;
+        const vf::game::WoodTree* near = nullptr;
+        for (const vf::game::WoodTree& t : g.wood)
+            if (!near || glm::distance(glm::vec2(t.foot.x, t.foot.z), at) < glm::distance(glm::vec2(near->foot.x, near->foot.z), at))
+                near = &t;
+        done = is && near && gameSawnTree(near->id);
+        if (!done)
+            failure = "sawn needs a place in the wood where a tree stands";
+    } else if (cmd == "pit") { // pit X Z: the outhouse's pit is dug there
+        glm::vec2 at(0.f);
+        is >> at.x >> at.y;
+        done = bool(is);
+        if (done) {
+            g.state.hasPit = true;
+            g.state.houseLogs = 0;
+            g.state.pit = { vf::game::cellOf({ at.x, terrainTopAt(at.x, at.y), at.y }), 0.f };
+            g.state.flags.insert(g.data.outhouse.wanted);
+            g.state.flags.insert("done:outhouse_pit");
+        } else
+            failure = "pit needs X Z";
     } else if (cmd == "stones") {
         int n = -1;
         is >> n;
@@ -608,12 +665,30 @@ GameKeys App::gameScriptKeys(float dt)
         done = bool(is);
         if (!done)
             failure = "searched needs seconds";
-    } else if (cmd == "logs") { // logs to split, in the bag
+    } else if (cmd == "trust") { // trust ANIMAL 0..1: what it thinks of him (1: tame)
+        std::string layer;
+        float v = -1.f;
+        is >> layer >> v;
+        done = v >= 0.f && v <= 1.f && g.data.animals.find(layer);
+        if (done)
+            g.state.animals[layer].trust = v;
+        else
+            failure = "trust needs an animal of game.json and 0..1";
+    } else if (cmd == "hay") { // hay N: handfuls in his bag
         int n = -1;
         is >> n;
         done = n >= 0;
         if (done)
-            g.state.rounds = n;
+            g.state.hay = n;
+        else
+            failure = "hay needs a count";
+    } else if (cmd == "logs") { // logs N [whole]: logs to split, in the bag, or to build with
+        int n = -1;
+        std::string whole;
+        is >> n >> whole;
+        done = n >= 0;
+        if (done)
+            g.state.rounds = n, g.state.trunks = whole == "whole" ? n : 0;
         else
             failure = "logs needs a count";
     } else if (cmd == "wood") {
@@ -644,6 +719,10 @@ GameKeys App::gameScriptKeys(float dt)
         g.mind.stand.only = id == "none" ? "" : id;
         g.mind.stand.left = 0.f;
         done = !id.empty();
+    } else if (cmd == "herdive") { // herdive X Y Z YAWDEG PITCHDEG CLIP | off: holds her there under water
+        done = sophiaHoldDive(is);
+        if (!done)
+            failure = "herdive needs X Y Z YAWDEG PITCHDEG CLIP, or off, and Sophia";
     } else if (cmd == "herneeds") {
         // herneeds WATER FOOD TIREDNESS WARMTH: Sophia's
         vf::game::SophiaBody her = g.state.her; // (her spirits stay: `spirit`)
@@ -685,6 +764,94 @@ GameKeys App::gameScriptKeys(float dt)
     } else if (cmd == "pause") {
         keys.pause = s.tick == 1;
         done = s.tick >= 2;
+    } else if (cmd == "blocked") {
+        // blocked X Z: logs what stands in the body's way, feet as high as now, between here and there
+        glm::vec2 to(0.f);
+        is >> to.x >> to.y;
+        done = bool(is);
+        if (!done)
+            failure = "blocked needs X Z";
+        const vf::voxel::SolidTest solid = gameSolid(feet);
+        const float r = g.data.player.radius, V = vf::voxel::VOXEL;
+        std::map<std::string, std::pair<int, glm::vec2>> by; // what: cells, lowest and highest over the feet
+        for (float s = 0.f; done && s <= 1.f; s += 0.02f) {
+            const glm::vec2 at = glm::mix(glm::vec2(feet.x, feet.z), to, s);
+            by.clear();
+            for (float y = feet.y + 0.05f; y < feet.y + g.data.player.height; y += V)
+                for (float x = at.x - r + 0.01f; x <= at.x + r; x += 0.098f)
+                    for (float z = at.y - r + 0.01f; z <= at.y + r; z += 0.098f) {
+                        const glm::vec3 p(x, y, z);
+                        if (!solid(p))
+                            continue;
+                        std::string what = m_sea.solidAt(p) && p.y < -0.9f ? "sea bed" : "";
+                        if (what.empty() && worldSolidAt(p)) {
+                            const auto cell = gameCellQuery()(vf::game::cellOf(p).x, vf::game::cellOf(p).y, vf::game::cellOf(p).z);
+                            what = (cell.object ? "object mat " : "ground mat ") + std::to_string(cell.mat);
+                        }
+                        for (size_t i = 0; what.empty() && i < m_microFields.size(); ++i)
+                            if (microFieldSolidAt(i, p) || microAnimalAt(i, p))
+                                what = m_microOccluders[i].layerFile;
+                        auto& [n, span] = by.try_emplace(what, 0, glm::vec2(99.f, -99.f)).first->second;
+                        ++n;
+                        span = { std::min(span.x, y - feet.y), std::max(span.y, y - feet.y) };
+                    }
+            if (!by.empty()) {
+                for (const auto& [what, n] : by)
+                    spdlog::info("game script: blocked at {:.2f} {:.2f} (feet {:.2f} {:.2f} {:.2f}) by '{}': {} samples, {:.2f} to {:.2f} m over the feet",
+                                 at.x, at.y, feet.x, feet.y, feet.z, what, n.first, n.second.x, n.second.y);
+                break;
+            }
+        }
+        if (done && by.empty())
+            spdlog::info("game script: the way to {:.2f} {:.2f} is free at this height", to.x, to.y);
+    } else if (cmd == "tunnel") {
+        // tunnel X Y Z [SECONDS]: his feet to that point on foot; whatever ground bars his body he
+        // looks at and digs away, as a player does. Fails too when the way is dug and he still stands.
+        glm::vec3 to(0.f);
+        float timeout = 240.f;
+        is >> to.x >> to.y >> to.z;
+        if (!is)
+            failure = "tunnel needs X Y Z";
+        is >> timeout;
+        const glm::vec3 d = to - feet;
+        const float flat = glm::length(glm::vec2(d.x, d.z));
+        if (failure.empty() && flat < 0.35f) {
+            done = true;
+            spdlog::info("game script: through after {} strokes and {:.0f} s (at {:.2f} {:.2f} {:.2f})", s.count,
+                         s.elapsed, feet.x, feet.y, feet.z);
+        } else if (failure.empty() && s.elapsed > timeout) {
+            failure = "did not get through";
+        } else if (failure.empty()) {
+            const vf::voxel::SolidTest solid = gameSolid(feet);
+            const glm::vec3 on = d / flat, eye = m_camera.pos;
+            const float r = g.data.player.radius;
+            glm::vec3 bar(0.f);
+            float nearest = 1e9f;
+            for (float a = 0.1f; a < 0.65f && nearest > 1e8f; a += 0.1f)
+                for (float y = 0.06f; y < g.data.player.height + 0.05f; y += 0.095f)
+                    for (float x = -r; x <= r + 1e-3f; x += r / 3.f)
+                        for (float z = -r; z <= r + 1e-3f; z += r / 3.f) {
+                            const glm::vec3 p = feet + on * a + glm::vec3(x, y, z);
+                            const float far = glm::distance(p, eye);
+                            if (far < nearest && solid(p))
+                                nearest = far, bar = p;
+                        }
+            const bool barred = nearest < 1e8f;
+            const glm::vec3 look = barred ? bar - eye : glm::vec3(on.x, 0.f, on.z);
+            m_camera.yaw = std::atan2(look.z, look.x);
+            m_camera.pitch = std::atan2(look.y, glm::length(glm::vec2(look.x, look.z)));
+            if (barred && g.digCooldown <= 0.f && s.tick % 2) { // (looks there first)
+                keys.dig = true;
+                ++s.count;
+            }
+            if (!barred)
+                keys.move = { 0.f, 1.f };
+            if (barred || glm::distance(s.lastPos, glm::vec2(feet.x, feet.z)) > 0.05f) {
+                s.lastPos = { feet.x, feet.z };
+                s.stuckFor = 0.f;
+            } else if ((s.stuckFor += dt) > 3.f)
+                failure = "stuck, though the way is dug";
+        }
     } else if (cmd == "dig") {
         int n = 1;
         is >> n;
@@ -850,6 +1017,27 @@ GameKeys App::gameScriptKeys(float dt)
             std::snprintf(by, sizeof(by), "%+.1f %%", double(notes[i].points));
             g.consoleSay("  " + notes[i].kind + " " + by + ": " + notes[i].words);
         }
+    } else if (cmd == "memory") { // what she remembers: seen, added to, forgotten
+        std::string what, words;
+        is >> what;
+        std::getline(is, words);
+        done = true;
+        if (what == "add") {
+            failure = vf::game::addMemory(g.state.sophiaMemory, words, g.state.hoursLived());
+        } else if (what == "forget") {
+            if (!vf::game::forgetMemory(g.state.sophiaMemory, std::atoi(words.c_str())))
+                failure = "memory forget NUMBER: 'memory' shows the numbers";
+        } else if (!what.empty()) {
+            failure = "memory alone, memory add [KIND] WORDS, or memory forget NUMBER";
+        }
+        done = failure.empty();
+        if (done && !what.empty())
+            gameSave();
+        if (done)
+            for (const std::string& line : vf::game::memoryLines(g.state.sophiaMemory, g.state.hoursLived())) {
+                spdlog::info("game script: memory {}", line);
+                g.consoleSay("  " + line);
+            }
     } else if (cmd == "give") {
         std::string id;
         is >> id;
@@ -1006,6 +1194,13 @@ GameKeys App::gameScriptKeys(float dt)
             for (const std::vector<GameMessage>* list : { &g.messages, &g.said }) // written or spoken
                 for (const GameMessage& m : *list)
                     ok = ok || m.text.find(arg) != std::string::npos;
+        } else if (what == "lesson") { // where the diving lesson is: lesson BEAT | none
+            is >> arg;
+            ok = arg == (sophiaLesson() ? vf::game::lessonName(g.mind.lesson.beat) : "none");
+            if (!ok)
+                spdlog::info("game script: lesson {}, said {}, quiet {:.1f} s, under {:.1f} s, reads {:.1f}, voices {}, her turn {}, chat {}, line {}, she at {:.1f} {:.1f} {:.1f}",
+                             vf::game::lessonName(g.mind.lesson.beat), g.mind.lesson.said, g.mind.lesson.quiet, g.mind.lesson.under, g.mind.lessonReads,
+                             g.audio.mixer()->speaking(), g.herTurn(), g.chatting, bool(g.talkLine), g.mind.buddy.pos.x, g.mind.buddy.pos.y, g.mind.buddy.pos.z);
         } else if (what == "nosaid") { // nothing on the screen has it
             std::getline(is >> std::ws, arg);
             ok = std::none_of(g.messages.begin(), g.messages.end(),
@@ -1164,6 +1359,11 @@ GameKeys App::gameScriptKeys(float dt)
         } else if (what == "underwater") { // the head below the surface
             ok = g.player.inWater &&
                  g.player.pos.y + g.data.player.eye < g.data.player.waterLevel - 0.08f;
+        } else if (what == "sign") { // "expect sign ok | up | look | none": her hand under water
+            using vf::game::DiveSign;
+            is >> arg;
+            const DiveSign now = g.mind.signs.shows;
+            ok = now == (arg == "ok" ? DiveSign::Ok : arg == "up" ? DiveSign::Up : arg == "look" ? DiveSign::Look : DiveSign::None);
         } else if (what == "dead") {
             ok = g.state.dead();
         } else if (what == "nodig") {

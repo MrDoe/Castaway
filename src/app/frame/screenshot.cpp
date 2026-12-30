@@ -183,7 +183,8 @@ void App::saveScreenshot()
     else
         spdlog::error("screenshot: cannot write {}", file.string());
     if (m_game.active)
-        gameMessage(ok ? "Screenshot saved: " + (dir.filename() / file.filename()).string() // (the log has all of it)
+        if (!ok || !std::getenv("VF_GAME_SCRIPT")) // (a script's next picture is to show the game alone)
+            gameMessage(ok ? "Screenshot saved: " + (dir.filename() / file.filename()).string() // (the log has all of it)
                        : std::string("The screenshot could not be saved."));
 }
 

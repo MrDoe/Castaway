@@ -457,7 +457,7 @@ void App::sophiaFadePose(Behaviour& b, float dt)
     const void* clip = b.clip && b.clipActive ? static_cast<const void*>(b.clip)
                        : b.poseActive         ? static_cast<const void*>(&m)
                                               : nullptr;
-    if (sophiaLying() || m_game.staging || m_game.bedRise >= 0.f || sophiaSwimming() || sophiaSunning()) {
+    if (sophiaLying() || m_game.staging || m_game.bedRise >= 0.f || sophiaInWater() || sophiaSunning()) {
         m.poseLast.clear(); // (these place her by where her eyes are)
         m.poseFade = 0.f;
         m.poseClip = clip;

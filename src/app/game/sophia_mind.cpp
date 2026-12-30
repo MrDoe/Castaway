@@ -14,6 +14,7 @@
 #include "game/own_will.hpp"
 #include "game/sophia_heart.hpp"
 #include "game/sophia_intent.hpp"
+#include "game/sophia_knows.hpp"
 #include "game/sophia_regard.hpp"
 #include "game/talk.hpp"
 #include "game/walk_path.hpp"
@@ -255,6 +256,7 @@ void App::sophiaMemoryTick(float dt)
     GameRuntime& g = m_game;
     SophiaMind& m = g.mind;
     sophiaTakeDown();
+    sophiaEmbedTick(dt);
     bool ready = false, ok = false;
     std::string text;
     {
@@ -305,9 +307,13 @@ void App::sophiaMemorySummarise()
     if (m.memoryThread.joinable())
         m.memoryThread.join(); // it has ended (memoryBusy)
     m.reading = g.state.sophiaUnread.size();
+    // Caveman style keeps the stored facts short (every later prompt pays
+    // for them); He/She first keeps hisPromise() and friends working.
     std::string system =
         "From this conversation write what Sophia should still know in a week: at most 3 lines, each "
-        "\"kind: one short sentence in English\". He is the player" +
+        "\"kind: caveman fragment\". Caveman style: fragments, no articles, short words, no filler. "
+        "Start every fact with He or She. For example \"person: He called Mark. Fears dark. Like tea.\" "
+        "He is the player" +
         (g.state.playerName.empty() ? std::string() : ", called " + g.state.playerName) +
         "; write of him as He and of her as She. Kinds: person (about him), promise, open (something he meant to "
         "tell or do), quarrel, together (something they did or shared). Nothing worth keeping: write only \"nothing\".";
@@ -419,25 +425,104 @@ void App::sophiaPromiseTick(const glm::vec3& her)
 
 // The same for whatever she says, answer, remark or cry. What changes least
 // stands first: the model server need not read that part again.
+// In the evening, out of doors: the rest of the day the fire is for cooking.
+bool App::sophiaMindsFire() const
+{
+    const GameRuntime& g = m_game;
+    return g.data.fire.enabled && g.state.fireMatters(g.data) && g.herBed < 0.f && g.ears.room.shelter < 0.5f;
+}
+
 std::string App::sophiaKnows()
 {
     GameRuntime& g = m_game;
     std::string s = g.data.sophiaChat.system;
     if (g.data.sophiaWill.enabled)
         s += " " + g.data.sophiaWill.you;
-    if (const std::string facts = vf::game::factsInWords(g.state.sophiaMemory, g.state.hoursLived(), true); !facts.empty())
-        s += "\n\nWhat you remember of your talks with him. " + facts;
-    if (const std::string story = sophiaStoryWords(); !story.empty())
-        s += "\n\nWhat you know so far:" + story;
+    {
+        // Relevant memories only, when the embeddings are there: what is
+        // still owed always, the rest by fit to his latest words. Without
+        // them (off, unanswered, nothing embedded yet) all lasting facts.
+        std::string facts;
+        bool retrieved = false;
+        if (g.settings.memoryEmbeddings) {
+            std::map<std::string, std::vector<float>> cache;
+            std::vector<float> topic;
+            {
+                std::lock_guard<std::mutex> lk(g.mind.mtx);
+                cache = g.mind.factEmbeddings;
+                topic = g.mind.topicEmbedding;
+            }
+            const std::vector<vf::game::SophFact>& mem = g.state.sophiaMemory;
+            std::vector<std::vector<float>> vecs;
+            vecs.reserve(mem.size());
+            bool anyVec = false;
+            for (const vf::game::SophFact& f : mem) {
+                const auto it = cache.find(f.kind + "|" + f.text);
+                if (it != cache.end()) {
+                    vecs.push_back(it->second);
+                    if (f.kind == "person" || f.kind == "together" || f.kind == "quarrel")
+                        anyVec = true;
+                } else
+                    vecs.push_back({});
+            }
+            if (!topic.empty() && anyVec) {
+                retrieved = true;
+                facts = vf::game::factsInWords(vf::game::relevantFacts(mem, topic, vecs),
+                                               g.state.hoursLived(), false);
+            }
+        }
+        if (!retrieved)
+            facts = vf::game::factsInWords(g.state.sophiaMemory, g.state.hoursLived(), true);
+        if (!facts.empty())
+            s += "\n\nMemory:\n" + facts;
+    }
+    if (!sophiaMindsFire() && !g.data.fire.notNow.empty())
+        s += "\n\n" + g.data.fire.notNow;
+    // The loaded save's undigested lines: hers from the first answer after
+    // loading, until the memory tick has made facts of them (they then leave
+    // sophiaUnread and this block with them). Newest kept, caveman header.
+    if (!g.mind.loadedUnread.empty()) {
+        std::vector<std::pair<std::string, std::string>> left = g.state.sophiaUnread;
+        std::vector<std::string> rows;
+        for (const auto& line : g.mind.loadedUnread) {
+            const auto it = std::find(left.begin(), left.end(), line);
+            if (it == left.end())
+                continue;
+            left.erase(it);
+            std::string text = line.second;
+            if (text.size() > 240) {
+                size_t cut = 240;
+                while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80)
+                    --cut;
+                text.resize(cut);
+                text += "...";
+            }
+            rows.push_back(line.first + ": " + text);
+        }
+        size_t total = 0;
+        for (const std::string& r : rows)
+            total += r.size() + 1;
+        while (rows.size() > 1 && total > 1600) {
+            total -= rows.front().size() + 1;
+            rows.erase(rows.begin());
+        }
+        if (!rows.empty()) {
+            s += "\nLast talks (not digested yet, still true):";
+            for (const std::string& r : rows)
+                s += "\n" + r;
+        }
+    }
+    if (const std::string story = vf::game::storyWords(g.data, g.state); !story.empty())
+        s += "\n\nStory:" + story;
     s += "\n\nCurrent situation: " + sophiaSteerState(false) + vf::game::planWords(g.data, g.state);
     if (const std::string lately = vf::game::episodeDigest(g.mind.episodes); !lately.empty())
-        s += " What she has noticed lately: " + lately + ".";
+        s += " Lately: " + lately + ".";
     // of all they have been through only what fits: a small model loses its thread in more
     std::string talk;
     for (const auto& [who, text] : vf::game::chatTail(g.chatLog, 3))
         talk += text + " ";
     if (const std::string then = vf::game::fittingMoments(g.state.sophiaMemory, talk, g.state.hoursLived()); !then.empty())
-        s += " You remember, and may come back to it where it fits: " + then;
+        s += " Fits now: " + then;
     s += sophiaWillWords();
     if (const std::string heart = vf::game::heartWords(g.data, g.state, sophiaNeeds().clockHour, sophiaCool()); !heart.empty())
         s += "\n\nHow it is in you now: " + heart;
@@ -494,10 +579,11 @@ std::string App::sophiaMindPrompt(bool placeOrders, bool heSpoke)
         }
     if (placeOrders) // what is out of the question as things stand
         for (const vf::game::SophActionDef& a : m_game.data.sophiaActions)
-            if (const std::string no = vf::game::sophiaNotYet(a, m_game.state); !a.quiet && !no.empty())
+            if (const std::string no = vf::game::sophiaNotYet(a, m_game.state, &m_game.data); !a.quiet && !no.empty())
                 wont += " You will not do this now: " + a.hint + ". Asked for it, refuse, in the sense of: " + no;
     s += ". Use an action only when he asks for it or you have decided to do it now, "
-         "and then say so in your sentence. You may refuse, with action none." + wont;
+         "and then say so in your sentence. You may refuse, with action none. Never say that you will do "
+         "or fetch something for which there is no action in this list." + wont;
     if (judges) {
         s += " What stands in square brackets he does, he does not say it: react to it as it happens.";
         s += " he is how his last words came across to you, honestly judged, one of: ";
@@ -541,6 +627,10 @@ void App::sophiaOrder(const std::string& id)
 {
     GameRuntime& g = m_game;
     SophiaMind& m = g.mind;
+    if (const std::string wet = sophiaWetOrder(id); !wet.empty()) {
+        spdlog::info("game: he calls her into the water ('{}')", id);
+        return sophiaOrder(wet);
+    }
     const vf::game::SophActionDef* a = actionDef(g.data, id);
     if (!a)
         return;
@@ -579,6 +669,10 @@ void App::sophiaOrder(const std::string& id)
         away = glm::length(away) > 1e-3f ? glm::normalize(away) : glm::vec2(1.f, 0.f);
         m.awayGoal = glm::vec2(c.x, c.z) + away * 8.f;
     }
+    if (a->builds && m.order == a->id && m.phase != Phase::Returning && m.phase != Phase::Idle) { // she is at it
+        g.building.laid = 0;
+        return;
+    }
     g.sophiaFireSit = false; // asked to do something: she leaves her seat,
     sophiaOutOfBed();        // and the bed
     m.careThen.clear();
@@ -587,7 +681,7 @@ void App::sophiaOrder(const std::string& id)
         g.state.sophiaLater = {};
     m.asksBottle = false;
     if (const vf::game::SophActionDef* was = actionDef(g.data, m.order);
-        was && was->logs > 0 && m.split > 0) { // called away from the block: he gets what is split
+        was && was->chops() && m.split > 0) { // called away from the block: he gets what is split
         g.sophiaPendingWood = m.split * g.data.chop.perRound;
         g.sophiaPendingLine = was->line;
         g.sophiaPendingMsg = was->message;
@@ -605,6 +699,11 @@ void App::sophiaOrder(const std::string& id)
         m.dressHeld = 0.f;
         m.towelUp = false;
     }
+    if (a->dive) { // (asked for it and not refused: that is a yes to her course)
+        g.state.flags.insert("dive:course");
+        g.state.flags.erase("dive:asked");
+    }
+    m.intoSea = a->intoWater() && m.dressStage >= 3; // in her bikini already
     m.order = a->id;
     m.comeArrived = false; // a fresh errand to him may speak its arrival again
     sophiaErrandStart(*a);
@@ -751,6 +850,10 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
 
     if (sophiaWalksHand(i, b, dt))
         return true;
+    if (sophiaDiving()) {
+        sophiaDiveSteer(i, b, dt);
+        return true;
+    }
     if (sophiaSwimming()) { // whatever she is asked now: ashore first
         sophiaSwimSteer(i, b, dt);
         return true;
@@ -764,7 +867,7 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
             return true;
         }
         const vf::game::SophActionDef* a = actionDef(g.data, m.order);
-        const bool forSwim = a && (!a->swim.empty() || !a->sun.towel.empty());
+        const bool forSwim = a && (a->intoWater() || !a->sun.towel.empty());
         if (m.bag.down && !forSwim && !g.staging && g.herBed < 0.f && g.bedRise < 0.f && !g.sitting &&
             sophiaBagFetch(i, b, dt))
             return true;
@@ -781,7 +884,7 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
     // she finishes what she is saying first (an axe in full swing does not wait for it)
     const vf::game::SophActionDef* now = actionDef(g.data, m.order);
     const bool swings = now && m.phase == Phase::Working &&
-                        (now->logs > 0 || (!now->visit.empty() && m.visit.t >= 0.f && !g.inTalk()));
+                        (now->chops() || now->id == g.data.animals.milkAction || (!now->visit.empty() && m.visit.t >= 0.f && !g.inTalk()));
     if (dialogue && m.order != "follow" && !swings) {
         if (m.order != "none" && b.command == Command::Walk) { // (not on and on, unsteered)
             b.command = Command::Stop;
@@ -928,6 +1031,12 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
             m.attention = 6.f;
             return true;
         }
+        const bool milks = a->id == g.data.animals.milkAction;
+        if (milks && sophiaMilks() && g.milking.animal < 0) { // (none has any now)
+            rest(true);
+            m.attention = 3.f;
+            return true;
+        }
         const bool forBag = g.data.sophiaBag.enabled && a->id == g.data.sophiaBag.action;
         if (!a->visit.empty() && (m.phase == Phase::Going || m.phase == Phase::Working)) {
             m.phase = Phase::Working;
@@ -943,6 +1052,15 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
                 m.best = 1e9f;
                 spdlog::info("game: sophia finished '{}'", a->id);
                 gameSave();
+            }
+        } else if (g.data.outhouse.enabled && a->id == g.data.outhouse.action &&
+                   (m.phase == Phase::Going || m.phase == Phase::Working)) {
+            m.phase = Phase::Working;
+            if (sophiaOuthouse(i, b, dt)) {
+                m.again[a->id] = 60.f * a->againMinutes;
+                rest(true);
+                m.attention = 3.f;
+                return true;
             }
         } else if (forBag && m.phase == Phase::Going) {
             if (!sophiaBagLoad())
@@ -964,6 +1082,13 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
                     sophiaTakeTool(*a);
                 sophiaErrandStart(*a);
             }
+        } else if (m.phase == Phase::Fetching && a->builds && !sophiaKnowsLog()) { // (none lies there any more)
+            const auto no = a->refuse.find("build");
+            if (g.building.laid == 0 && no != a->refuse.end())
+                sophiaMeans(no->second);
+            rest(true);
+            m.attention = 4.f;
+            return true;
         } else if (m.phase == Phase::Fetching) {
             if (m.t <= 0.f && !walk(a->fetchSpot, 0.6f, true)) {
                 // on her way to the pile
@@ -979,6 +1104,8 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
                 m.t += dt;
                 if (m.t >= a->fetchSeconds) {
                     release();
+                    if (a->builds && !sophiaLiftsLog())
+                        return true;
                     m.logsLeft = a->logs;
                     m.phase = Phase::Going;
                     m.t = 0.f;
@@ -988,14 +1115,14 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
                 }
             }
         } else if (m.phase == Phase::Going) {
-            if (a->here || walk(spot, a->logs > 0 ? 0.4f : 0.9f, true)) {
+            if (a->here || walk(spot, a->logs > 0 || milks ? 0.4f : 0.9f, true)) {
                 m.phase = Phase::Working;
                 m.t = 0.f;
                 m.best = 1e9f; // the way back is a new one
                 m.lost = 0.f;
                 if (draws && !g.state.waterThere(g.data))
                     return findsNone();
-                if (a->logs > 0) { // to the block, and for that the axe out of it
+                if (a->chops()) { // to the block, and for that the axe out of it
                     if (m.holds != a->uses && g.state.has("item:" + a->uses)) {
                         const int block = g.data.chop.blockAt(a->face);
                         if (g.state.blockLog < 0 && m.logsLeft > 0)
@@ -1014,12 +1141,15 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
                     m.beat = 0.f;
                     return true;
                 }
-                if (!a->swim.empty()) {
+                if (a->intoWater()) {
                     if (sophiaBagPutDown(b)) { // not into the sea with it
                         m.phase = Phase::Going;
                         return true;
                     }
-                    sophiaSwimStart(*a, here);
+                    if (a->dive)
+                        sophiaDiveStart(*a, here);
+                    else
+                        sophiaSwimStart(*a, here);
                     return true;
                 }
                 if (a->gotoSpot) {
@@ -1071,7 +1201,7 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
                 b.command = Command::Stop;
                 b.hasHeadingTarget = false;
                 bool done = false;
-                if (a->logs > 0) {
+                if (a->chops()) {
                     face(m.warned ? him : a->face, true);
                     const float k = std::min(1.f, dt * 4.f); // the last of the way, eased: the blade must meet the log
                     b.offset.x += (spot.x - here.x) * k;
@@ -1079,8 +1209,15 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
                     done = sophiaChop(*a, b, clipNamed(a->clip), feet, dt);
                 } else {
                     face(faceAt, true);
+                    if (milks) { // close to its flank, and with it
+                        const float k = std::min(1.f, dt * 3.f);
+                        b.offset.x += (spot.x - here.x) * k;
+                        b.offset.z += (spot.y - here.y) * k;
+                    }
                     m.t += dt;
-                    done = m.t >= a->seconds;
+                    done = milks ? g.milking.left <= 0.f : m.t >= a->seconds;
+                    if (a->builds && !sophiaNails(here)) // (he stands in the way)
+                        return true;
                 }
                 if (done) {
                     release();
@@ -1089,7 +1226,7 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
                     if (a->water)
                         g.state.bottleFull = true;
                     sophiaBodyEase(*a);
-                    if (a->logs <= 0) // (the logs tire her blow by blow)
+                    if (!a->chops()) // (those logs tire her blow by blow)
                         sophiaTires(a->tires);
                     if (a->fuel > 0.f && g.state.fireBurns())
                         g.state.fireLeft += a->fuel * 60.f * g.data.fire.burnMinutes;
@@ -1097,15 +1234,26 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
                         g.state.flags.insert(a->sets);
                     sophiaDidWork(*a);
                     m.again[a->id] = 60.f * a->againMinutes;
+                    if (milks) {
+                        if (const vf::game::AnimalDef* from = animalOf(g.milking.animal))
+                            g.state.animals[from->layer].milkedAt = g.state.hoursLived();
+                        g.sophiaPendingMilk = true;
+                    }
                     g.sophiaPendingLine = a->line;
                     g.sophiaPendingMsg = a->message;
                     g.sophiaPendingItem = a->item;
-                    g.sophiaPendingWood += a->logs > 0 ? m.split * g.data.chop.perRound : a->wood;
+                    g.sophiaPendingWood += a->chops() ? m.split * g.data.chop.perRound : a->wood;
                     m.split = 0;
                     g.sophiaPendingWater = a->water;
                     g.sophiaPendingStones = a->stones;
                     m.phase = Phase::Returning;
                     spdlog::info("game: sophia finished '{}'", a->id);
+                    if (sophiaBuildsOn(*a)) { // straight back for the next one
+                        m.phase = Phase::Fetching;
+                        m.t = 0.f;
+                        m.best = 1e9f;
+                        m.lost = 0.f;
+                    }
                 }
             }
         } else { // Returning: sophiaWorkTick hands it over when she is near
@@ -1160,7 +1308,8 @@ void App::sophiaThink(const std::string& system, const std::string& user,
         m.thread.join();
     const std::vector<std::string> known = sophiaActionIds();
     m.thread = std::thread([this, system, user, known, gen, tag, voice, feelings = g.data.sophiaFeelings,
-                            ids = sophiaFeelingIds(), llm = sophiaLlm()]() {
+                            ids = sophiaFeelingIds(), llm = sophiaLlm(), compares = g.settings.memoryEmbeddings && tag == "own",
+                            embeds = embedSource()]() {
         SophiaMind& mm = m_game.mind;
         const vf::ai::ChatLlmResult res = vf::ai::chatStream(
             llm, { { "You", user } }, system, [&mm](std::string_view) { return !mm.quit.load(); });
@@ -1172,6 +1321,8 @@ void App::sophiaThink(const std::string& system, const std::string& user,
             spdlog::warn("game: sophia is lost in thought ({})", res.error);
         if (r.say.size() > 320)
             r.say.resize(r.say.find_last_of(".!? ", 320) + 1);
+        if (compares && !r.say.empty() && sophiaSaidIt(embeds, r.say)) // then rather nothing
+            r.say.clear();
         const auto how = feelings.find(r.feel);
         if (voice && !r.say.empty() &&
             !sophiaSynthesize(r.say, how != feelings.end() ? how->second : vf::game::SophFeelDef(), tag, wav, err, [this] { return m_game.mind.quit.load(); }))
@@ -1309,7 +1460,7 @@ void App::sophiaMindTick(float dt)
     // edge with a witnessed gate and its own reaction cooldown (game.json).
     const bool burnsNow = g.state.fireBurns();
     if (agency && m.sawFireBurns && !burnsNow && g.data.fire.enabled &&
-        g.state.has("done:sophia_talk") &&
+        g.state.has("done:sophia_talk") && sophiaMindsFire() &&
         glm::distance(her, g.data.fire.pos) < 8.f) {
         sophiaWitness("the fire went out", g.data.fire.pos);
         if (!sophiaInterrupted("fire_out"))
@@ -1350,6 +1501,9 @@ void App::sophiaMindTick(float dt)
     m.recallIn = std::max(0.f, m.recallIn - dt);
     sophiaPromiseTick(her);
     sophiaNoticeTick(her, dist, dt);
+    gameOuthouseTick(her, dist, dt);
+    gameStrayMissed(her, dist, dt);
+    sophiaDiveAskTick(her, dist, dt);
     sophiaPlanTick(her, dist, agency);
     sophiaWillTick(dist, dt, agency);
     sophiaHeartTick(dist, dt, agency);
@@ -1644,7 +1798,8 @@ void App::sophiaMindTick(float dt)
     if (const std::string plan = sophiaTellsPlan(); !plan.empty())
         system += plan;
     else if (const int back = vf::game::factToBringUp(g.state.sophiaMemory, m.seed >> 16, g.state.hoursLived());
-        back >= 0 && m.recallIn <= 0.f && (m.seed >> 12) % 2 == 0 && !sophiaCool()) {
+        back >= 0 && (sophiaMindsFire() || !vf::game::aboutFire(g.data, g.state.sophiaMemory[size_t(back)].text)) &&
+        m.recallIn <= 0.f && (m.seed >> 12) % 2 == 0 && !sophiaCool()) {
         const vf::game::SophFact& f = g.state.sophiaMemory[size_t(back)];
         m.bringsUp = f.text;
         const std::string on = " On your mind this time, from an earlier day: " + f.text;
@@ -1697,12 +1852,21 @@ void App::sophiaMindReset()
         std::lock_guard<std::mutex> lk(m.mtx);
         ++m.gen;
         ++m.memoryGen;
+        ++m.embedGen;
+        m.embedIn = 0.f;
+        m.factEmbeddings.clear();
+        m.topicEmbedding.clear();
+        m.senseVecs.clear();
+        m.saidBefore.clear();
+        m.topicText.clear();
         m.ready = m.memoryReady = false;
     }
     m.order = "none";
     m.phase = Phase::Idle;
     m.dressStage = -1;
     m.dressT = m.dressHeld = 0.f;
+    m.intoSea = false;
+    m.diveAsks = 0.f;
     m.towelUp = false;
     m.sunAt = -1.f;
     m.sunGoal = 0.f;
@@ -1754,6 +1918,7 @@ void App::sophiaMindReset()
     m.tourIn = 0.f;
     m.swimAt = -1.f;
     m.swimLie = 0.f;
+    m.diveStage = SophiaMind::DiveStage::Off;
     m.swim.clear();
     m.dryIn = 0.f;
     g.sophiaPendingLine.clear();
@@ -1762,8 +1927,12 @@ void App::sophiaMindReset()
     g.sophiaPendingWood = 0;
     g.sophiaPendingWater = false;
     g.sophiaPendingStones = 0;
+    g.sophiaPendingMilk = false;
+    g.milking = {};
+    g.young.clear();
     sophiaTalkReset();
     g.chatLog.clear();
+    m.loadedUnread = g.state.sophiaUnread; // the loaded save's undigested lines (sophiaKnows)
     m.lastEvent.clear();
     m.lastEventAge = 1e9f;
     m.chatSeen = m.reading = 0;
@@ -1812,6 +1981,8 @@ void App::sophiaMindStop()
         m.thread.join();
     if (m.memoryThread.joinable())
         m.memoryThread.join();
+    if (m.embedThread.joinable())
+        m.embedThread.join(); // its request times out on its own (8 s)
 }
 
 } // namespace app

@@ -298,13 +298,21 @@ Route search(const std::function<bool(const glm::vec3&)>& solid, Room& room, glm
 
 } // namespace
 
+float walkFloor(float fromY, const WalkRules& rules)
+{
+    if (fromY >= rules.floorY)
+        return rules.floorY;
+    const float dry = rules.waterY, wading = rules.waterY - kWalkWade;
+    return std::min({ rules.floorY, fromY - 0.05f, fromY < dry + kWalkStepUp ? wading : dry });
+}
+
 WalkPlan planWalkPath(const std::function<bool(const glm::vec3&)>& solid,
                       glm::vec3 start, glm::vec2 goal, float reach, float goalY,
                       const WalkRules& rules)
 {
     // someone already standing in the surf may wade out of it
     WalkRules r = rules;
-    r.floorY = std::min(r.floorY, start.y - 0.05f);
+    r.floorY = walkFloor(start.y, rules);
     Room room(solid, r);
     WalkPlan plan;
     // Mostly there is nothing in the way: one straight look, stopping short of
@@ -393,7 +401,7 @@ bool walkClear(const std::function<bool(const glm::vec3&)>& solid, glm::vec3 fro
                const WalkRules& rules)
 {
     WalkRules r = rules;
-    r.floorY = std::min(r.floorY, from.y - 0.05f);
+    r.floorY = walkFloor(from.y, rules);
     Room room(solid, r);
     return room.along(glm::vec2(from.x, from.z), from.y, to, r.radius);
 }

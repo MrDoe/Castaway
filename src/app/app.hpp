@@ -68,6 +68,7 @@
 #include "voxel/fur_cards.hpp"
 #include "voxel/layered_world.hpp"
 #include "voxel/live_editor.hpp"
+#include "voxel/loose_pieces.hpp"
 #include "voxel/mesh_import.hpp"
 #include "voxel/mesh_voxel.hpp"
 #include "voxel/micro_behaviour.hpp"
@@ -248,7 +249,7 @@ private:
     // material bindings. Called after every atlas load/world reload.
     bool rebuildGrassCards();
     void loadTreeCards();
-    std::vector<vf::voxel::GrassCard> m_treeCards;
+    std::vector<vf::voxel::GrassCard> m_treeCards, m_treeCardsMade; // as they are now; as the tool wrote them
     // Incremental variant: regenerate ONLY the cards rooted inside the given
     // world-xz rectangle, merge them into the cached set and re-upload. Used
     // at paint-stroke end so editing does not pay the ~0.8 s full rebuild.
@@ -418,6 +419,7 @@ private:
                                 int* why);
     // Shared implementation; radiusOverride <= 0 uses the object's own
     // circumscribed radius, highAbove < 0 uses the animal band height.
+    int m_barredBy = -1; // the micro object that the last footprint test met
     bool footprintBlockedBand(int microIndex, glm::vec3 offset, float radiusOverride,
                               bool navBody, float lowAbove, float highAbove,
                               int sides, int layers, int* why = nullptr);
@@ -486,6 +488,10 @@ private:
     float m_sophiaLineT = 0.f;
     float m_jawAngle = 0.f;
     float m_sophiaSmile = 0.f;      // how far she smiles now (0..1)
+    float m_sophiaSorrow = 0.f;     // how unhappy she looks now (0..1)
+    float m_sophiaBowed = 0.f;      // 0..1: her head and eyes are down, he is not looked at
+    float m_sophiaBowFor = 0.f;     // s until she looks up, or down again
+    bool m_sophiaBows = true;       // which of the two it is
     float m_sophiaSmileFor = 0.f;   // seconds of a happy smile left (something cheered her)
     float m_sophiaSmileSince = 0.f; // seconds this one has lasted
     float m_sophiaSmileHeld = -1.f; // the test script's own, 0..1 (< 0: none)
@@ -493,6 +499,7 @@ private:
     // motion and the spring state of her locks (world-space tip lag, metres)
     glm::vec3 m_sophiaHeadPrev { 0.f }, m_sophiaHeadVelPrev { 0.f };
     glm::vec3 m_sophiaHairAcc { 0.f }, m_sophiaHairLag { 0.f }, m_sophiaHairVel { 0.f };
+    float m_sophiaAfloat = 0.f; // under water: how far her hair floats, 0..1
     bool m_sophiaHeadSeen = false;
     vf::game::BodyLanguage m_sophiaBody { 0x50F1Au }; // in a talk: her eyes, her head, how she flirts
     vf::game::BodyTalk m_sophiaTalks;
@@ -512,6 +519,9 @@ private:
     float m_blinkT = 2.f;
     float m_blinkPhase = 0.f;
     float m_windStrength = 0.f, m_windHeadingDeg = 0.f; // scenery wind (hair)
+    vf::voxel::worldfile::HazeTuning m_haze; // of the scenery's wood
+    glm::vec3 m_hazeFor { 0.f };             // the sun it was last set for
+    void feedHaze();
     // Owned clip storage (parallel-ish; indexed by micro world). Pointer-stable
     // via unique_ptr so MicroBehaviour::clip can point into it.
     std::vector<std::vector<std::unique_ptr<vf::voxel::MicroClip>>> m_microClips;
@@ -657,6 +667,14 @@ private:
     // the exact box of each glTF micro object as it was put down (min corner,
     // size); its occluder is only a coarse one
     std::map<int, std::pair<glm::vec3, glm::vec3>> m_glbBoxes;
+    // the layers that "settle": what lies loose on the ground (voxel/loose_pieces.hpp)
+    struct LooseLayer {
+        size_t world = 0;
+        std::vector<vf::voxel::GlbGpuVertex> verts;
+        std::vector<vf::voxel::LoosePiece> pieces;
+    };
+    std::vector<LooseLayer> m_looseLayers;
+    void settleLoose(glm::vec2 lo, glm::vec2 hi); // after the ground changed there (x, z)
     // the middle between the eyes of a glTF micro object at rest, in its rig's frame
     std::map<int, glm::vec3> m_glbEyes;
     // how thick each figure is, and what keeps its arms out of a body (voxel/body_shape.hpp)
@@ -1636,6 +1654,7 @@ public:
     void drawGameOptions();
     vf::game::CellQuery gameCellQuery();
     vf::voxel::SolidTest gameSolid(glm::vec3 feet);
+    bool dugRound(glm::vec3 feet); // is he in, or right before, a hole, a tunnel or a cave?
     void gamePlacePlayer();
     void gameCommit(std::vector<vf::voxel::StoreEdit>& edits);
     void gamePaintRegion(const std::string& id, bool lit);
@@ -1691,6 +1710,13 @@ public:
         std::map<std::string, vf::game::SophFeelDef> feelings; // that she may name
         bool silenceOk = false;               // it is no failure if she says nothing
         size_t longest = 320;                 // letters, then she ends with the sentence
+        // what he may mean, for when no model answers (sophia_sense.cpp)
+        std::string said;
+        bool embeds = false;
+        bool compares = false; // her sentences with what she said before
+        EmbedSource embedFrom;
+        std::vector<vf::game::SenseExample> examples;
+        std::map<std::string, std::string> yeses; // action she can be asked for now -> what she says to it
     };
     SophiaAsk sophiaAskFor(const std::string& text, const std::string& fresh); // fresh: his words not judged yet
     void sophiaAnswer();                   // begin the answer to what he has said
@@ -1709,7 +1735,7 @@ public:
     void sophiaVoiceStop();
     void sophiaCannedAnswer(const std::vector<std::string>& sentences, const std::string& action,
                             const std::string& feel, bool voice);
-    void sophiaSays(const std::string& line, const std::vector<std::string>& recordings);
+    void sophiaSays(const std::string& message, const std::vector<std::string>& recordings);
     void sophiaJudges(const std::string& feel); // once for every answer: how his words came across
     std::vector<std::string> sophiaFeelingIds() const;
     void sophiaShow(SophiaTalk::Sentence& s);
@@ -1731,8 +1757,7 @@ public:
     bool sophiaStageNow(const vf::game::SophActionDef& action, float metres);
     void sophiaRegardNote(const std::string& kind, const std::string& words);
     void sophiaTalked(const std::string& his, const std::string& verdict, const std::string& feel);
-    void sophiaTopicsTold(const std::string& said); // what has come up counts as talked about
-    bool sophiaTopicOpen(const vf::game::SophTopicDef& topic) const;
+    void sophiaTopicsTold(const std::string& said, bool his); // what has come up counts as talked about
     std::string sophiaChatNotes() const;
     void gameGive(const std::string& id);
     const vf::game::SophGiveDef* gameGiveDef(const std::string& id) const; // what she does with it
@@ -1765,6 +1790,14 @@ public:
     // has come to rest, the model has made facts of them.
     void sophiaTakeDown();
     void sophiaMemoryTick(float dt);
+    void sophiaEmbedTick(float dt); // beside the talk: embed new facts and his latest line
+    EmbedSource embedSource() const;
+    bool embedTexts(const EmbedSource& from, const std::vector<std::string>& texts, std::vector<std::vector<float>>& out,
+                    std::string& err, bool now = false);
+    bool sophiaSaidIt(const EmbedSource& from, const std::string& sentence); // on a worker thread
+    void embedStop();
+    // an action; "talk": he plainly wants nothing; "none": who knows
+    std::string sophiaSense(const SophiaAsk& asked);
     void sophiaMemorySummarise();
     vf::ai::LlmChoice sophiaLlm() const; // Options -> Chat; for a worker, taken on the main thread
     void sophiaRemember(const std::string& modelText);
@@ -1801,7 +1834,6 @@ public:
     void sophiaSawHimFail(const std::string& why);
     void sophiaLearns(const std::string& his);
     bool sophiaBesideHim(float metres) const;
-    std::string sophiaStoryWords() const;
     void sophiaPromiseTick(const glm::vec3& her); // moments that stay with her; his word kept or broken
     std::string sophiaKnows(); // for every prompt: who she is, what she knows, how things stand
     std::string sophiaRecentChatText() const;
@@ -1846,6 +1878,64 @@ public:
     void gameUseSpot();
     void gameSetFire(bool lit); // the flames of the fire pit, lit or out
     bool gameChop(glm::vec3 ro, glm::vec3 rd); // a blow at a chopping block in view
+    // Felling the trees of the wood (app/game/felling_trees.cpp, rules in game/felling.hpp).
+    bool gameFell(glm::vec3 ro, glm::vec3 rd); // a blow at a tree in view; false: none is there
+    void gameFindTree(glm::vec3 ro, glm::vec3 rd); // what can be done with the one in view
+    void gameTakeLog();
+    void gameMoveLog(int id, int log, bool away);
+    bool gameLogAt(int id, int log, glm::vec3& mid, glm::vec3& along); // false: it is not lying loose
+    bool gameSawnTree(int id);
+    // The animals: hay, stroking, feeding, milking (animals_care.cpp).
+    const vf::game::AnimalDef* animalOf(int micro) const;
+    void gameAnimalsTick(float dt, bool walks);
+    // The milking and the young ones (milking.cpp).
+    int animalAt(const std::string& layer) const; // its micro world, or -1
+    bool animalHasMilk(int micro) const;
+    glm::vec3 animalUdder(int micro) const;
+    const vf::game::SophActionDef* sophiaMilks() const;
+    void gameMilkTick(float dt);
+    void sophiaMilkHands(vf::voxel::MicroBehaviour& b);
+    void sophiaLeanClear(vf::voxel::MicroBehaviour& b, float much); // her head out of the animal
+    void gameMilkLesson(float dt);
+    bool milkLessonHis(int animal) const;
+    bool milkBucketAt(glm::vec3& foot, glm::mat3& turn);
+    bool milkCarrotAt(const vf::game::SophActionDef& a, glm::vec3& at, glm::mat3& turn) const; // held out to one that does not know her
+    void gameYoungTick(float dt);
+    void gameFindAnimal(glm::vec3 ro, glm::vec3 rd);
+    void gameTakeHay();
+    vf::voxel::MicroBehaviour* strayAnimal(); // the one that strays, or null
+    void gameStrayTick(float dt); // where the sheep that strays is, and whether it is home again
+    void gameStrayMissed(const glm::vec3& her, float dist, float dt);
+    bool sophiaMayAsk(const glm::vec3& her, float dist); // a quiet moment for a wish of hers
+    void gameCareFor();
+    bool sophiaMilksFor(int animal);
+    // The outhouse (outhouse_build.cpp).
+    bool gameOuthouseLayers(std::vector<vf::voxel::worldfile::WorldLayer>& layers);
+    bool outhouseStands() const;
+    void gameStandOuthouse();
+    vf::voxel::MicroBehaviour* outhouseDoor(); // once it stands
+    bool outhouseDoorAimed(int door) const;
+    void gameOuthouseTick(const glm::vec3& her, float dist, float dt);
+    void gameOuthouseWords(const std::string& words, const std::string& feel);
+    void gameCheckPit(glm::ivec3 dug);
+    void gameFindPit(glm::vec3 ro, glm::vec3 rd);
+    void gameLayLog();
+    void gameNailTick(float dt);
+    bool gameRaiseHouse(glm::vec3 by, bool hers);
+    void sophiaBuildTick(); // she lends a hand with it (sophia_build.cpp)
+    bool sophiaKnowsLog();
+    bool sophiaLiftsLog();
+    bool sophiaBuildsLog(glm::vec2 from);
+    bool sophiaNails(glm::vec2 from);
+    bool sophiaBuildsOn(const vf::game::SophActionDef& a);
+    bool gameKnock(glm::vec3 ro, glm::vec3 rd);
+    bool gameOuthouseTaken();
+    bool sophiaOuthouse(size_t micro, vf::voxel::MicroBehaviour& b, float dt);
+    void gameWoodTick(float dt);  // what is falling falls, and the stumps sprout
+    void gameDressWood();         // every touched tree's cards, after the cards were loaded
+    void gameDressTree(const vf::game::FelledTree& f, float fall);
+    void gameWoodCells(const std::vector<vf::game::WoodCell>& was, const std::vector<vf::game::WoodCell>& now);
+    std::string gameInTheWay(const vf::game::WoodTree& tree, float yaw) const; // what to say, "" when nobody is
     void gameDrink();
     void gameEat();                // F: a coconut, or a cob at the fire
     void gameCallSophia();         // V: call Sophia over (the data's come order)
@@ -1861,7 +1951,8 @@ public:
     void drawGameMissions();   // the mission book
     void gameCheckMissions();  // "new mission" and "mission complete" messages
     // an animal (a walking or flying micro object) on the view ray within maxDist
-    bool animalOnRay(glm::vec3 ro, glm::vec3 rd, float maxDist) const;
+    bool animalOnRay(glm::vec3 ro, glm::vec3 rd, float maxDist) const { return animalUnder(ro, rd, maxDist) >= 0; }
+    int animalUnder(glm::vec3 ro, glm::vec3 rd, float maxDist, glm::vec3* at = nullptr) const; // its micro world, or -1
     // how far along the ray it meets the figure of this layer file, as she
     // stands, sits or lies now (its posed bones, each as thick as it is); < 0: not
     float figureOnRay(const std::string& file, glm::vec3 ro, glm::vec3 rd) const;
@@ -1887,6 +1978,7 @@ public:
     void sophiaSwimSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt);
     // Changing for a swim: the towel from his backpack, held up by him while
     // she changes (and back again ashore). True while she is at it.
+    void sophiaAshore(vf::voxel::MicroBehaviour& b); // out of the sea: dry herself or dress
     bool sophiaDressSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt);
     // The towels on the beach (game/sunbathe.cpp): she spreads hers, dries on it
     // in the sun after the swim, and he may lie down on his beside her.
@@ -1955,7 +2047,33 @@ public:
     bool sophiaChop(const vf::game::SophActionDef& a, vf::voxel::MicroBehaviour& b,
                     const vf::voxel::MicroClip* swing, const glm::vec3& feet, float dt);
     void sophiaSwimPlace(vf::voxel::MicroBehaviour& b);
+    // Under water (game/sophia_dive.cpp).
+    bool sophiaDiving() const;
+    bool sophiaInWater() const; // swimming or diving
+    bool gameHeadUnder() const; // his or hers is under water: nobody speaks then
+    void sophiaDivePlace(vf::voxel::MicroBehaviour& b, glm::vec3 middle, float yaw, float pitch, float lie);
+    void sophiaDiveStart(const vf::game::SophActionDef& action, glm::vec2 here);
+    void sophiaDiveSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt);
+    void sophiaDiveShow(vf::voxel::MicroBehaviour& b); // after the behaviour's step: where she is
+    bool sophiaWantsToAsk() const;
+    bool sophiaMindsFire() const;                      // is the camp fire worth a word of hers now
+    bool sophiaTakesBite(float dist);                  // hungry beside him: something raw out of his pack
+    void gameBite(const std::string& id = {});         // he eats something raw out of his pack
+    std::string sophiaWetOrder(const std::string& id);                 // "come" from the water, to her in her bikini
+    void sophiaIntoSea(vf::voxel::MicroBehaviour& b, glm::vec2 here);  // ... and off the towel, as she is
+    void sophiaDiveAskTick(const glm::vec3& her, float dist, float dt); // she asks for her course by herself
+    void gameDiveAnswer(bool yes);
+    void sophiaSignTick(float dt);                     // their hand signs under water
+    void sophiaSignArm(vf::voxel::MicroBehaviour& b);
+    const vf::game::DiveLessonDef* sophiaLesson() const; // the diving lesson they are at
+    void sophiaLessonTick(const vf::game::DiveLessonDef& def, bool himIn, float dt);
+    glm::vec3 sophiaLessonPlace(const vf::game::DiveLessonDef& def);
+    float sophiaLessonSwell() const;    // -1..1, above 0 it lifts them
+    float gameSwellLift() const;        // m his eyes go up and down with it
+    bool gameLessonKeys(bool useEdge);  // true: `E` is the lesson's now
+    bool sophiaHoldDive(std::istream& is); // the script's `herdive`
     void sophiaDryTick(float dt);
+    void gameWaterRings(float dt); // what swimmers and waders leave on the water
     // Her bag (game/sophia_bag.cpp): looked for and found, worn, put down.
     bool sophiaBagLoad();                        // false: this scenery has none
     bool sophiaBagWorn() const;                  // she has it, and it is on her

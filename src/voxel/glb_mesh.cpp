@@ -1,4 +1,5 @@
 // glb_mesh.cpp - see glb_mesh.hpp.
+#include "voxel/swim_pose.hpp"
 #include "voxel/glb_mesh.hpp"
 #include "voxel/neck.hpp"
 #include "voxel/parallel_for.hpp"
@@ -1108,7 +1109,9 @@ bool makeGlbActor(GlbModel model, float scale, GlbActor& out, std::string& err,
     const bool loose = model.joints.size() > 1 &&
                        std::all_of(model.joints.begin(), model.joints.end(),
                                    [](const auto& j) { return j.parent < 0; });
-    const Chains chains = model.joints.empty() || loose ? Chains {} : findChains(model);
+    // A sea animal: no legs either, and it faces the way it was made (+z).
+    const bool swims = std::any_of(model.joints.begin(), model.joints.end(), [](const auto& j) { return swimJoint(j.name); });
+    const Chains chains = model.joints.empty() || loose || swims ? Chains {} : findChains(model);
     out.fileTurn = turnMatrix(chains.forward);
     turn(model, chains.forward);
 
@@ -1138,8 +1141,9 @@ bool makeGlbActor(GlbModel model, float scale, GlbActor& out, std::string& err,
     const GlbModel& m = out.model;
     out.boneOfJoint.assign(m.joints.size(), 0);
     MicroRig& rig = out.rig;
-    if (loose) {
-        rig.loose = true;
+    if (loose || swims) {
+        rig.loose = loose;
+        rig.swims = swims;
         rig.center = 0.5f * (m.lo + m.hi);
         for (size_t j = 0; j < m.joints.size(); ++j) {
             MicroBone bone;
@@ -1147,7 +1151,7 @@ bool makeGlbActor(GlbModel model, float scale, GlbActor& out, std::string& err,
             bone.name = m.joints[j].name;
             bone.a = m.joints[j].pos;
             bone.b = bone.a + glm::vec3(0.f, 0.02f, 0.f);
-            bone.parent = -1;
+            bone.parent = m.joints[j].parent; // (-1 of a loose one)
             out.boneOfJoint[j] = int(j);
             rig.bones.push_back(bone);
         }

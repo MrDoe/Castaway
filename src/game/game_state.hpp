@@ -5,12 +5,14 @@
 //
 // A save is <dir>/save.json, written temp+rename. A save that cannot be read
 // is never overwritten in place: retireSave() moves it aside first.
+#include "game/felling.hpp"
 #include "game/game_data.hpp"
 #include "game/memory.hpp"
 #include "game/settings.hpp"
 
 #include <glm/glm.hpp>
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <string>
@@ -93,6 +95,12 @@ struct SophLater {
     float at = -1.f; // GameState::hoursLived
 };
 
+// The diving course: how often she has asked for it, and when; when the last lesson was
+// (GameState::nights, -1 = never).
+struct DiveCourse {
+    int asked = 0, askedNight = -1, lessonNight = -1;
+};
+
 struct GameState {
     std::set<std::string> flags;
     std::string playerName; // "" = he has not said it
@@ -102,6 +110,7 @@ struct GameState {
     SophPlan sophiaPlan;                // hers for today (day_plan.hpp)
     SophQuarrel quarrel;
     SophLater sophiaLater;
+    DiveCourse dive;
     std::vector<SophFact> sophiaMemory; // what she remembers across sessions
     // Who said what since she last made facts of it: kept until that is done.
     std::vector<std::pair<std::string, std::string>> sophiaUnread;
@@ -123,9 +132,22 @@ struct GameState {
     int wood = 0;                       // logs carried, for the fire
     int chops = 0;                      // blows on the log being chopped
     int rounds = 0;                     // logs carried to split (chop.logs)
+    int trunks = 0;                     // so many of them out of trees he felled (wholeLogs)
     int blockLog = -1;                  // the chopping block a log stands on; -1: none does
     float fireLeft = 0.f;               // seconds the fire still burns; 0 = out
     float stoveLeft = 0.f;              // seconds the kitchen stove still burns; 0 = out
+    // the outhouse: its pit (game/outhouse.hpp) and how many logs are built into it
+    bool hasPit = false;
+    PitSite pit;
+    int houseLogs = 0;
+    std::map<std::string, AnimalBond> animals; // by layer: what each thinks of him
+    int hay = 0;                               // handfuls, for them
+    // Logs long enough to build with: what comes from the woodpile he burns first.
+    int wholeLogs() const { return std::min(trunks, rounds); }
+    void takeWholeLog() { trunks = wholeLogs() + 1, ++rounds; }
+    bool canBuild(const OuthouseDef& def) const; // a whole log, and what ties it
+    std::string missingFor(const OuthouseDef& def) const; // the first of what it takes that he has not; "": nothing
+    bool layWholeLog();
     // the well: where it is (game/well.hpp WellSite) and how far it is built
     bool hasWell = false;
     glm::ivec3 wellCentre { 0 };
@@ -133,6 +155,8 @@ struct GameState {
     int wellRings = 0;
     bool bottleFull = false;
     bool barrelFull = false; // a bottleful kept in the kitchen
+    std::vector<FelledTree> felled; // the trees he has laid the axe to
+    int herTree = -1, herLog = -1;  // the log of one of them on Sophia's arm: in a saved game it lies there again
     int rainDrawn = 0;       // bottles taken from the rain barrel
     std::map<std::string, float> regrow; // eaten meals: seconds until back
     std::string equipped;               // the tool in the hand (an item id), or none
@@ -146,6 +170,8 @@ struct GameState {
     float yaw = 0.f, pitch = 0.f;
 
     static GameState newGame(const GameData& d);
+    // To save in the middle of a dive: he stands on the beach, and she is dressed and without an order.
+    GameState ashore(glm::vec3 hisFeet) const;
 
     bool has(const std::string& flag) const { return flags.count(flag) != 0; }
     bool can(const std::string& ability) const { return abilities.count(ability) != 0; }
@@ -162,6 +188,8 @@ struct GameState {
     // been called it arrives within a few seconds; the time holds at the stop
     // until he has won: from then on every evening turns into night by itself.
     void advanceClock(const ClockDef& day, float seconds);
+    // How much of the storm's cloud still hangs over them: 1 = the sky is full, 0 = fair.
+    float stormLeft(const StormDef& storm) const;
     // The day has all but reached its stop. Without a clock it is always dusk.
     bool isDusk(const ClockDef& day) const
     {
@@ -281,6 +309,7 @@ struct GameState {
     const char* emptyBottle(const GameData& d) const;
     void drink() { thirst = 1.f; watered = true; }
     void eat() { hunger = 1.f; fed = true; }
+    void drinkMilk(const AnimalsDef& a); // he and Sophia, a share each
     bool dead() const { return thirst <= 0.f || hunger <= 0.f; }
     bool weak() const { return thirst < 0.1f || hunger < 0.1f; }
     bool wornOut() const { return tired >= 0.9f; } // no more running until he rests
@@ -290,6 +319,10 @@ struct GameState {
     int objectiveIndex(const GameData& d) const;
     // A step of another open mission, to show beside it; -1 when there is none.
     int otherObjectiveIndex(const GameData& d) const;
+
+    // Is this told for the first time in this game? (Remembered in the save: he does not
+    // say a thing over and over.)
+    bool tellOnce(const std::string& what) { return flags.insert("told:" + what).second; }
 
     // ---- the mission book
     bool missionOpen(const GameData& d, const MissionDef& m) const; // in the book
@@ -302,6 +335,11 @@ struct GameState {
     // ---- cooking
     // How many ingredients of a kind are carried.
     int carried(const GameData& d, const std::string& kind) const;
+    int bites(const GameData& d) const; // things in his pack that can be eaten raw
+    // One of them eaten (`id`: this one). Its id; "" when there is none.
+    std::string bite(const GameData& d, const std::string& id = {});
+    // Is the camp fire more than a place to cook: in the evening and at night?
+    bool fireMatters(const GameData& d) const;
     // The first recipe that all is there for: its ingredients, what it is cooked in
     // (and a full bottle if it asks), over a fire or stove that is `burning`.
     // `lacking`: one that only wants for what it is cooked in.

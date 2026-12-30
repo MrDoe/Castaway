@@ -13,6 +13,7 @@
 // and it cannot be resampled onto the world lattice by accident (guarded in
 // layered_world.cpp).
 #include "game/player.hpp"
+#include "voxel/swim_pose.hpp"
 #include "game/sophia_regard.hpp"
 #include "app/app.hpp"
 #include "app/game/player_work.hpp"
@@ -25,6 +26,7 @@
 #include "voxel/surfelize.hpp"
 
 #include <algorithm>
+#include <utility>
 #include <array>
 #include <chrono>
 #include <glm/gtc/quaternion.hpp>
@@ -246,6 +248,8 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
             hacc = (hvel - m_sophiaHeadVelPrev) / hdt;
         }
         m_sophiaHeadPrev = headW;
+        const bool under = sophiaDiving() && headW.y < m_game.data.player.waterLevel;
+        m_sophiaAfloat = std::clamp(m_sophiaAfloat + (under ? hdt : -hdt) / 0.8f, 0.f, 1.f);
         if (glm::length(hvel) > 6.f) // a staging cut or a reload is not a whip
             hvel = hacc = glm::vec3(0.f);
         m_sophiaHeadVelPrev = hvel;
@@ -271,9 +275,14 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
         // along (zero when she stands); lying and the shoulder-hang scene
         // keep their own pulls and do not get pulled twice
         const bool otherPull =
-            sophiaLying() || (m_game.active && m_game.staging &&
+            sophiaLying() || m_sophiaAfloat > 0.f || (m_game.active && m_game.staging &&
                               m_game.stagingKind == vf::game::StageKind::Arm);
-        const glm::vec3 upRest = glm::transpose(b.rot) * glm::vec3(0.f, 1.f, 0.f);
+        // (as her head is tilted, not her body alone: bent forward, the locks fall forward)
+        glm::mat3 headTurn(1.f);
+        for (size_t k = 0; k < b.rig.bones.size() && k < b.boneRot.size(); ++k)
+            if (b.rig.bones[k].name == "head")
+                headTurn = b.boneRot[k];
+        const glm::vec3 upRest = glm::transpose(b.rot * headTurn) * glm::vec3(0.f, 1.f, 0.f);
         const glm::vec3 grav = otherPull
                                    ? glm::vec3(0.f)
                                    : 0.064f * (-upRest - glm::vec3(0.f, -1.f, 0.f));
@@ -296,6 +305,8 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
     const glm::vec3 toCam = m_camera.pos +
                             glm::vec3(m_saccadeOff.x, m_saccadeOff.y, 0.f) * gazeAmp -
                             headW;
+    // (rolled up any further, white shows below the iris)
+    constexpr float kGazeUp = 0.09f;
     float yawT = 0.f, pitchT = 0.f;
     const float wl = glm::length(toCam);
     if (wl > 1e-4f) {
@@ -304,13 +315,13 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
         const float crossY = fwdW.z * d.x - fwdW.x * d.z;
         const float dotH = fwdW.x * d.x + fwdW.z * d.z;
         yawT = std::clamp(std::atan2(crossY, dotH), -0.32f, 0.32f);
-        pitchT = std::clamp(std::asin(std::clamp(d.y, -1.f, 1.f)), -0.2f, 0.2f);
+        pitchT = std::clamp(std::asin(std::clamp(d.y, -1.f, 1.f)), -0.2f, kGazeUp);
     }
     if (sophiaSunning() && !m_sophiaInTalk && m_game.mind.sunLook < 0.3f)
         yawT = pitchT = 0.f; // up at the sky or out to sea
     if (talks) {
         yawT = std::clamp(yawT + m_sophiaTalks.eyes.x, -0.32f, 0.32f);
-        pitchT = std::clamp(pitchT + m_sophiaTalks.eyes.y, -0.2f, 0.2f);
+        pitchT = std::clamp(pitchT + m_sophiaTalks.eyes.y, -0.2f, kGazeUp);
     }
     // rubbing her hands she looks at them, with her eyes alone: her head stays up
     const bool atHands = m_game.active && !talks && !hers && m_game.mind.showFor > 0.f && m_game.mind.showEyes != 0.f &&
@@ -319,6 +330,11 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
         yawT = m_saccadeOff.x * 0.2f;
         pitchT = m_game.mind.showEyes;
         lid = std::min(lid, 1.f + 0.85f * std::min(pitchT, 0.f)); // (the upper lid follows the eye down)
+    }
+    if (m_sophiaBowed > 0.01f && !atHands) { // in despair she looks down before her
+        yawT *= 1.f - m_sophiaBowed;
+        pitchT = glm::mix(pitchT, -0.2f, m_sophiaBowed); // (further, and the edge of the eyeball shows)
+        lid = std::min(lid, 1.f - 0.4f * m_sophiaBowed);
     }
     const float sm = std::min(1.f, dt * (talks ? 25.f : 9.f));
     m_gazeYaw += (yawT - m_gazeYaw) * sm;
@@ -364,6 +380,7 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
             lid = std::min(lid, m_sophiaTalks.lids);
         m_sophiaSmileSince = smileWant > 0.05f ? m_sophiaSmileSince + dt : 0.f;
         smileWant = vf::game::sophiaSmiles(smileWant, m_game.state.her.spirit, m_sophiaSmileSince);
+        lid = std::min(lid, 1.f - 0.16f * m_sophiaSorrow); // (heavy lids)
     }
     static const char* const smileHook = getenv("VF_TEST_SOPHIA_SMILE");
     if (m_game.active && m_game.staging) { // the kiss: a calm face (and no smile while she despairs)
@@ -382,6 +399,8 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
         smileWant = 0.f;
     if (smileHook || m_sophiaSmileHeld >= 0.f)
         smileWant = std::clamp(smileHook ? float(std::atof(smileHook)) : m_sophiaSmileHeld, 0.f, 1.f);
+    if (!look) // the upper lid goes up with her eyes
+        lid += 2.4f * std::max(m_gazePitch, 0.f) * std::clamp((lid - 0.6f) / 0.4f, 0.f, 1.f);
     // test hook: hold the eyelids at a given opening (1 open, 0 closed for good)
     static const char* const lidHook = getenv("VF_TEST_SOPHIA_LID");
     if (lidHook)
@@ -391,11 +410,25 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
         m_sophiaSmile = smileWant;
     // (lying against him she smiles with her lips closed)
     const bool shut = m_game.active && m_game.staging && m_game.stagingKind == vf::game::StageKind::Arm;
-    m_microSvoPass.setFaceSmile(size_t(m_sophiaMicro), shut ? std::min(m_sophiaSmile, 0.42f) : m_sophiaSmile);
+    float sorrowWant = 0.f;
+    if (m_game.active && !sophiaDiving() && !(m_game.herBed >= 0.f && !m_game.inTalk()) &&
+        !(m_game.staging && m_game.stagingKind == vf::game::StageKind::Bed)) // (asleep, in bed beside him and under water her face is at ease)
+        sorrowWant = vf::game::sophiaSorrow(m_game.state.her.spirit, feeling.sorrow * feels, sophiaSore()) *
+                     (1.f - std::min(1.f, 1.6f * m_sophiaSmile));
+    if (m_game.active && m_game.mind.lessonShaken > 0.f)
+        sorrowWant = 0.6f;
+    m_sophiaSorrow += (sorrowWant - m_sophiaSorrow) * std::min(1.f, dt * 1.6f);
+    m_microSvoPass.setFaceMood(size_t(m_sophiaMicro), shut ? std::min(m_sophiaSmile, 0.42f) : m_sophiaSmile, m_sophiaSorrow);
     m_microSvoPass.setFaceAnim(size_t(m_sophiaMicro), glm::vec4(m_jawAngle, m_gazeYaw, m_gazePitch, lid));
     // Hair wind: scenery wind direction into rest space (her behaviour
     // rotation is yaw-only), scaled to a tip displacement in the shader.
-    if (sophiaSunning() && (m_game.mind.sunAt > 2.f || !m_game.active)) { // (in the sun itself, no lamp's soft light)
+    if (m_sophiaAfloat > 0.f) { // under water it floats
+        for (size_t k = 0; k < b.rig.bones.size() && k < b.boneRot.size(); ++k)
+            if (b.rig.bones[k].name == "head")
+                m_microSvoPass.setFaceHairAfloat(size_t(m_sophiaMicro), int(k),
+                                                 glm::transpose(b.boneRot[k]) * b.dirToLocal(glm::vec3(0.f, 1.f, 0.f)),
+                                                 m_sophiaAfloat * m_sophiaAfloat * (3.f - 2.f * m_sophiaAfloat));
+    } else if (sophiaSunning() && (m_game.mind.sunAt > 2.f || !m_game.active)) { // (in the sun itself, no lamp's soft light)
         for (size_t k = 0; k < b.rig.bones.size() && k < b.boneRot.size() && k < b.boneXform.size(); ++k)
             if (b.rig.bones[k].name == "head") {
                 const float share = std::clamp(m_game.mind.sunAt - 2.f, 0.f, 1.f);
@@ -406,9 +439,17 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
                                            joint.y - m_game.mind.sunFloor);
             }
     } else if (sophiaLying()) {
-        // lying, her hair falls toward the pillow: the pull of gravity, in her rest frame
-        const glm::vec3 downRest = glm::transpose(b.rot) * glm::vec3(0.f, -1.f, 0.f);
-        m_microSvoPass.setFaceWind(size_t(m_sophiaMicro), glm::vec4(downRest * 0.16f, 2.f));
+        // lying, her hair falls on to the pillow, as on to her towel in the sun
+        constexpr float kPillow = 0.03f; // m from the middle of her head, on its side, down to it
+        for (size_t k = 0; k < b.rig.bones.size() && k < b.boneRot.size() && k < b.boneXform.size(); ++k)
+            if (b.rig.bones[k].name == "head") {
+                const vf::voxel::MicroBone& q = b.rig.bones[k];
+                const glm::vec3 joint = b.toWorld(b.boneRot[k] * q.a + b.boneXform[k]);
+                const glm::vec3 middle = b.toWorld(b.boneRot[k] * glm::mix(q.a, q.b, 0.5f) + b.boneXform[k]);
+                m_microSvoPass.setFaceHair(size_t(m_sophiaMicro), int(k),
+                                           0.5f * (glm::transpose(b.boneRot[k]) * b.dirToLocal(glm::vec3(0.f, -1.f, 0.f))), // (half: the locks keep together, full and close to her)
+                                           joint.y - (middle.y - kPillow));
+            }
         m_microSvoPass.setFaceHemi(size_t(m_sophiaMicro), glm::vec3(0.f, 1.f, 0.f)); // light from above
     } else if (m_game.active && m_game.staging && m_game.stagingKind == vf::game::StageKind::Arm && sheSitsOnLog()) {
         // her head on his shoulder: her hair hangs down, whichever way her head lies
@@ -748,7 +789,7 @@ void App::sophiaTalkBody(vf::voxel::MicroBehaviour& b, float dt)
     using vf::game::Attention;
     GameRuntime& g = m_game;
     Attention now = Attention::None;
-    if (!g.staging && !sophiaLying() && !sophiaSwimming()) {
+    if (!g.staging && !sophiaLying() && !sophiaInWater()) {
         if (g.audio.mixer()->speakerTalks() || g.talk.turn == SophiaTalk::Turn::Speaking)
             now = Attention::Speaking;
         else if (g.talk.turn == SophiaTalk::Turn::Thinking)
@@ -764,7 +805,7 @@ void App::sophiaTalkBody(vf::voxel::MicroBehaviour& b, float dt)
     m_sophiaAttention = now;
     if (sophiaSunning() && !(g.staging && g.stagingKind == vf::game::StageKind::Straddle))
         sophiaSunFace(b, dt);
-    const bool own = g.staging || sophiaLying() || sophiaSwimming() || sophiaSunning() || (b.clip && b.clipActive && b.clip->ownHead);
+    const bool own = g.staging || sophiaLying() || sophiaInWater() || sophiaSunning() || (b.clip && b.clipActive && b.clip->ownHead);
     // her face to his: round, and up as he stands over her (her stance only
     // looks aside, a clip straight ahead)
     const glm::vec2 aim = own || now == Attention::None
@@ -775,6 +816,24 @@ void App::sophiaTalkBody(vf::voxel::MicroBehaviour& b, float dt)
         sophiaTurnHead(b, { glm::degrees(-m_sophiaFaces.y), glm::degrees(m_sophiaFaces.x), 0.f });
     if (!own && glm::length(m_sophiaTalks.head) > 0.01f)
         sophiaTurnHead(b, m_sophiaTalks.head);
+    // In despair she sits and stands with her head and shoulders down, and looks up at him
+    // only now and then; in a talk she does look at him, her head still a little low.
+    m_sophiaBowFor -= dt;
+    if (m_sophiaBowFor <= 0.f) {
+        m_sophiaBows = !m_sophiaBows;
+        m_game.mind.seed = m_game.mind.seed * 1664525u + 1013904223u;
+        const float u = float((m_game.mind.seed >> 16) & 1023u) / 1023.f;
+        m_sophiaBowFor = m_sophiaBows ? 6.f + 7.f * u : 2.f + 2.f * u;
+    }
+    const float low = own ? 0.f : m_sophiaSorrow;
+    const bool walks = b.state == vf::voxel::MicroBehaviour::State::Walk;
+    const float bowed = now != Attention::None || !m_sophiaBows || walks ? 0.f : std::max(0.f, 1.5f * low - 0.5f);
+    m_sophiaBowed += (bowed - m_sophiaBowed) * (1.f - std::exp(-2.2f * dt));
+    if (!own && low > 0.01f) {
+        sophiaTurnHead(b, { 4.f * low + 13.f * m_sophiaBowed, 0.f, 0.f });
+        if (!(b.clip && b.clipActive)) // (a clip has her hands in their places)
+            sophiaBend(b, { { "spine", { 3.f * low, 0.f, 0.f } }, { "chest", { 4.f * low, 0.f, 0.f } } });
+    }
     sophiaHands(b, std::max(0.f, g.audio.mixer()->speakingLevel()), dt);
 }
 
@@ -820,10 +879,9 @@ void App::sophiaCurlUp(vf::voxel::MicroBehaviour& b)
 void App::sophiaLieInBed(vf::voxel::MicroBehaviour& b, bool toHim)
 {
     const vf::game::InteractDef* bed = m_game.data.interactable("bed");
-    // (alone she lies a little higher on the pillow, her face above the blanket
-    // for whoever stands by the bed; in the scene his view is down at hers)
-    const glm::vec3 eyesAt = bed ? bed->pos + (m_game.staging ? glm::vec3(0.70f, 0.30f, -0.15f)
-                                                              : glm::vec3(0.76f, 0.37f, -0.15f))
+    // (the pillow's top lies 0.23 m above the bed's place and half her head is 8 cm thick:
+    // her cheek and ear sink into it.)
+    const glm::vec3 eyesAt = bed ? bed->pos + glm::vec3(0.82f, 0.25f, -0.15f)
                                  : glm::vec3(0.f);
     // her face toward +z (to him), her head toward +x (the headboard)
     b.heading = 0.f;
@@ -1218,6 +1276,21 @@ void App::updateMicroBehaviours(float dt)
         if (b.kind != vf::voxel::MicroBehaviour::Kind::Grazer) {
             const float was = b.swing;
             const glm::mat3 wasRot = b.rot;
+            if (!frozen && b.kind == vf::voxel::MicroBehaviour::Kind::Swim && m_sea.loaded()) {
+                // it swims over the sand and the rocks, not through them
+                const vf::voxel::MicroOccluder& o = m_microOccluders[i];
+                const glm::vec3 half = 0.5f * (o.aabbMax - o.aabbMin);
+                const glm::vec3 at = b.pivot + b.offset;
+                const glm::vec3 ahead(std::sin(b.heading), 0.f, std::cos(b.heading)), side(ahead.z, 0.f, -ahead.x);
+                float top = -1e9f;
+                for (const glm::vec3& by : { glm::vec3(0.f), ahead * half.z, ahead * (half.z + 1.2f * b.speed), side * half.x, -side * half.x })
+                    for (float y = at.y - b.swimUp - half.y - 0.3f; y < -0.6f; y += 0.1f)
+                        if (!m_sea.solidAt(glm::vec3(at.x + by.x, y, at.z + by.z)))
+                            break;
+                        else
+                            top = std::max(top, y + 0.1f);
+                b.swimUp = vf::voxel::swimLift(b.swimUp, b.pivot.y, half.y + b.bobAmp, top, dt);
+            }
             if (!frozen)
                 b.update(dt);
             // a door waits rather than closing on the player
@@ -1295,6 +1368,13 @@ void App::updateMicroBehaviours(float dt)
                     // Eye contact: the head pitches toward the speaker's
                     // eyes while she speaks (cleared when the dialogue ends).
                     b.lookEye = m_camera.pos;
+                    b.hasLook = true;
+                } else if (int(i) == m_sophiaMicro && m_game.milking.at > 0.f && (!talking || m_game.milking.teaches)) {
+                    b.lookEye = m_game.milking.looksUp ? m_camera.pos : m_game.milking.udder; // (at what her hands do)
+                    b.hasLook = true;
+                } else if (int(i) == m_sophiaMicro && m_game.building.put && !talking) { // she minds her thumb
+                    const glm::vec3 hut = vf::game::outhouseAt(m_game.state.pit, m_game.data.outhouse);
+                    b.lookEye = glm::mix(sophiaFeet(b), hut, 0.45f) + glm::vec3(0.f, 0.35f, 0.f);
                     b.hasLook = true;
                 } else if (int(i) == m_sophiaMicro && m_game.mind.visit.clipLeft > 0.f && !talking) {
                     b.lookEye = m_game.mind.visit.door; // knocking, she looks at the door
@@ -1522,7 +1602,7 @@ void App::updateMicroBehaviours(float dt)
                 // (the box round the model is padded: its soles lie above the box's foot)
                 const auto box = m_glbBoxes.find(int(i));
                 const float pad = box != m_glbBoxes.end() ? box->second.first.y - oc.aabbMin.y : 0.f;
-                b.offset.y -= down + pad;
+                b.offset.y -= down + pad + (stands ? m_game.player.stoop : 0.f); // (he ducks: down with his eyes)
                 m_game.soleY = feet.y - down;
                 static float lastWalked = -1.f;
                 const float walked = m_game.player.walked;
@@ -1612,6 +1692,7 @@ void App::updateMicroBehaviours(float dt)
                     b.offset.y -= 60.f;
             }
             const bool swims = int(i) == m_sophiaMicro && sophiaSwimming();
+            const bool dives = int(i) == m_sophiaMicro && sophiaDiving();
             const bool straddling = m_game.active && m_game.staging &&
                                     m_game.stagingKind == vf::game::StageKind::Straddle &&
                                     int(i) == m_sophiaMicro;
@@ -1625,7 +1706,7 @@ void App::updateMicroBehaviours(float dt)
                 sophiaSunPose(b); // the late straddle blend starts from this towel pose
             else if (suns)
                 sophiaSunPose(b);
-            else if (swims)
+            else if (swims || dives)
                 b.poseActive = b.hasLook = false;
             else if (m_game.active && int(i) == m_sophiaMicro)
                 sophiaStance(b, dt);
@@ -1667,6 +1748,9 @@ void App::updateMicroBehaviours(float dt)
                 sophiaBedRisePlace(b);
             if (swims && sophiaSwimming())
                 sophiaSwimPlace(b);
+            if (dives) {
+                sophiaDiveShow(b);
+            }
             if (suns)
                 sophiaSunPlace(b);
             if (heLies)
@@ -1723,7 +1807,7 @@ void App::updateMicroBehaviours(float dt)
         // (held in a scene, or getting out of bed: her place comes from that, not from walking)
         const bool kissed = (m_game.active && int(i) == m_game.stagingBehaviour && m_game.staging) ||
                             (m_game.active && int(i) == m_sophiaMicro &&
-                             (m_game.bedRise >= 0.f || m_game.herBed >= 0.f || sophiaSwimming())) ||
+                             (m_game.bedRise >= 0.f || m_game.herBed >= 0.f || sophiaInWater())) ||
                             (int(i) == m_sophiaMicro && sophiaSunning());
         if (!frozen && !kissed && i < m_microFields.size() &&
             m_microOccluders[i].layerFile !=
@@ -1742,6 +1826,27 @@ void App::updateMicroBehaviours(float dt)
                 : ownBody ? sophiaFootprintBlocked(int(i), b.offset, m_game.mind.navStepUp,
                                                   &whyNow)
                          : microFootprintBlocked(int(i), b.offset, &whyNow);
+            // Two animals side by side stand in each other's turning circle. That is no wall to be
+            // freed from: each step apart is granted, and who walks into the other turns round.
+            const int other = blockedNow && !ownBody && !b.escapeValid ? m_barredBy : -1;
+            if (other >= 0 && size_t(other) < m_microBehaviours.size() &&
+                m_microBehaviours[size_t(other)].kind == vf::voxel::MicroBehaviour::Kind::Grazer &&
+                m_microOccluders[size_t(other)].layerFile != "../../assets/models/player_body.glb" &&
+                microFootprintBlocked(int(i), prevOffset)) {
+                const vf::voxel::MicroBehaviour& o = m_microBehaviours[size_t(other)];
+                const glm::vec3 away = b.pivot + prevOffset - o.pivot - o.offset, step = b.offset - prevOffset;
+                const int kin = std::exchange(b.kin[1], other);
+                if (step.x * away.x + step.z * away.z >= 0.f) {
+                    blockedNow = microFootprintBlocked(int(i), b.offset, &whyNow);
+                } else if (!microFootprintBlocked(int(i), prevOffset)) {
+                    b.offset = prevOffset;
+                    b.gait = prevGait;
+                    b.headingTarget = std::atan2(away.x, away.z);
+                    b.hasHeadingTarget = true;
+                    blockedNow = false;
+                }
+                b.kin[1] = kin;
+            }
             if (costTrace) {
                 probeMs = nowMs() - tObst0;
                 cProbe += probeMs;
@@ -1766,6 +1871,7 @@ void App::updateMicroBehaviours(float dt)
                 (ownBody ? sophiaFootprintBlocked(int(i), prevOffset,
                                                    m_game.mind.navStepUp, nullptr)
                           : microFootprintBlocked(int(i), prevOffset))) {
+                const std::string in = m_barredBy >= 0 ? m_microOccluders[size_t(m_barredBy)].layerFile : "the world";
                 glm::vec3 target;
                 if (microNearestFreeOffset(int(i), prevOffset, target, 3.0f,
                                            ownBody, m_game.mind.navStepUp)) {
@@ -1773,9 +1879,9 @@ void App::updateMicroBehaviours(float dt)
                     b.escapeTarget = target;
                     b.state = vf::voxel::MicroBehaviour::State::Walk;
                     b.scanValid = false;
-                    spdlog::info("micro: '{}' embedded at ({:+.2f},{:+.2f},"
+                    spdlog::info("micro: '{}' embedded in '{}' at ({:+.2f},{:+.2f},"
                                  "{:+.2f}); walking out to ({:+.2f},{:+.2f})",
-                                 m_microOccluders[i].layerFile,
+                                 m_microOccluders[i].layerFile, in,
                                  double(b.offset.x), double(b.offset.y),
                                  double(b.offset.z), double(target.x),
                                  double(target.z));
@@ -1825,6 +1931,7 @@ void App::updateMicroBehaviours(float dt)
             const float step = std::max(b.speed * std::min(dt, 0.1f), 0.55f);
             // Withdraw the refused step FIRST: everything below starts from
             // where the animal actually is, not from where it wished to be.
+            const float tried = std::hypot(b.offset.x - prevOffset.x, b.offset.z - prevOffset.z);
             b.offset = prevOffset;
             // Keep the gait moving slowly so the legs don't freeze mid-turn.
             b.gait = prevGait + step * 0.5f;
@@ -1888,7 +1995,7 @@ void App::updateMicroBehaviours(float dt)
                 // will ACTUALLY occupy next frame makes k=0's verdict equal
                 // the probe's verdict, so a refused step always loses and the
                 // animal turns toward a direction whose near field is free.
-                const float fstep = b.speed * std::min(dt, 0.1f);
+                const float fstep = std::max(b.speed * std::min(dt, 0.1f), tried); // (at a trot it is longer)
                 for (int k = 0; k < N; ++k) {
                     const float a =
                         prevHeading + (float(k) / float(N)) * 6.28318531f;
@@ -1905,7 +2012,9 @@ void App::updateMicroBehaviours(float dt)
                         clear = float(s + 1);
                     }
                     clears[k] = clear;
-                    if (clear > bestClear) {
+                    // (called over, it takes the free way nearest to where it wants to go)
+                    const auto off = [&](float yaw) { return std::abs(std::remainder(yaw - b.approachYaw, 6.28318531f)); };
+                    if (clear > bestClear || (b.lured && b.approaching && clear == bestClear && off(a) < off(bestAngle))) {
                         bestClear = clear;
                         bestAngle = a;
                         bestK = k;
@@ -1941,6 +2050,8 @@ void App::updateMicroBehaviours(float dt)
                 b.scanOffset = prevOffset;
                 b.scanHeading = prevHeading;
                 b.scanAge = 0.f;
+                if (b.lured && b.approaching && bestClear > 0.f)
+                    b.roundYaw = bestAngle, b.roundLeft = 0.9f;
             }
 
             // APPLY the decision, cached or fresh - the same writes a fresh
@@ -2006,7 +2117,7 @@ void App::updateMicroBehaviours(float dt)
             const int sophiaIdx = int(i);
             const auto topAt = [this, isSophia, supportNearY, sophiaIdx](float x, float z) {
                 return isSophia ? supportTopAt(x, z, supportNearY, sophiaIdx)
-                                : terrainTopAt(x, z);
+                                : vf::voxel::evenGround([this](float u, float v) { return terrainTopAt(u, v); }, x, z);
             };
             b.groundAt =
                 slopeWanted ? std::function<float(float, float)>(topAt)
@@ -2063,9 +2174,11 @@ void App::updateMicroBehaviours(float dt)
             sophiaFadePose(b, dt);
             sophiaCarryArm(b, dt);
             sophiaAxeHands(b, dt);
+            sophiaMilkHands(b);
             sophiaCloseHand(b, dt);
             sophiaTalkBody(b, dt);
             sophiaHandPose(b);
+            sophiaSignArm(b);
         }
         // GROUND CLAMP. A grazing animal stands on the terrain. For a legged
         // rig the clamp is PER-HOOF (below): each posed hoof bottom against
@@ -2134,7 +2247,8 @@ void App::updateMicroBehaviours(float dt)
                             int(i) == m_sophiaMicro
                                 ? supportTopAt(w.x + b.offset.x, w.z + b.offset.z,
                                                w.y - skirt + b.renderOffset().y, int(i))
-                                : terrainTopAt(w.x + b.offset.x, w.z + b.offset.z);
+                            : b.groundAt ? b.groundAt(w.x + b.offset.x, w.z + b.offset.z) // (what its legs were posed for)
+                                         : terrainTopAt(w.x + b.offset.x, w.z + b.offset.z);
                         if (g <= -1e8f)
                             continue;
                         const float clear =
@@ -2155,7 +2269,7 @@ void App::updateMicroBehaviours(float dt)
                         if (stands)
                             applied = std::clamp(deficit * std::min(1.f, 5.f * dt), -0.15f * dt, 0.15f * dt);
                         else if (b.followGround)
-                            applied = std::clamp(deficit, -maxSink, maxLift);
+                            applied = b.settle(deficit, dt, maxSink, maxLift);
                         else if (deficit > 0.f)
                             applied = std::min(deficit, maxLift);
                         b.offset.y += applied;

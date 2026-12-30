@@ -10,6 +10,8 @@
 #include <cstring>
 #include <fstream>
 #include <filesystem>
+#include <functional>
+#include <iterator>
 #include <algorithm>
 #include <atomic>
 #include <unistd.h>
@@ -527,6 +529,8 @@ bool loadManifest(const std::string& path, std::vector<WorldLayer>& out)
                         j.str(layer.variant);
                     else if (k == "hollow")
                         j.boolean(layer.hollow);
+                    else if (k == "settles")
+                        j.boolean(layer.settles);
                     else if (k == "glow")
                         j.num(layer.glow);
                     else if (k == "outfits") {
@@ -1172,6 +1176,64 @@ WindTuning loadWindTuning(const std::string& path)
     return out;
 }
 
+HazeTuning loadHazeTuning(const std::string& path)
+{
+    HazeTuning out;
+    std::ifstream in(path, std::ios::binary);
+    const std::string text { std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
+    Json j{ text };
+    if (!j.eat('{'))
+        return out;
+    std::string key;
+    while (!j.peek('}') && j.i < text.size() && j.str(key) && j.eat(':')) {
+        if (key == "haze" && j.eat('{')) {
+            std::string k;
+            while (!j.peek('}') && j.i < text.size() && j.str(k) && j.eat(':')) {
+                float v = 0.0f;
+                if (k == "centre" && j.eat('[')) {
+                    j.num(out.x);
+                    j.eat(',');
+                    j.num(out.z);
+                    j.eat(']');
+                } else if (k == "radius" && j.num(v)) {
+                    out.radius = std::clamp(v, 0.0f, 60.0f);
+                } else if (k == "strength" && j.num(v)) {
+                    out.strength = std::clamp(v, 0.0f, 3.0f);
+                } else {
+                    j.skipValue();
+                }
+                if (!j.eat(','))
+                    break;
+            }
+            break;
+        }
+        j.skipValue();
+        if (!j.eat(','))
+            break;
+    }
+    return out;
+}
+
+float sunReaches(const std::function<float(float, float)>& groundAt, const HazeTuning& wood, glm::vec3 sun)
+{
+    if (sun.y <= 0.0f || wood.radius <= 0.0f)
+        return 0.0f;
+    // from the middle and four places round it, under the crowns
+    int lit = 0;
+    for (int k = 0; k < 5; ++k) {
+        const float a = 1.5708f * float(k), r = k < 4 ? 0.5f * wood.radius : 0.0f;
+        glm::vec3 p(wood.x + r * std::cos(a), 0.0f, wood.z + r * std::sin(a));
+        p.y = groundAt(p.x, p.z) + 4.0f;
+        bool open = true;
+        for (float t = 1.0f; t < 60.0f && open; t += 1.0f) {
+            const glm::vec3 q = p + sun * t;
+            open = q.y > groundAt(q.x, q.z);
+        }
+        lit += open;
+    }
+    return float(lit) / 5.0f;
+}
+
 PastureTuning loadPastureTuning(const std::string& path)
 {
     PastureTuning out;
@@ -1636,6 +1698,8 @@ bool writeManifest(const std::string& path, const std::vector<WorldLayer>& layer
             std::fprintf(f, ", \"weathered\": %.2f", l.weathered);
         if (l.hollow)
             std::fprintf(f, ", \"hollow\": true");
+        if (l.settles)
+            std::fprintf(f, ", \"settles\": true");
         if (l.glow != 1.f)
             std::fprintf(f, ", \"glow\": %.2f", l.glow);
         if (!l.looks.empty()) {

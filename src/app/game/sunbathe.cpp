@@ -251,8 +251,14 @@ bool App::sophiaSunSteer(size_t i, Behaviour& b, float dt)
         return true;
     };
 
+    // called into the water: off the towel (first the one in her hands on to the sand) and in
+    if (m.intoSea && m.dressStage != 6 && (m.dressStage != 4 || g.state.has(kTowel)) &&
+        !(b.clip && b.clipActive && b.clip->name == "gather")) {
+        sophiaIntoSea(b, here);
+        return true;
+    }
     if (m.dressStage == 4) { // in her bikini: the towel on the sand, then into the sea
-        if (called && !g.state.has(kTowel)) {
+        if (called && !m.intoSea && !g.state.has(kTowel)) {
             stage(3);
             return true;
         }
@@ -336,12 +342,12 @@ bool App::sophiaSunSteer(size_t i, Behaviour& b, float dt)
         sophiaCuddleTick(dt);
         const bool enough = dry && !g.inTalk() && m.sunFor > kAtLeast && !sophiaCuddles() &&
                             !(withHim && m.sunFor < 60.f * a->sun.minutes + kStays);
-        if (m.sunGoal > 0.f && (called || dark || enough)) {
+        if (m.sunGoal > 0.f && (called || m.intoSea || dark || enough)) {
             m.sunGoal = 0.f;
             if (enough && !called && !a->sun.dry.empty())
                 sophiaMeans(a->sun.dry);
             spdlog::info("game: sophia gets up from her towel ({:.0f} s)", m.sunFor);
-        } else if (m.sunGoal > 0.f && !m_sophiaInTalk && !g.inTalk()) // (she does not turn over in a talk)
+        } else if (m.sunGoal > 0.f && !m.intoSea && !m_sophiaInTalk && !g.inTalk()) // (she does not turn over in a talk)
             m.sunGoal = sophiaCuddles() ? LieAt::kBack : vf::game::lieGoal(m.sunFor);
         if (!sophiaCuddles() || m.sunGoal > 0.f) // (first back on to her own towel)
             m.sunAt = vf::game::lieStep(m.sunAt, m.sunGoal, dt);

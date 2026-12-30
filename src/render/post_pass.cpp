@@ -91,10 +91,10 @@ bool PostPass::init(const Context& ctx)
         return false;
     m_set = m_sets[0];
 
-    glm::vec4 init[8] = { m_selFeed, m_hovFeed, m_depthHit, m_depthFar,
-                          m_depthNear, m_depthTint, m_boxLo, m_boxHi };
+    glm::vec4 init[10] = { m_selFeed, m_hovFeed, m_depthHit, m_depthFar,
+                           m_depthNear, m_depthTint, m_boxLo, m_boxHi, m_haze, m_hazeSun };
     for (uint32_t s = 0; s < kSlots; ++s) {
-        m_selection[s] = makeBuffer(ctx, 8 * sizeof(glm::vec4),
+        m_selection[s] = makeBuffer(ctx, sizeof(init),
                                     VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                                     VMA_MEMORY_USAGE_AUTO_PREFER_HOST, true);
         if (!m_selection[s].buf || !m_selection[s].mapped)
@@ -174,8 +174,8 @@ void PostPass::record(VkCommandBuffer cmd, const RaymarchPush& push, uint32_t fr
     m_slot = frameSlot % kSlots;
     m_set = m_sets[m_slot];
     if (m_selection[m_slot].mapped) {
-        glm::vec4 feeds[8] = { m_selFeed, m_hovFeed, m_depthHit, m_depthFar,
-                               m_depthNear, m_depthTint, m_boxLo, m_boxHi };
+        glm::vec4 feeds[10] = { m_selFeed, m_hovFeed, m_depthHit, m_depthFar,
+                                m_depthNear, m_depthTint, m_boxLo, m_boxHi, m_haze, m_hazeSun };
         memcpy(m_selection[m_slot].mapped, feeds, sizeof(feeds));
     }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline);

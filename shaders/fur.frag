@@ -155,7 +155,11 @@ void main()
     if (dot(nWorld, rd) > 0.0)
         nWorld = -nWorld; // a card is two-sided
 
-    const float ndl = max(dot(nWorld, kSunDir), 0.0);
+    float ndl = max(dot(nWorld, kSunDir), 0.0);
+    // A mesh's own coat: where the sun only grazes it, curls and body shade it (glb_mesh.frag
+    // sees that in its shadow map, a card does not), and lit fibres would lie on dark wool.
+    if (rigid && vHair < 0.5)
+        ndl *= smoothstep(0.10, 0.60, ndl);
     const float shadow = ((gRenderFlags & 2) != 0) ? vB.x : 1.0;
 
     // A TEXTURED material takes its colour from the atlas and IGNORES the

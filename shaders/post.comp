@@ -44,6 +44,10 @@ layout(std140, set = 0, binding = 3) uniform SelectionUBO {
     // stamp to (src/voxel/box_select.hpp).
     vec4 uBoxLo;
     vec4 uBoxHi;
+    // haze in a wood: centre x, z, radius, strength (radius 0: none); .x = how much of it the
+    // sun gets to past the land round it
+    vec4 uHaze;
+    vec4 uHazeSun;
 };
 
 // the terrain's surface (.r = its height, m), for the haze over the sea bed
@@ -198,7 +202,8 @@ vec3 seaShafts(vec3 ro, vec3 rd, float sceneT, float time, float dither)
 {
     const int kSteps = 40;
     const vec3 sun = normalize(pc.sunDir.xyz);
-    const float day = smoothstep(0.0, 0.4, sun.y);
+    // (no beams under a storm's cloud)
+    const float day = smoothstep(0.0, 0.4, sun.y) * (1.0 - clamp(pc.sunDir.w, 0.0, 1.0));
     if (day <= 0.0)
         return vec3(0.0);
     // (steeper than in air, for the light is bent down; and never flat)
@@ -235,6 +240,79 @@ float seaBed(vec2 xz)
     const vec2 f = tc - vec2(i0);
     return mix(mix(imageLoad(uHeight, i0).r, imageLoad(uHeight, ivec2(i1.x, i0.y)).r, f.x),
                mix(imageLoad(uHeight, ivec2(i0.x, i1.y)).r, imageLoad(uHeight, i1).r, f.x), f.y);
+}
+
+// Low sun in a wood: it comes through the gaps between the crowns as beams that stand in the
+// haze. Marched along the view ray through the wood alone; a beam is a bright spot of a slow
+// pattern square to the light, so it runs along the light and ends at the trunk or ground that
+// the ray meets.
+vec3 woodBeams(vec3 ro, vec3 rd, float sceneT, float time, float dither)
+{
+    const vec3 sun = normalize(pc.sunDir.xyz);
+    const float low = smoothstep(0.05, 0.20, sun.y) * (1.0 - 0.8 * smoothstep(0.60, 0.88, sun.y));
+    const float much = low * uHaze.w * uHazeSun.x * (1.0 - clamp(pc.sunDir.w, 0.0, 1.0));
+    if (much <= 0.0)
+        return vec3(0.0);
+    // the stretch of the ray that lies in the wood
+    const vec2 o = ro.xz - uHaze.xy;
+    const float a = max(dot(rd.xz, rd.xz), 1e-5), b = dot(o, rd.xz), c = dot(o, o) - uHaze.z * uHaze.z;
+    const float h = b * b - a * c;
+    if (h <= 0.0)
+        return vec3(0.0);
+    const float from = max((-b - sqrt(h)) / a, 0.0), to = min(min((-b + sqrt(h)) / a, sceneT), 45.0);
+    if (to <= from)
+        return vec3(0.0);
+    const vec3 e1 = normalize(cross(sun, vec3(0.0, 1.0, 0.0))), e2 = cross(e1, sun);
+    const int kSteps = 36;
+    const float dt = (to - from) / float(kSteps);
+    const float ground = seaBed(uHaze.xy);
+    float sum = 0.0;
+    for (int k = 0; k < kSteps; ++k) {
+        const float t = from + dt * (float(k) + 0.25 + 0.5 * dither);
+        const vec3 p = ro + rd * t;
+        const vec2 q = vec2(dot(p, e1), dot(p, e2));
+        const float spot = seaNoise(q * 0.42 + vec2(time * 0.012, 3.0));
+        const float fine = seaNoise(q * 1.5 + vec2(-time * 0.03, time * 0.02));
+        const float beam = smoothstep(0.66, 0.76, 0.72 * spot + 0.30 * fine);
+        const float in_ = smoothstep(uHaze.z, uHaze.z - 3.5, length(p.xz - uHaze.xy)) *
+                          smoothstep(ground + 9.0, ground + 6.0, p.y); // (over the crowns the air is clear)
+        sum += (0.012 + 3.0 * beam) * in_ * exp(-0.035 * t) * dt;
+    }
+    // haze throws light forwards most: the beams glow round the sun
+    const float along = max(dot(rd, sun), 0.0);
+    const float phase = 0.22 + 0.40 * along * along + 0.30 * pow(along, 12.0);
+    const vec3 warm = mix(vec3(1.0, 0.62, 0.32), vec3(1.0, 0.90, 0.72), smoothstep(0.08, 0.45, sun.y));
+    return warm * (much * phase * 0.075 * sum);
+}
+
+// How much of a place belongs to the wood by day: 0 outside it, over its crowns and without sun.
+float inWood(vec3 p)
+{
+    const float ground = seaBed(uHaze.xy);
+    return smoothstep(uHaze.z, uHaze.z - 3.5, length(p.xz - uHaze.xy)) * smoothstep(ground + 11.0, ground + 6.0, p.y) *
+           smoothstep(0.05, 0.30, normalize(pc.sunDir.xyz).y) * min(uHaze.w, 1.0);
+}
+
+// Light and shade under the crowns, for a surface at `p`. The sun comes through them in patches: a pattern
+// square to the light, so a patch runs over ground, grass and trunk alike and wanders with the sun. What
+// lies in the shade has the light of leaves and bark round it, not the blue of the sky.
+vec3 woodShade(vec3 hdr, vec3 p, float wood, bool earth, float time)
+{
+    const vec3 sun = normalize(pc.sunDir.xyz);
+    const vec3 e1 = normalize(cross(sun, vec3(0.0, 1.0, 0.0))), e2 = cross(e1, sun);
+    const vec2 q = vec2(dot(p, e1), dot(p, e2)) + 0.05 * vec2(sin(time * 0.7 + p.x), cos(time * 0.6 + p.z));
+    const float spot = 0.55 * seaNoise(q * 0.55 + 7.0) + 0.30 * seaNoise(q * 1.7) + 0.15 * seaNoise(q * 5.0 + 3.0);
+    const float open = smoothstep(0.44, 0.60, spot);
+    const float lum = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
+    const float bright = smoothstep(0.035, 0.15, lum); // (what is in the shade already gets no darker)
+    const float clear = 1.0 - clamp(pc.sunDir.w, 0.0, 1.0); // (a storm's light casts no patches)
+    vec3 c = hdr * mix(vec3(1.0), mix(vec3(0.36), vec3(1.95, 1.72, 1.30), open), bright * clear);
+    const float after = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    const float dark = exp(-after / 0.045);
+    c = mix(c, after * vec3(1.16, 1.0, 0.70), (earth ? 0.88 : 0.62) * dark);
+    // (bare earth and rock get less than half the light of the sky that blades and leaves get: a small shadow
+    // lay on the trail like a black hole)
+    return mix(hdr, c * (1.0 + (earth ? 4.2 : 2.1) * exp(-after / 0.030)), wood);
 }
 
 // How far a place in the sea has land over it (common_base.glsl: landOver).
@@ -423,6 +501,7 @@ void main()
         hdr += (behind * gain - water) * lit * fog * (1.0 - rim) + level * (gain - 1.0) * rim;
     }
 
+    float wood = 0.0;
     if ((gRenderFlags & 65536) != 0) {
         const vec2 ndc = (vec2(pix) + 0.5) / vec2(ext) * 2.0 - 1.0;
         const vec3 rd = normalize(pc.camFwd.xyz + ndc.x * pc.a.x * pc.a.y * pc.camRight.xyz -
@@ -436,6 +515,19 @@ void main()
         hdr += day * seaShafts(pc.camPos.xyz, rd, sceneT, pc.misc.y, dither) + (0.1 + 0.9 * day) * seaSpecks(pc.camPos.xyz, rd, sceneT, pc.misc.y);
     }
 
+    else if (uHaze.z > 0.0) {
+        const vec2 ndc = (vec2(pix) + 0.5) / vec2(ext) * 2.0 - 1.0;
+        const vec3 rd = normalize(pc.camFwd.xyz + ndc.x * pc.a.x * pc.a.y * pc.camRight.xyz -
+                                  ndc.y * pc.a.x * pc.camUp.xyz);
+        const float dither = fract(52.9829189 * fract(dot(vec2(pix), vec2(0.06711056, 0.00583715))));
+        if (hitType > 0.5) {
+            wood = inWood(worldPos);
+            if (wood > 0.0)
+                hdr = woodShade(hdr, worldPos, wood, hitType < 2.5, pc.misc.y);
+        }
+        hdr += woodBeams(pc.camPos.xyz, rd, hitType > 0.5 ? length(worldPos - pc.camPos.xyz) : 60.0, pc.misc.y, dither);
+    }
+
     // The meter returns LOG2 stops, so exp2 turns it into the linear multiplier
     // the scene-referred tone map wants. Applying it where the manual exposure
     // already applied means bloom (computed above on unscaled HDR) is unaffected
@@ -446,7 +538,13 @@ void main()
     float expo = pc.misc.w * autoMul;
     // measured without the bloom, which the neighbours do not carry either
     float local = localToneGain(pix, ext, imageLoad(uHdr, pix).rgb, expo);
+    local = mix(local, min(local, 1.0), 0.7 * wood); // (in the wood the shade stays shade)
     vec3 col = tonemapAgX(hdr * expo * local, int(pc.misc.z + 0.5));
+    if (wood > 0.0) { // deep shade beside patches of sun: contrast about a middle that is a wood's
+        const float grey = dot(col, vec3(0.299, 0.587, 0.114));
+        const float want = grey < 0.38 ? 0.38 * pow(grey / 0.38, 1.28) : 1.0 - 0.62 * pow((1.0 - grey) / 0.62, 1.25);
+        col = clamp(mix(vec3(want), col * (want / max(grey, 1e-4)), 0.94), 0.0, 1.0) * wood + col * (1.0 - wood);
+    }
     if ((gRenderFlags & 65536) != 0) {
         // the film curve takes the saturation the reef lives by: give some back, and contrast
         // about the middle of the picture (in the dark that is lower, or all of it sinks to black)

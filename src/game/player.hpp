@@ -44,6 +44,9 @@ struct PlayerParams {
     float jumpSpeed = 4.8f;
     float gravity = 14.0f;
     float stepHeight = 0.45f; // climbed without jumping
+    float duckHeight = 1.0f;  // in dug ground he goes as low and as narrow as it takes, but not lower
+    float duckRadius = 0.15f;
+    float duckStep = 0.6f;    // ... and scrambles up its ledges
     float waterLevel = -0.9f;
     float diveSpeed = 2.0f;   // m/s down or up below the surface
     float maxDive = 0.f;      // how far under the surface the feet can go (m, 0 = no limit)
@@ -67,6 +70,8 @@ struct PlayerInput {
     bool dive = false;      // held: sink below the surface
     float pitch = 0.f;      // camera pitch (radians): below the surface forward swims where one looks
     bool panic = false;     // out of air: struck for the surface
+    float kneel = 0.f;      // m his eyes go down to something low (an animal); the body stays as it is
+    bool mayDuck = false;   // in a hole or a tunnel: he makes himself small where it is narrow
 };
 
 inline constexpr float kSubStep = 0.05f;
@@ -89,7 +94,19 @@ struct Player {
     // moves a whole step at once; the eye glides after it.
     float lift = 0.f;
     float liftSpeed = 0.f;
-    void settleView() { lift = liftSpeed = 0.f; } // after a teleport
+    void settleView() { lift = liftSpeed = 0.f, stoop = low; } // after a teleport
+    // In a low, narrow passage: how far his body is lowered (m), whether he goes sideways,
+    // and how far his eyes have followed.
+    float low = 0.f, stoop = 0.f;
+    bool narrow = false;
+    // `p` with the body as it is now.
+    PlayerParams body(PlayerParams p) const
+    {
+        p.height -= low;
+        if (narrow)
+            p.radius = std::min(p.radius, p.duckRadius);
+        return p;
+    }
     // The collision stands on whole voxels, up to 15 cm above the ground one sees:
     // body and eyes both go down onto that ground (metres; < 0 not known yet).
     float sunk = -1.f;
@@ -110,14 +127,17 @@ struct Player {
     // True while it holds the body; step() is then not to be called.
     bool stepClimb(const vf::voxel::SolidTest& solid, const std::vector<Climbable>& trunks,
                    const PlayerInput& in, const PlayerParams& p, float dt);
+    bool duck(const vf::voxel::SolidTest& solid, int axis, float d, const PlayerParams& p, bool mayStep);
+    void straighten(const vf::voxel::SolidTest& solid, const PlayerParams& p);
     glm::vec3 eyePos(const PlayerParams& p) const
     {
-        return pos + glm::vec3(0.f, p.eye + lift - down(), 0.f);
+        return pos + glm::vec3(0.f, p.eye + lift - down() - stoop, 0.f);
     }
     // Lift a body that starts inside geometry straight up until it is free.
-    // False when no free spot exists within `maxRise` metres.
+    // False when no free spot exists within `maxRise` metres. `mayDuck`: where he only
+    // has to make himself small to be free, he does that and stays.
     bool unstick(const vf::voxel::SolidTest& solid, const PlayerParams& p,
-                 float maxRise = 12.f);
+                 float maxRise = 12.f, bool mayDuck = false);
 };
 
 // The first-person closeness - a kiss, a hug, an arm round her shoulders - as
@@ -303,7 +323,8 @@ inline KissShot kissShotPose(float u, const glm::vec3& fromPos, float fromYaw, f
                           std::cos(s.pitch) * std::sin(s.yaw));
         const glm::vec3 r = glm::normalize(glm::cross(f, glm::vec3(0.f, 1.f, 0.f)));
         const glm::vec3 uu = glm::cross(r, f);
-        s.roll = lying * std::atan2(-glm::dot(herUp, r), glm::dot(herUp, uu));
+        // (not quite as far, or she seems to stand before him)
+        s.roll = 0.72f * lying * std::atan2(-glm::dot(herUp, r), glm::dot(herUp, uu));
         return s;
     } else {
         // beside her, both looking the way she does, his right arm round her

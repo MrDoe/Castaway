@@ -61,6 +61,11 @@ void App::placeFigureShade(VkCommandBuffer cmd, const vf::RaymarchPush& push)
             f.bound = glm::vec4(mid, r + 0.35f);
         }
     }
+    if (world && m_game.active) {
+        static_assert(vf::voxel::LightUBO::Figure::kRings == vf::game::WaterRings::kMost);
+        f.ringBound = glm::vec4(m_game.rings.bound(), 0.f);
+        std::copy(m_game.rings.ring.begin(), m_game.rings.ring.end(), f.ring);
+    }
     // Written by the GPU, in this frame's own turn: the frames before it still
     // read the place of the map they drew.
     const auto barrier = [&](VkPipelineStageFlags2 ss, VkAccessFlags2 sa, VkPipelineStageFlags2 ds,

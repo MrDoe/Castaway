@@ -1,6 +1,8 @@
 // micro_behaviour.cpp - the walk and the graze.
 #include "voxel/micro_behaviour.hpp"
+#include "voxel/swim_pose.hpp"
 
+#include <glm/gtc/quaternion.hpp>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -209,6 +211,11 @@ bool MicroBehaviour::configure(const std::string& spec)
         rigid = true;
         return true;
     }
+    if (word == "stand") {
+        kind = Kind::Stand;
+        rigid = true;
+        return true;
+    }
     if (word == "soar") {
         float r = 0.f, s = 0.f, start = 0.f;
         if (!(in >> r >> s) || !(r > 0.f) || !(s > 0.f))
@@ -241,6 +248,12 @@ bool MicroBehaviour::configure(const std::string& spec)
     return false;
 }
 
+void MicroBehaviour::standAt(glm::vec3 from, glm::vec3 to, float yaw)
+{
+    stoodTurn = axisRotation(glm::vec3(0.f, 1.f, 0.f), yaw);
+    stoodMove = to + stoodTurn * (pivot - from) - pivot;
+}
+
 void MicroBehaviour::updateAirborne(float dt)
 {
     constexpr float kTau = 6.28318531f;
@@ -248,14 +261,19 @@ void MicroBehaviour::updateAirborne(float dt)
     if (kind == Kind::Hinge) {
         const float step = dt / swingSeconds;
         swing = glm::clamp(swing + (open ? step : -step), 0.f, 1.f);
-        offset = glm::vec3(0.f);
+        offset = stoodMove;
         // eased: a heavy leaf starts and stops gently
         float turn = openAngle * swing * swing * (3.f - 2.f * swing);
         if (shake > 0.f) { // somebody pulls at it, and the lock holds
             shake -= dt;
             turn += std::copysign(0.009f, openAngle) * std::abs(std::sin(airTime * 22.f)) * std::min(1.f, 5.f * shake);
         }
-        rot = axisRotation(glm::vec3(0.f, 1.f, 0.f), turn);
+        rot = stoodTurn * axisRotation(glm::vec3(0.f, 1.f, 0.f), turn);
+        return;
+    }
+    if (kind == Kind::Stand) {
+        offset = stoodMove;
+        rot = stoodTurn;
         return;
     }
     if (kind == Kind::Spin) {
@@ -271,11 +289,12 @@ void MicroBehaviour::updateAirborne(float dt)
         const float rate = (4.5f + 2.2f * speed) * (wag < 0.1f ? 0.45f : 1.f);
         const float beat = std::sin(airTime * rate + startAngle * 3.f);
         offset = glm::vec3(orbit * std::cos(angle),
-                           bobAmp * std::sin(airTime * 0.45f + startAngle * 1.7f),
+                           swimUp + bobAmp * std::sin(airTime * 0.45f + startAngle * 1.7f),
                            orbit * std::sin(angle));
         heading = std::atan2(-std::sin(angle), std::cos(angle)) + wag * beat;
         // the nose goes where the fish goes: up while it rises, down while it sinks
-        const float climb = bobAmp * 0.45f * std::cos(airTime * 0.45f + startAngle * 1.7f);
+        // (what only drifts, a jellyfish, has no nose to turn)
+        const float climb = speed < 0.1f ? 0.f : bobAmp * 0.45f * std::cos(airTime * 0.45f + startAngle * 1.7f);
         rot = axisRotation(glm::vec3(0, 1, 0), heading) *
               axisRotation(glm::vec3(0, 0, 1), 0.06f * std::sin(airTime * 0.9f + startAngle)) *
               axisRotation(glm::vec3(1, 0, 0), -std::atan2(climb, speed) + 0.3f * wag * beat);
@@ -304,6 +323,13 @@ void MicroBehaviour::startClip(const MicroClip* c)
     if (c)
         state = (c->clock == ClipClock::Distance) ? State::Walk
                                                   : State::Graze;
+}
+
+void MicroBehaviour::changeClip(const MicroClip* c, float seconds)
+{
+    fadeFrom = shownRot;
+    fadeLeft = fadeWhole = fadeFrom.empty() ? 0.f : seconds;
+    startClip(c);
 }
 
 void MicroBehaviour::advanceClipDistance(float metres)
@@ -356,7 +382,19 @@ void MicroBehaviour::notice(glm::vec2 to, bool running)
     if (distance < 1e-3f)
         return;
     const float towards = std::atan2(to.x, to.y);
-    if (running && distance <= kRunsAt) {
+    if (lured && fleeLeft <= 0.f && !(running && !tame)) { // he holds something to eat
+        constexpr float kAtHand = 1.3f;
+        if (distance < lureRange) {
+            approaching = distance > kAtHand;
+            lurePace = distance > 6.f ? 9.f : distance > 3.f ? 5.f : 3.f;
+            watching = !approaching;
+            approachYaw = watchYaw = towards;
+            if (approaching && lureWay != glm::vec2(0.f))
+                approachYaw = std::atan2(lureWay.x, lureWay.y);
+            return;
+        }
+    }
+    if (running && distance <= kRunsAt && !tame) {
         fleeLeft = 3.0f;
         fleeYaw = std::remainder(towards + 3.14159265f, 6.28318531f);
         interestLeft = 0.f;
@@ -402,7 +440,7 @@ void MicroBehaviour::flockWith(const FlockView& v)
         return;
     // Fear spreads: a sheep does not wait to see what frightened the others.
     // Each runs its own way, roughly with them.
-    if (v.mateFleeing && fleeLeft <= 0.f) {
+    if (v.mateFleeing && fleeLeft <= 0.f && !tame) {
         fleeLeft = 2.5f + 0.8f * hash01(seed + 5.f);
         fleeYaw = std::remainder(v.mateFleeYaw + 0.5f * (hash01(seed + 6.f) - 0.5f),
                                  6.28318531f);
@@ -410,6 +448,16 @@ void MicroBehaviour::flockWith(const FlockView& v)
         interestLeft = 0.f;
     }
 }
+
+namespace {
+// One step of a critically damped spring towards what is `off` away; `rate` 1/s.
+float springStep(float off, float& speed, float rate, float dt)
+{
+    const float decay = std::exp(-rate * dt), lead = (speed - rate * off) * dt; // (exact: any dt will do)
+    speed = (speed - rate * lead) * decay;
+    return off - (off - lead) * decay;
+}
+} // namespace
 
 void MicroBehaviour::update(float dt)
 {
@@ -490,6 +538,7 @@ void MicroBehaviour::update(float dt)
     const float gaitBefore = gait;
     stateT += dt;
     wander += dt;
+    fadeLeft = std::max(0.f, fadeLeft - dt);
     interestLeft = std::max(0.f, interestLeft - dt);
     if (interestLeft <= 0.f && !approaching)
         boredLeft = std::max(0.f, boredLeft - dt);
@@ -525,7 +574,13 @@ void MicroBehaviour::update(float dt)
         // over to him at an easy walk, the head already turned his way
         state = State::Walk;
         stateT = 0.f;
-        if (!hasHeadingTarget || std::abs(std::remainder(approachYaw - headingTarget, 6.28318531f)) > 0.3f) {
+        if (lured && roundLeft > 0.f) { // the time counts once it faces that way
+            const float left = std::remainder(roundYaw - heading, 6.28318531f);
+            headingTarget = heading + left;
+            hasHeadingTarget = std::abs(left) > 0.1f;
+            if (std::abs(left) < 0.3f)
+                roundLeft -= dt;
+        } else if (!hasHeadingTarget || std::abs(std::remainder(approachYaw - headingTarget, 6.28318531f)) > 0.3f) {
             headingTarget = approachYaw;
             hasHeadingTarget = std::abs(std::remainder(approachYaw - heading, 6.28318531f)) > 0.1f;
         }
@@ -772,7 +827,7 @@ void MicroBehaviour::update(float dt)
         // A clip carries the speed it was authored for, so playback and
         // travel stay in step; `clipSpeed` is the studio's transport control
         // (a slower playback must also cover less ground).
-        const float step = (clipMode ? clip->speed * clipSpeed : speed * (fleeLeft > 0.f ? 5.f : approaching ? 1.6f : 1.f)) *
+        const float step = (clipMode ? clip->speed * clipSpeed : speed * (fleeLeft > 0.f ? 5.f : approaching ? (lured ? lurePace : 1.6f) : 1.f)) *
                            dt * moveFrac *
                            // a crab goes in dashes and stops between them
                            (sideways ? std::max(0.f, 2.6f * std::sin(wander * 2.3f + seed)) : 1.f);
@@ -844,13 +899,18 @@ void MicroBehaviour::update(float dt)
     // of a snap, so walking over a texel step tilts the body over a few
     // frames rather than jerking it. Zero targets (a pinned pose, a unit
     // test, the studio) keep the body level, exactly as before.
-    {
+    if (rig.legCount > 2) { // (an animal leans over gently; each voxel's step was a jerk)
+        slopePitch += springStep(slopePitchTarget - slopePitch, pitchSpeed, 5.f, dt);
+        slopeRoll += springStep(slopeRollTarget - slopeRoll, rollSpeed, 5.f, dt);
+    } else {
         const float step = 1.5f * dt;
         slopePitch += std::clamp(slopePitchTarget - slopePitch, -step, step);
         slopeRoll += std::clamp(slopeRollTarget - slopeRoll, -step, step);
     }
-    const float sway = walking ? std::sin(gait) * this->sway : 0.f;
-    const float bob = walking ? std::sin(gait * 2.f) * this->bob : 0.f;
+    // (with the legs' own ease: cut on and off, it was a hop at every start and stop)
+    const float going = rig.legCount > 2 ? legMotion : walking ? 1.f : 0.f;
+    const float sway = std::sin(gait) * this->sway * going;
+    const float bob = std::sin(gait * 2.f) * this->bob * going;
     const float pitch = graze * grazePitch + slopePitch;
 
     const glm::mat3 yaw = axisRotation(glm::vec3(0, 1, 0), heading + (sideways ? 1.5707963f : 0.f));
@@ -868,7 +928,12 @@ void MicroBehaviour::update(float dt)
     // a trot throws the body up; walking it sinks a little so a planted leg
     // can reach half a stance ahead and behind (legIK)
     gaitLift = bob * (1.f + 2.f * trot);
-    gaitBob = gaitLift - std::max(walkDrop * dropFactor(), footDrop);
+    const float low = std::max(walkDrop * dropFactor(), footDrop);
+    if (rig.legCount > 2) // (each hoof that came down gave the whole animal a jerk)
+        sink += springStep(low - sink, sinkSpeed, 12.f, dt);
+    else
+        sink = low;
+    gaitBob = gaitLift - sink;
 }
 
 void MicroBehaviour::pinPose(glm::vec3 offsetIn, float headingDeg,
@@ -905,7 +970,8 @@ void MicroBehaviour::pinPose(glm::vec3 offsetIn, float headingDeg,
         state = State::Walk;
     }
     animateBones();
-    gaitBob = -walkDrop * dropFactor(); // the stride's own sink, so the feet are on the ground
+    sink = walkDrop * dropFactor();
+    gaitBob = -sink; // the stride's own sink, so the feet are on the ground
     footDrop = 0.f;
 }
 
@@ -931,6 +997,12 @@ void MicroBehaviour::animateBones()
     if (rig.bones.empty())
         return;
 
+    if (rig.swims) {
+        std::vector<glm::mat3> localRot;
+        swimPose(rig, airTime + 1.7f * startAngle, localRot);
+        composeBones(localRot);
+        return;
+    }
     // A FLYER beats its wings in bursts and glides between them.
     if (kind == Kind::Soar) {
         const float t = std::fmod(airTime + startAngle, 6.0f);
@@ -1272,7 +1344,7 @@ void MicroBehaviour::animateBones()
         case BoneRole::Tail: {
             const float flick = grazeOverride < 0.f
                 ? smoothstep01(std::sin(wander * 1.3f + seed * 2.f) * 6.f - 5.f) : 0.f;
-            angle = 0.22f * std::sin(gaitPhase + 1.1f) + 0.45f * std::sin(wander * 12.f) * flick;
+            angle = 0.22f * std::sin(gaitPhase + 1.1f) + 0.45f * std::sin(wander * 12.f) * flick + 0.6f * std::sin(wander * 26.f) * tailWag;
             axis = up;
             break;
         }
@@ -1618,7 +1690,7 @@ void MicroBehaviour::legIK(std::vector<glm::mat3>& localRot, const std::vector<i
             // (her rise and fall is the legs' own: no bob on top)
             gaitBob = -std::max(footDrop, std::max(turnSink, kSoftKnee * stepping));
         } else
-            gaitBob = gaitLift - std::max(walkDrop * dropFactor(), footDrop);
+            gaitBob = gaitLift - sink; // (it follows footDrop in update())
     }
 
     for (size_t i = 0; i < n; ++i) {
@@ -1805,7 +1877,47 @@ void MicroBehaviour::composeBones(const std::vector<glm::mat3>& localRot)
     // The chain rule itself lives in micro_rig (composeBoneChain) so the app
     // and the offline proof tool cannot diverge: a bone's transform is its
     // parent's composed with its own.
-    composeBoneChain(rig, localRot, boneRot, boneXform);
+    shownRot = localRot;
+    if (fadeLeft > 0.f && fadeFrom.size() == shownRot.size()) {
+        const float in = smoothstep01(1.f - fadeLeft / fadeWhole);
+        for (size_t i = 0; i < shownRot.size(); ++i)
+            shownRot[i] = glm::mat3_cast(glm::slerp(glm::quat_cast(fadeFrom[i]), glm::quat_cast(localRot[i]), in));
+    }
+    composeBoneChain(rig, shownRot, boneRot, boneXform);
+}
+
+float evenGround(const std::function<float(float, float)>& ground, float x, float z)
+{
+    const float here = ground(x, z);
+    if (here <= -1e8f)
+        return here;
+    // the voxels' middles, each weighed by its distance: smooth, whatever steps they make
+    const float cell = 0.1f, reach = 0.27f;
+    const float x0 = (std::floor(x / cell) + 0.5f) * cell, z0 = (std::floor(z / cell) + 0.5f) * cell;
+    float sum = 0.f, weight = 0.f;
+    for (int i = -3; i <= 3; ++i)
+        for (int j = -3; j <= 3; ++j) {
+            const float px = x0 + cell * float(i), pz = z0 + cell * float(j);
+            const float near = 1.f - ((px - x) * (px - x) + (pz - z) * (pz - z)) / (reach * reach);
+            if (near <= 0.f)
+                continue;
+            const float g = ground(px, pz);
+            if (std::abs(g - here) > 0.35f)
+                continue;
+            const float w = near * near;
+            sum += w * g;
+            weight += w;
+        }
+    return weight > 0.f ? sum / weight : here;
+}
+
+float MicroBehaviour::settle(float deficit, float dt, float maxSink, float maxLift)
+{
+    if (rig.legCount <= 2 || std::abs(deficit) > 0.15f) {
+        settleSpeed = 0.f;
+        return std::clamp(deficit, -maxSink, maxLift);
+    }
+    return springStep(deficit, settleSpeed, 9.f, dt);
 }
 
 int MicroBehaviour::hoofTips(std::vector<glm::vec3>& restOut,

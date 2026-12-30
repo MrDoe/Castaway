@@ -174,6 +174,7 @@ struct MicroRig {
     // Bones that all stand by themselves, placed one by one by the program (a
     // bag and its strap): no gait, but the graphics card keeps its bones.
     bool loose = false;
+    bool swims = false; // a sea animal: its joints' names say how it moves (swim_pose.hpp)
     NeckPivots neck;
 
     bool valid() const { return !bones.empty(); }

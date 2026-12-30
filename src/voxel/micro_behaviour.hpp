@@ -38,7 +38,8 @@ struct MicroBehaviour {
     // windmill rotor); a soarer circles in the air, flapping now and then.
     // A hinge is a door: it turns about an upright axis between shut and open
     // when told to, and otherwise stays where it is.
-    enum class Kind { Grazer, Spin, Soar, Hinge, Swim };
+    // What stands does nothing at all: it is there to be put somewhere (standAt).
+    enum class Kind { Grazer, Spin, Soar, Hinge, Swim, Stand };
     Kind kind = Kind::Grazer;
     glm::vec3 spinAxis { 0.f, 0.f, 1.f };
     float turnRate = 0.f;   // Spin: radians per second
@@ -46,6 +47,7 @@ struct MicroBehaviour {
     float bobAmp = 0.f;     // Swim: how far it rises and sinks about its depth (m)
     float startAngle = 0.f; // Soar: where on the circle it starts (rad)
     float angle = 0.f;      // Spin / Soar: the current turn (rad)
+    float swimUp = 0.f;     // Swim: how far it has risen over the ground in its way (m; the App sees that)
     float airTime = 0.f;    // Spin / Soar: seconds in motion
 
     std::string group;              // Hinge: leaves of one group move together
@@ -55,6 +57,13 @@ struct MicroBehaviour {
     float swing = 0.f;              // Hinge: 0 shut .. 1 open
     bool open = false;              // Hinge: where it is heading
     float shake = 0.f;              // Hinge: s it still rattles in its frame
+
+    // Hinge / Stand: put up somewhere else than where the layer lies (a hut built in play).
+    // `from` of the layer's place comes to `to`, turned by `yaw` (rad) about the upright axis.
+    void standAt(glm::vec3 from, glm::vec3 to, float yaw);
+    glm::mat3 stoodTurn { 1.f };
+    glm::vec3 stoodMove { 0.f };    // of the pivot
+    glm::vec3 stood(glm::vec3 p) const { return pivot + stoodTurn * (p - pivot) + stoodMove; }
 
     float scale = 1.f;         // the layer's: a clip's way of the body grows with the figure
     bool rigid = false;        // no skeleton: the body moves as one piece
@@ -102,6 +111,15 @@ struct MicroBehaviour {
     // short and looks; after a while it loses interest for a good while.
     bool curious = false;
     bool approaching = false; // walking over to him
+    bool tame = false;        // it knows him: it does not run from him, nor when the others do
+    float lureRange = 10.f;   // m; from how far
+    glm::vec2 lureWay { 0.f }; // where to go for it, seen from the animal (m); 0: straight to him
+    float roundYaw = 0.f, roundLeft = 0.f; // round something in its way: that way first, for so long (s)
+    int kin[2] = { -1, -1 };   // micro worlds that never bar its way: its young, or its mother at her flank; who milks it
+    float tailWag = 0.f;       // 0..1: its tail goes to and fro without a rest
+    bool slim = false;         // it squeezes between trunks, no wider than its flanks
+    float lurePace = 1.f;     // times its walk, by how far off he is
+    bool lured = false;       // he holds what it likes: it comes to him, and briskly
     float approachYaw = 0.f;
     float interestLeft = 0.f; // seconds it still finds him interesting
     float boredLeft = 0.f;    // seconds before it may come over again
@@ -207,6 +225,11 @@ struct MicroBehaviour {
     // rigid flat body can only touch a slope with its highest hoof — every
     // downhill hoof hovers by the slope's drop across the stance.
     std::function<float(float, float)> groundAt;
+    // An animal's body follows the ground like a weight on a spring: `deficit` is how much
+    // higher (or lower) its hooves should be now. Returns by how much offset.y moves in dt.
+    // Far off (just put down, a dug hole) it goes there at the old steady pace.
+    float settle(float deficit, float dt, float maxSink, float maxLift);
+    float settleSpeed = 0.f, pitchSpeed = 0.f, rollSpeed = 0.f; // m/s, rad/s
     float slopePitch = 0.f, slopeRoll = 0.f;
     float slopePitchTarget = 0.f, slopeRollTarget = 0.f;
     // The body's lean INTO a turn (a roll about the forward axis, radians),
@@ -215,6 +238,9 @@ struct MicroBehaviour {
     float turnLean = 0.f;
     // Scratch for the clip sample, so playback does not allocate each frame.
     std::vector<glm::mat3> clipLocalRot;
+    std::vector<glm::mat3> shownRot; // the bones' turns as composeBones last had them
+    std::vector<glm::mat3> fadeFrom; // the same before changeClip,
+    float fadeLeft = 0.f, fadeWhole = 0.f; // and how long that still shows (s)
 
     // The runtime state.
     State state = State::Walk;
@@ -268,6 +294,7 @@ struct MicroBehaviour {
     float footArm = 0.3f;     // mean distance of the feet from the body's middle (m)
     float footGait = 0.f;     // the gait phase legIK last saw
     float footDrop = 0.f;     // m the planted feet need the body lowered (legIK)
+    float sink = 0.f, sinkSpeed = 0.f; // m, m/s: how low an animal's body is now (footDrop, eased)
     float gaitLift = 0.f;     // the gait's own bob (m), before the sink
     // 0..1 eased: the gait clock has stopped (no walk, turn or shuffle), so a
     // foot caught in the air comes down where it stands.
@@ -358,6 +385,7 @@ struct MicroBehaviour {
     // the locomotion stance from the clip's clock: a distance-clocked clip
     // travels, a time-clocked one performs in place.
     void startClip(const MicroClip* c);
+    void changeClip(const MicroClip* c, float seconds); // the same, out of the pose it is in
 
     // Advance a DISTANCE-clocked clip by the displacement the collision
     // response actually accepted. A refused step therefore holds the clip
@@ -460,5 +488,10 @@ struct MicroBehaviour {
     // until the bones have been posed once.
     int hoofTips(std::vector<glm::vec3>& restOut, std::vector<glm::vec3>& posedOut) const;
 };
+
+// The ground an animal walks on at (x, z): `ground` is known in steps of a voxel, and half a
+// step under its middle folded all its legs. This is their mean over a hand's breadth or two;
+// a wall or a drop beside it (more than 0.35 m) and places without ground (-1e9) stay out.
+float evenGround(const std::function<float(float, float)>& ground, float x, float z);
 
 } // namespace vf::voxel

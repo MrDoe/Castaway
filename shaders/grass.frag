@@ -75,7 +75,11 @@ void main()
     // not forced to level 0: a forced base mip is what turns distant grass
     // into per-frame sparkles that TAA then tries to average.
     const vec3 uvLayer = vec3(uv, layer);
-    const float lod = clamp(textureQueryLod(uTexAtlas, uv).x - 0.25, 0.0, 6.0);
+    // Seen from above a card is squeezed along its blades, and the mip for that made one solid green slab
+    // of them. The blades stand side by side: what counts is how fine the picture is across them.
+    const float across = log2(max(length(vec2(dFdx(uv.x), dFdy(uv.x))) * float(textureSize(uTexAtlas, 0).x), 1e-4));
+    const float widest = textureQueryLod(uTexAtlas, uv).x;
+    const float lod = clamp(max(min(across, widest), widest - 2.5) - 0.25, 0.0, 6.0);
     vec4 tex = textureLod(uTexAtlas, uvLayer, lod);
     // From some way off the blades, a few texels wide, read as haze: widen them by
     // about a texel on each side. A transparent texel next to a blade takes the

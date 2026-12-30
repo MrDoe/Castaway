@@ -30,8 +30,11 @@ struct DigPlan {
     std::map<int, int> removed;    // material -> count
     int refused = 0;               // solid cells the spade may not take
 };
+// `rough` (0..0.5): by what share of its radius a stroke reaches further here and
+// less far there. The ground decides where, not the stroke, so that a wall which
+// many strokes have made is as uneven as one.
 DigPlan planDig(const CellQuery& query, glm::ivec3 centre, float diameterM,
-                const std::set<int>& diggable);
+                const std::set<int>& diggable, float rough = 0.f);
 
 // Top terrain cells along both diagonals through `centre`, arms `halfCells`
 // long and `widthCells` wide. Object cells are never marked.

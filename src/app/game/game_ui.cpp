@@ -214,7 +214,8 @@ Icon iconNamed(const std::string& n)
         { "fire", Icon::Fire }, { "note", Icon::Note }, { "cassette", Icon::Cassette },
         { "can", Icon::Can }, { "cog", Icon::Cog }, { "gem", Icon::Gem },
         { "mussel", Icon::Mussel }, { "shell", Icon::Shell }, { "pan", Icon::Pan },
-        { "pot", Icon::Pot }, { "stick", Icon::Stick } };
+        { "pot", Icon::Pot }, { "stick", Icon::Stick }, { "saw", Icon::Saw }, { "bucket", Icon::Bucket },
+        { "hammer", Icon::Hammer }, { "nails", Icon::Nails } };
     for (const auto& e : kNames)
         if (n == e.name)
             return e.icon;
@@ -257,6 +258,28 @@ void icon(ImDrawList* dl, Icon ic, ImVec2 c, float size)
         dl->AddLine(P(-0.72f, 0.9f), P(0.28f, -0.62f), wood, t);
         poly({ P(-0.05f, -0.9f), P(0.6f, -1.0f), P(0.92f, -0.28f), P(0.34f, -0.2f), P(0.18f, -0.55f) }, steel,
              steelDark);
+        break;
+    case Icon::Hammer:
+        dl->AddLine(P(-0.62f, 0.92f), P(0.22f, -0.42f), woodDark, t * 1.7f);
+        dl->AddLine(P(-0.62f, 0.92f), P(0.22f, -0.42f), wood, t * 1.1f);
+        poly({ P(-0.42f, -0.62f), P(-0.12f, -0.98f), P(0.46f, -0.55f), P(0.94f, 0.12f), P(0.42f, -0.02f) }, steel, steelDark);
+        break;
+    case Icon::Nails:
+        for (int k = 0; k < 3; ++k) {
+            const float x = -0.6f + 0.6f * float(k), y = 0.1f * float(k % 2);
+            dl->AddLine(P(x, -0.72f + y), P(x + 0.12f, 0.72f + y), steelDark, t * 1.1f);
+            dl->AddLine(P(x, -0.72f + y), P(x + 0.12f, 0.72f + y), steel, t * 0.6f);
+            dl->AddLine(P(x - 0.2f, -0.70f + y), P(x + 0.2f, -0.74f + y), steel, t * 1.2f);
+        }
+        break;
+    case Icon::Saw:
+        poly({ P(-0.98f, -0.52f), P(-0.8f, -0.66f), P(0.36f, 0.02f), P(0.02f, 0.56f) }, steel, steelDark);
+        for (int k = 0; k < 6; ++k) { // its teeth
+            const float x = -0.86f + 0.16f * float(k), y = -0.36f + 0.17f * float(k);
+            dl->AddTriangleFilled(P(x, y - 0.05f), P(x + 0.15f, y + 0.11f), P(x + 0.0f, y + 0.16f), steelDark);
+        }
+        dl->AddCircle(P(0.52f, 0.5f), s * 0.33f, woodDark, 0, t * 2.4f);
+        dl->AddCircle(P(0.52f, 0.5f), s * 0.33f, wood, 0, t * 1.5f);
         break;
     case Icon::Torch:
         dl->AddLine(P(-0.45f, 0.95f), P(0.05f, -0.2f), woodDark, t * 1.7f);
@@ -362,6 +385,15 @@ void icon(ImDrawList* dl, Icon ic, ImVec2 c, float size)
              IM_COL32(58, 60, 68, 255), outline);
         dl->AddLine(P(-0.74f, -0.24f), P(0.74f, -0.24f), IM_COL32(92, 96, 108, 255), t * 1.6f);
         dl->AddBezierQuadratic(P(-0.56f, 0.12f), P(-0.60f, 0.44f), P(-0.36f, 0.64f), IM_COL32(150, 156, 170, 200), t * 0.7f);
+        break;
+    case Icon::Bucket:
+        dl->AddBezierQuadratic(P(-0.70f, -0.28f), P(0.f, -1.60f), P(0.70f, -0.28f), outline, t * 1.6f);
+        dl->AddBezierQuadratic(P(-0.70f, -0.28f), P(0.f, -1.60f), P(0.70f, -0.28f), IM_COL32(120, 126, 140, 255), t * 0.8f);
+        poly({ P(-0.74f, -0.28f), P(0.74f, -0.28f), P(0.52f, 0.90f), P(-0.52f, 0.90f) }, wood, outline);
+        for (const float x : { -0.36f, 0.f, 0.36f })
+            dl->AddLine(P(x * 1.04f, -0.24f), P(x * 0.76f, 0.86f), woodDark, t * 0.5f);
+        dl->AddLine(P(-0.70f, -0.02f), P(0.70f, -0.02f), steelDark, t * 1.1f);
+        dl->AddLine(P(-0.59f, 0.58f), P(0.59f, 0.58f), steelDark, t * 1.1f);
         break;
     case Icon::Stick:
         dl->AddLine(P(-0.82f, 0.84f), P(0.80f, -0.80f), outline, t * 2.8f);

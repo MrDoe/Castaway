@@ -415,6 +415,8 @@ void main()
             discard; // a cave's pool: its floor has the water over it (poolOver)
         float wa = 1.0;
         col = shadeWaterSplat(pw, rd, ro, tW, wa);
+        if (wa < 0.02)
+            discard; // (unseen, it still took the ground's place for the passes after this: a black spot)
         // Planar water carries no material albedo — the reflection and
         // absorption march IS its appearance, and the bed is not its surface.
         // Report albedo 0 and put the composite in the lighting lane; the
@@ -478,12 +480,14 @@ void main()
         const vec2 figure = PASS_MODE == 5 ? vec2(1.0) : figureShade(q, nShade);
         shB *= figure.x;
         if (PASS_MODE != 5 && shB > 0.0)
-            shB *= sunMapVis(q, n, 0.0);
+            shB = min(shB, mix(kShadeSun, 1.0, sunMapVis(q, n, 0.0))); // (as deep as a tree's, like the grass on it)
         // (seen from in a cave, all that bears its picture is its wall, however thin the ground over it)
         const bool caveWall = (gRenderFlags & 262144) != 0 && vTex > 0.5 && !gUnderwater;
         // (the rocks of the shore are objects: where the way in goes through them, they are its wall too)
         const float under = surfelIsObject(vMat.w) ? landOver(q) : caveWall ? 1.0 : buried(q);
         gUnder = under;
+        if (PASS_MODE != 5 && !surfelIsObject(vMat.w) && !caveWall && dot(n, kSunDir) > 0.02)
+            shB = max(shB, kShadeSun * figure.x); // (open ground, in the shade of a tree or a house)
         shB *= 1.0 - under;
         vec3 bentB = normalize(vShade.xyz);
         vec3 albEff = alb;  // the albedo shadeSurfel actually shaded with
@@ -581,7 +585,8 @@ void main()
     // From in a cave nothing of the open is seen but through a hole: where a look along the floor slips
     // between two disks, it came out under the meadow, and the floor had a bright green slit.
     // (Nor is what stands in the ground beside it, the white foot of the lighthouse.)
-    const bool beyond = vTex < 0.5 ? buried(q) < 0.5 : (gRenderFlags & 262144) != 0 && !gUnderwater && surfelIsObject(vMat.w);
+    // (a steep wall of earth or rock is no meadow: the sides of a dug way out)
+    const bool beyond = vTex < 0.5 ? normalize(vN).y > 0.5 && buried(q) < 0.5 && !(buried(ro) > 0.5 && staysUnder(ro, q)) : (gRenderFlags & 262144) != 0 && !gUnderwater && surfelIsObject(vMat.w);
     if (PASS_MODE != 5 && !isWater && beyond && buried(ro) > 0.5 && seaFloor != kPoolMark && !seesOut(ro, rd)) {
         col = caveSlit(ro, rd);
         gAlbedo = vec3(0.0);

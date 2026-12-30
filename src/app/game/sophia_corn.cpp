@@ -57,7 +57,7 @@ void App::sophiaCobHands(vf::voxel::MicroBehaviour& b, float dt)
     if (m.cob < 0.f)
         return;
     glm::vec3 lips;
-    if (g.staging || sophiaLying() || sophiaSwimming() || !sophiaMouthAt(lips) || m.cob >= kEnd + kDown) {
+    if (g.staging || sophiaLying() || sophiaInWater() || !sophiaMouthAt(lips) || m.cob >= kEnd + kDown) {
         m.cob = -1.f;
         return;
     }

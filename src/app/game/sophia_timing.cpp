@@ -27,6 +27,8 @@ float App::sophiaRoll() { return float(uint32_t(m_game.rng()) >> 8) / 16777216.f
 
 bool App::sophiaMaySpeak() const
 {
+    if (sophiaLesson()) // (the lesson has its own words)
+        return false;
     return !sophiaPaced() || vf::game::ownVoiceMay(m_game.data.sophiaTiming, m_game.mind.ownVoice);
 }
 

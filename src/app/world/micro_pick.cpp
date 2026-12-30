@@ -92,7 +92,7 @@ App::pickMicroObjects(const std::vector<vf::voxel::MicroOccluder>& occ, glm::vec
 // Is an animal (a micro object that walks, scuttles or flies) on the ray within
 // maxDist? Found by the object's own behaviour, not by its name.
 
-bool App::animalOnRay(glm::vec3 ro, glm::vec3 rd, float maxDist) const
+int App::animalUnder(glm::vec3 ro, glm::vec3 rd, float maxDist, glm::vec3* at) const
 {
     using Kind = vf::voxel::MicroBehaviour::Kind;
     for (size_t i = 0; i < m_microOccluders.size() && i < m_microBehaviours.size(); ++i) {
@@ -119,10 +119,13 @@ bool App::animalOnRay(glm::vec3 ro, glm::vec3 rd, float maxDist) const
             continue;
         const vf::voxel::MicroPick p =
             vf::voxel::pickMicroField(*o.field, o.worldOffset, lro, lrd);
-        if (p.hit && p.dist <= maxDist)
-            return true;
+        if (p.hit && p.dist <= maxDist) {
+            if (at)
+                *at = ro + rd * p.dist;
+            return int(i);
+        }
     }
-    return false;
+    return -1;
 }
 
 float App::figureOnRay(const std::string& file, glm::vec3 ro, glm::vec3 rd) const

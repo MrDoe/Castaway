@@ -102,8 +102,19 @@ bool boxBlocked(const vf::voxel::SolidTest& solid, glm::vec3 feet, float radius,
 }
 
 bool Player::unstick(const vf::voxel::SolidTest& solid, const PlayerParams& p,
-                     float maxRise)
+                     float maxRise, bool mayDuck)
 {
+    if (mayDuck && boxBlocked(solid, pos, p.radius, p.height)) {
+        for (float h = p.height; h >= p.duckHeight - 1e-3f; h -= 0.1f)
+            for (const bool side : { false, true })
+                if (!boxBlocked(solid, pos, side ? p.duckRadius : p.radius, h)) {
+                    low = p.height - h, narrow = side;
+                    vel = glm::vec3(0.f);
+                    settleView();
+                    return true;
+                }
+    }
+    low = 0.f, narrow = false;
     const auto free = [&](const glm::vec3& q) {
         if (boxBlocked(solid, q, p.radius, p.height))
             return false;
@@ -187,9 +198,48 @@ bool Player::stepClimb(const vf::voxel::SolidTest& solid, const std::vector<Clim
     return true;
 }
 
-void Player::step(const vf::voxel::SolidTest& solid, const PlayerInput& in,
-                  const PlayerParams& p, float dt)
+// The move he can make only by making himself smaller: as little as it takes.
+bool Player::duck(const vf::voxel::SolidTest& solid, int axis, float d, const PlayerParams& p, bool mayStep)
 {
+    const auto moves = [&](float height, float radius) {
+        PlayerParams q = p;
+        q.height = height, q.radius = radius, q.stepHeight = p.duckStep;
+        return tryAxis(solid, pos, axis, d, q) || (mayStep && tryStepUp(solid, pos, axis, d, q));
+    };
+    const glm::vec3 was = pos;
+    const float side = std::min(p.radius, p.duckRadius);
+    if (!moves(p.duckHeight, side))
+        return false; // (a wall)
+    pos = was;
+    for (float h = p.height - low; h > p.duckHeight; h -= 0.1f)
+        for (const bool thin : { false, true })
+            if ((thin || !narrow) && moves(h, thin ? side : p.radius)) {
+                low = p.height - h, narrow = thin;
+                return true;
+            }
+    if (!narrow && moves(p.duckHeight, p.radius))
+        low = p.height - p.duckHeight;
+    else {
+        moves(p.duckHeight, side);
+        low = p.height - p.duckHeight, narrow = true;
+    }
+    return true;
+}
+
+// Up again as soon as there is room.
+void Player::straighten(const vf::voxel::SolidTest& solid, const PlayerParams& p)
+{
+    if (narrow && !boxBlocked(solid, pos, p.radius, p.height - low))
+        narrow = false;
+    const float to = std::max(0.f, low - kSubStep);
+    if (low > 0.f && !boxBlocked(solid, pos, body(p).radius, p.height - to))
+        low = to;
+}
+
+void Player::step(const vf::voxel::SolidTest& solid, const PlayerInput& in,
+                  const PlayerParams& upright, float dt)
+{
+    PlayerParams p = upright;
     landed = false;
     jumped = false;
     float left = std::clamp(dt, 0.f, kMaxStep);
@@ -215,6 +265,9 @@ void Player::step(const vf::voxel::SolidTest& solid, const PlayerInput& in,
                                          std::abs(vel.y) + p.gravity / 60.f, 1.f });
         const float h = std::min({ left, kSubStep / fastest, 1.f / 120.f });
         left -= h;
+        if (low > 0.f || narrow)
+            straighten(solid, upright);
+        p = body(upright);
 
         // holding jump in a deep pit climbs its side until the feet are over
         // the rim, so that no hole can hold the player
@@ -284,6 +337,10 @@ void Player::step(const vf::voxel::SolidTest& solid, const PlayerInput& in,
                 continue;
             if ((onGround || inWater) && tryStepUp(solid, pos, axis, d, p))
                 continue;
+            if (in.mayDuck && duck(solid, axis, d, upright, onGround || inWater)) {
+                p = body(upright);
+                continue;
+            }
             vel[axis] = 0.f;
         }
         if (onGround && !inWater)
@@ -326,6 +383,7 @@ void Player::step(const vf::voxel::SolidTest& solid, const PlayerInput& in,
         // eye where it was and let a critically damped spring bring it along.
         if (stood && onGround && !jumped && std::abs(pos.y - before.y) > 0.005f)
             lift -= pos.y - before.y;
+        stoop += (std::max(low, in.kneel) - stoop) * std::min(1.f, h * (low > 0.f ? 14.f : 6.f));
         const float w = kViewStiffness *
                         std::max(kViewSlowest, glm::length(glm::vec2(vel.x, vel.z)));
         liftSpeed += (-w * w * lift - 2.f * w * liftSpeed) * h;

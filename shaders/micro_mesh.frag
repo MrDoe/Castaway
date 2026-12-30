@@ -95,7 +95,7 @@ void main()
     const vec3 p = vWorld;
     const vec3 rd = normalize(p - ro);
     gUnderwater = ((gRenderFlags & 8) != 0) && seaAt(ro);
-    if ((gUnderwater && p.y > kWaterLevel - 0.004) || outOfCave(p, ro))
+    if ((gUnderwater && p.y > kWaterLevel - 0.004) || underFarSea(ro, p) || outOfCave(p, ro))
         discard; // above the sea, seen from in it: the surface is in front (splat.frag)
 
     // THE WORLD/MICRO BOUNDARY is the same distance comparison the traced path

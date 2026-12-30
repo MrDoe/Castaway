@@ -108,7 +108,7 @@ void App::sophiaHoldTool()
                         m.fistWant = a.gripHand;
     int slot = 0;
     for (const vf::game::SophActionDef& a : m_game.data.sophiaActions)
-        for (const std::string* what : { &a.tool, &a.carry, &a.load }) {
+        for (const std::string* what : sophiaThings(a)) {
             const std::string& file = *what;
             const bool back = what == &a.carry, load = what == &a.load;
             if (file.empty())
@@ -123,6 +123,34 @@ void App::sophiaHoldTool()
                 if (o.layerFile != file || base.x > -40.f ||
                     std::abs(base.z - z) > 0.5f * kSophiaSlot)
                     continue;
+                if (what == &a.offers) { // held out to an animal (milking.cpp)
+                    glm::vec3 at;
+                    glm::mat3 turn(1.f);
+                    const bool now = m.order == a.id && milkCarrotAt(a, at, turn);
+                    m_microSvoPass.setWorldAnimation(i, now ? at - base : glm::vec3(0.f), turn, base, now);
+                    if (now && m_game.milking.offersLeft) {
+                        m.fistLeft = a.gripLeft;
+                        m.leftWant = 1.f;
+                    } else if (now) {
+                        m.fistWant = a.gripHand;
+                    }
+                    continue;
+                }
+                if (what != &a.tool && !back && !load) { // stands beside her while she works
+                    const size_t k = size_t(what - a.stands.data());
+                    glm::vec3 foot;
+                    glm::mat3 turn;
+                    constexpr float kFull = 18.f; // turns of her hands (milking.cpp)
+                    const bool now = m.order == a.id && milkBucketAt(foot, turn) &&
+                                     std::min(size_t(float(a.stands.size()) * m_game.milking.turn / kFull), a.stands.size() - 1) == k;
+                    m_microSvoPass.setWorldAnimation(i, now ? foot - base : glm::vec3(0.f), now ? turn : glm::mat3(1.f), base, now);
+                    if (now) {
+                        m.fistWant = a.gripHand; // round what she works at
+                        m.fistLeft = a.gripLeft;
+                        m.leftWant = 1.f;
+                    }
+                    continue;
+                }
                 // what she takes out of her bag, while she holds it up
                 const vf::game::SophBagDef& pouch = m_game.data.sophiaBag;
                 const bool outOfBag = !back && m.bag.found && m.bag.clip >= pouch.brushFrom &&
@@ -133,7 +161,8 @@ void App::sophiaHoldTool()
                                    : !back && !a.uses.empty() ? m.holds == a.uses && (m.order == a.id || m.holdsHis)
                                    : outOfBag || (m.order == a.id && m.bag.clip < 0.f &&
                                   (m.phase == SophiaMind::Phase::Returning) == back &&
-                                  (back || !a.toolThere || m.phase == SophiaMind::Phase::Working) &&
+                                  (back || (a.stands.empty() ? !a.toolThere || m.phase == SophiaMind::Phase::Working
+                                                             : m.phase == SophiaMind::Phase::Going)) &&
                                   // (no bottle found yet: she drinks out of her hands)
                                   (!a.eases.count("thirsty") || m_game.state.bottleHers()) &&
                                   // (what is hers she keeps in her hand until she is with him)
@@ -145,7 +174,9 @@ void App::sophiaHoldTool()
                     continue;
                 }
                 if (load) { // under her left arm
-                    const glm::mat4 M = sophiaLoadAt(b);
+                    glm::mat4 M = sophiaLoadAt(b);
+                    if (const auto box = m_glbBoxes.find(int(i)); box != m_glbBoxes.end()) // (a long one by its middle)
+                        M[3] -= M[1] * std::max(0.f, 0.45f * (box->second.second.y - 0.32f));
                     m_microSvoPass.setWorldAnimation(i, glm::vec3(M[3]) - base, glm::mat3(M), base, true);
                     continue;
                 }
@@ -156,6 +187,8 @@ void App::sophiaHoldTool()
                               b.boneXform[size_t(arm)]);
                 glm::mat3 R = b.renderRot(); // carried: upright, turned with her
                 glm::vec3 grip(0.f, 0.06f, 0.f);
+                if (const auto box = m_glbBoxes.find(int(i)); !a.stands.empty() && box != m_glbBoxes.end())
+                    grip.y = box->second.second.y - 0.012f; // by its handle
                 if (!back && a.clip == "chop") {
                     glm::vec3 haft = swing * glm::normalize(glm::vec3(0.f, 0.25f, 1.f));
                     glm::vec3 side = swing * glm::vec3(1.f, 0.f, 0.f);
@@ -258,12 +291,12 @@ void App::gameAdvanceBreath(float dt)
         g.state.flags.insert(flag);
         gameSay(event, 0.f);
     };
-    const float eye = g.player.pos.y + g.data.player.eye;
+    const float eye = g.player.pos.y + g.data.player.eye - g.player.stoop;
     const bool under = g.player.inWater && eye < g.data.player.waterLevel - 0.08f;
     if (g.player.inWater && g.player.pos.y < g.data.player.waterLevel - 1.0f)
         first("swim_first");
     if (under) {
-        first("dive_first");
+        sophiaLesson() ? void() : first("dive_first"); // (in a lesson the lesson speaks)
         g.underTime += dt;
         g.air = std::max(0.f, g.air - dt / d.airSeconds);
         if (g.air < 0.3f)
@@ -430,7 +463,7 @@ void App::gameFootsteps(bool moving, bool run, float walkedBefore, float dt)
     if (pl.landed)
         g.audio.play("land");
     const float level = g.data.player.waterLevel;
-    const bool under = pl.inWater && pl.pos.y + g.data.player.eye < level - 0.08f;
+    const bool under = pl.inWater && pl.pos.y + g.data.player.eye - pl.stoop < level - 0.08f;
     const bool swims = pl.inWater && pl.pos.y < level - 1.0f; // out of his depth
     if (pl.inWater != g.wasInWater) {
         g.audio.play(swims ? "dive" : "step_water"); // (in at a jump, or on foot)
@@ -748,6 +781,8 @@ bool App::gameMenu(const std::string& action)
         gameDrink();
     } else if (action == "eat" && at == GameScreen::Inventory) {
         gameEat();
+    } else if (action.rfind("bite ", 0) == 0 && at == GameScreen::Inventory) {
+        gameBite(action.substr(5));
     } else if (action == "torch" && at == GameScreen::Inventory) {
         gameToggleTorch();
     } else if (action == "towels" && at == GameScreen::Inventory) {
@@ -954,12 +989,20 @@ void App::sophiaWorkTick(float dt)
         }
         if (!g.sophiaPendingLine.empty()) {
             g.audio.mixer()->hush();
-            gameSpeak(g.sophiaPendingLine);
+            if (g.sophiaPendingLine.front() == '\'') // (words of hers, not the name of a recording)
+                sophiaUtter(g.sophiaPendingLine, "glad");
+            else
+                gameSpeak(g.sophiaPendingLine);
         }
         if (!g.sophiaPendingMsg.empty())
             gameMessage(g.sophiaPendingMsg);
         if (g.sophiaPendingWater)
             gameRainLow();
+        if (g.sophiaPendingMilk) {
+            g.state.drinkMilk(g.data.animals);
+            g.audio.play("drink");
+            gameMessage(g.data.animals.milked);
+        }
         sophiaNoteEvent("you handed her work over");
         g.sophiaPendingLine.clear();
         g.sophiaPendingMsg.clear();
@@ -967,6 +1010,7 @@ void App::sophiaWorkTick(float dt)
         g.sophiaPendingWood = 0;
         g.sophiaPendingWater = false;
         g.sophiaPendingStones = 0;
+        g.sophiaPendingMilk = false;
         gameSave();
         spdlog::info("game: sophia delivered her work");
         return;
@@ -1078,7 +1122,6 @@ void App::gameBedAfter()
     if (m_sophiaMicro >= 0 && m_sophiaMicro < int(m_microBehaviours.size())) {
         if (night && tired) { // he is up, she is not yet
             g.state.flags.insert("bed:together"); // (the cover: hers alone now)
-            g.state.flags.insert("bed:naked"); // (they spent the night side by side)
             sophiaLiesIn();
             g.herNightWithHim = true;
         } else {
@@ -1125,7 +1168,6 @@ void App::gameUseBed()
         g.stagingLayerFile = m_microOccluders[size_t(m_sophiaMicro)].layerFile;
         g.stagingBehaviour = m_sophiaMicro;
         g.state.flags.insert("bed:together");
-        g.state.flags.insert("bed:naked"); // in love, side by side: the shared-bed look
         m_microBehaviours[size_t(m_sophiaMicro)].followGround = false;
         spdlog::info("game: bed staging {} s", g.stagingLen);
         return;
@@ -1430,6 +1472,8 @@ void App::updateGame(float dt)
         in.mayClimb = !g.state.weak();
         if (g.nutT >= 0.f || g.roastT >= 0.f)
             in.move = glm::vec2(0.f, g.offerT >= 0.f && g.offerWalk ? 0.45f : 0.f); // (a step to her with the cob)
+        if (g.care.t >= 0.f) // down to the animal and close up to it (animals_care.cpp)
+            in.kneel = kKneel, in.move = glm::vec2(0.f, g.care.walk ? 0.4f : 0.f);
         const float walkedBefore = g.player.walked;
         gameLieTick(dt);
         if (g.sitting) {
@@ -1451,13 +1495,14 @@ void App::updateGame(float dt)
             }
         }
         followSea(g.player.pos);
+        in.mayDuck = dugRound(g.player.pos);
         const vf::voxel::SolidTest solid = gameSolid(g.player.pos);
         // geometry can arrive around the body (a layer hot-reload): lift it out
         // (not off his seat: the dinghy's tubes stand round him there)
         if (!g.player.onTrunk && !g.sitting &&
-            vf::game::boxBlocked(solid, g.player.pos, g.data.player.radius,
-                                 g.data.player.height))
-            g.player.unstick(solid, g.data.player);
+            vf::game::boxBlocked(solid, g.player.pos, g.player.body(g.data.player).radius,
+                                 g.player.body(g.data.player).height))
+            g.player.unstick(solid, g.data.player, 12.f, in.mayDuck);
         if (!g.sitting && !g.chatting &&
             !g.player.stepClimb(solid, g.data.climbables, in, g.data.player, dt))
             g.player.step(solid, in, g.data.player, dt);
@@ -1468,8 +1513,10 @@ void App::updateGame(float dt)
             spdlog::warn("game: fell out of the world - back to the start");
             gameReturnToStart();
         }
-        if (!m_args.camSet)
+        if (!m_args.camSet) {
             m_camera.pos = g.player.eyePos(g.data.player);
+            m_camera.pos.y += gameSwellLift();
+        }
         if (gameLies())
             gameLieView(dt);
         else if (g.sitting) {
@@ -1655,7 +1702,16 @@ void App::updateGame(float dt)
             g.hint.clear();
             g.prompt = g.armHold && gameMayChat() ? "Talk to her" : "";
         }
-        if (useEdge && !g.staging)
+        // under water: her sign asks him whether all is well
+        const bool answers = !g.staging && gameHeadUnder() && vf::game::signTakesUse(g.mind.signs, !g.prompt.empty() || !g.hint.empty());
+        if (answers)
+            g.prompt = g.data.sophiaDive.answer;
+        const bool lesson = gameLessonKeys(useEdge);
+        if (useEdge && lesson)
+            ;
+        else if (useEdge && answers)
+            g.mind.signAnswer = true;
+        else if (useEdge && !g.staging)
             gameUse();
         else if (useEdge && g.armHold)
             gameChatOpen();
@@ -1690,6 +1746,9 @@ void App::updateGame(float dt)
         g.goalWatch.tick(g.state.objectiveIndex(g.data), dt);
         g.digCooldown -= dt;
         playerNutTick(dt, keys);
+        gameWoodTick(dt);
+        gameAnimalsTick(dt, glm::length(keys.move) > 0.1f);
+        gameWaterRings(dt);
         playerRoastTick(dt, keys);
         if (keys.dig && g.digCooldown <= 0.0f && !g.reloadPending && !g.staging) {
             gameDig();
@@ -1737,6 +1796,7 @@ void App::updateGame(float dt)
         }
     }
     gameSyncProps();
+    gameStandOuthouse();
     gameSyncPower();
     gameSyncVariants();
     gameUpdateHeld(dt);
@@ -1769,6 +1829,18 @@ void App::updateGame(float dt)
     // (glb_mesh.frag: a hemi strength over 1.5 lights the whole model so)
     if (const vf::game::InteractDef* bed = g.data.interactable("bed")) {
         const bool lying = sophiaLying();
+        // (her head and her lower shoulder keep the light off what they lie on)
+        glm::vec4 head(0.f), shoulder(0.f);
+        if (lying && m_sophiaMicro >= 0 && m_sophiaMicro < int(m_microBehaviours.size())) {
+            const vf::voxel::MicroBehaviour& her = m_microBehaviours[size_t(m_sophiaMicro)];
+            for (size_t k = 0; k < her.rig.bones.size() && k < her.boneRot.size() && k < her.boneXform.size(); ++k) {
+                const vf::voxel::MicroBone& q = her.rig.bones[k];
+                if (q.name == "head")
+                    head = glm::vec4(her.toWorld(her.boneRot[k] * glm::mix(q.a, q.b, 0.5f) + her.boneXform[k]), 0.115f);
+            }
+            const glm::vec3 l = sophiaBoneWorld(her, "upperarm_l"), r = sophiaBoneWorld(her, "upperarm_r");
+            shoulder = glm::vec4(l.y < r.y ? l : r, 0.10f);
+        }
         for (size_t i = 0; i < m_microOccluders.size(); ++i) {
             if (int(i) == m_sophiaMicro)
                 continue;
@@ -1776,7 +1848,11 @@ void App::updateGame(float dt)
             const glm::vec2 c(0.5f * (o.aabbMin.x + o.aabbMax.x), 0.5f * (o.aabbMin.z + o.aabbMax.z));
             if (glm::distance(c, glm::vec2(bed->pos.x, bed->pos.z)) < 1.5f && o.layerFile.size() > 4 &&
                 o.layerFile.compare(o.layerFile.size() - 4, 4, ".glb") == 0)
+            {
                 m_microSvoPass.setFaceHemi(i, lying ? glm::vec3(0.f, 2.f, 0.f) : glm::vec3(0.f));
+                m_microSvoPass.setFaceWind(i, head);
+                m_microSvoPass.setHairSwing(i, shoulder);
+            }
         }
     }
     // VF_STAGE_OBSERVE="RIGHT UP AHEAD" (m, in her head's frame): pictures of a
@@ -1858,6 +1934,7 @@ void App::stopGameWorkers()
     // is over and take the voice server away from them first.
     m_game.mind.quit = true;
     m_game.ttsStop = true;
+    m_game.embedServer.over = true;
     {
         std::lock_guard<std::mutex> lk(m_game.chatMtx);
         ++m_game.chatGen;
@@ -1869,6 +1946,7 @@ void App::stopGameWorkers()
         m_game.chatAskThread.join();
     sophiaVoiceStop();
     sophiaMindStop();
+    embedStop();
     gameChatStopTtsServer(); // one a worker started meanwhile
     sophiaForgetVoices();
 }

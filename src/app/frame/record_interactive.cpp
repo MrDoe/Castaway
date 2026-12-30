@@ -200,6 +200,8 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
                        float(m_offscreen.extent.width), float(m_offscreen.extent.height));
     push.b = glm::vec4(m_pushB.x, m_pushB.y, m_pushB.z, float(m_frameIdx % 1024));
     push.sunDir = m_sunDir;
+    if (m_game.active) // (w: the storm's cloud, common_base.glsl)
+        push.sunDir.w = m_game.state.stormLeft(m_game.data.storm);
     // Bit 15 = "TAA card-position write": the fur/grass/leaf composite emits
     // its TAA-only position target only under this bit, so headless and TAA-off
     // frames keep their exact old cost and output.
@@ -428,9 +430,9 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
         di3.pMemoryBarriers = &mb3;
         vkCmdPipelineBarrier2(fr.cmd, &di3);
     }
-    // her hair's edge, over the fur and foliage cards drawn behind it
+    // smoke and her hair's edge, over the fur and foliage cards drawn behind them
     if (!m_microSvoPass.empty())
-        m_microSvoPass.recordHairEdge(fr.cmd, push);
+        m_microSvoPass.recordOverCards(fr.cmd, push);
     // post pass reads HDR/G-buffer, writes LDR offscreen ---------------
     vf::transitionImage(fr.cmd, m_offscreen.img, VK_IMAGE_ASPECT_COLOR_BIT,
                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
@@ -439,6 +441,7 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
                         VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
     // See record_headless.cpp: one flag chooses the order, and post.comp's input
     // is uHdr, so the linear path is a reorder rather than a second pipeline.
+    feedHaze();
     if (m_linearFx) {
         // photorealism on the linear HDR target, then the tone map
         recordPhotorealism(fr.cmd, push, true);

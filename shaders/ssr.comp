@@ -51,6 +51,9 @@ vec3 skyColor(vec3 d)
     vec3 col = base * (0.82 + 0.30 * clamp(Y * 0.08, 0.0, 1.5));
     col += vec3(1.0, 0.95, 0.84) * 1.35 * 0.55 * pow(cosGamma, 1150.0) * clamp(Y * 0.15, 0.0, 2.0);
     col += vec3(1.0, 0.85, 0.6) * 0.48 * pow(cosGamma, 6.0) * clamp(Y * 0.06, 0.2, 1.2);
+    // under a storm's cloud, as stormGrey() in common_base.glsl
+    col = mix(col, min(dot(col, vec3(0.3, 0.55, 0.15)), 1.1) * vec3(0.56, 0.60, 0.67),
+              0.85 * clamp(pc.sunDir.w, 0.0, 1.0));
     // Dusk and night, as sunDaylight() and applyNight() in common_base.glsl do
     // them (both are exactly neutral by day). Without this a reflection after
     // sunset shows a noon sky and dry ground reads as a mirror.

@@ -76,6 +76,25 @@ Grip digStroke(float t)
                   { { 0.14f, -0.20f, 0.47f }, { -0.17f, -0.34f, 0.92f }, 0.16f, 0.42f });
 }
 
+// the saw, held by the bar of its grip, the blade ahead of the hand and turned in towards the
+// middle, so that one sees its flat: pushed and drawn along the cut without a stop
+constexpr float kSawTurn = 0.4f;
+const Grip kSawCarry { { 0.25f, -0.26f, 0.46f }, { -0.05f, 0.99f, -0.12f }, 0.5f, 0.5f };
+Grip sawStroke(float t)
+{
+    const float k = t < 0.f || t >= 1.f ? 0.f : 0.5f - 0.5f * std::cos(6.2831853f * t);
+    const glm::vec3 blade(-0.39f, -0.33f, 0.86f);
+    return { glm::vec3(0.23f, -0.11f, 0.38f) + blade * (0.22f * k), glm::normalize(glm::vec3(-0.06f, 0.93f, 0.36f)), 0.5f, 0.5f };
+}
+
+// the hammer, in the right hand alone, down on a nail
+Grip hammerStroke(float t)
+{
+    return stroke(t, { { 0.20f, -0.20f, 0.47f }, { -0.06f, 0.45f, 0.89f }, 0.24f, 0.24f },
+                  { { 0.24f, -0.02f, 0.40f }, { 0.02f, 0.93f, -0.36f }, 0.24f, 0.24f },
+                  { { 0.17f, -0.25f, 0.52f }, { -0.10f, -0.04f, 0.99f }, 0.24f, 0.24f });
+}
+
 // one hand, from the right, onto what the other holds
 Grip nutStroke(float t)
 {
@@ -147,7 +166,8 @@ void App::playerHands(float dt)
     for (const vf::game::ItemDef& item : g.data.items) {
         const bool picks = std::find(item.grants.begin(), item.grants.end(), "pick") !=
                            item.grants.end();
-        if (g.nutT >= 0.f ? picks
+        if (g.nailing.on() ? item.id == g.data.outhouse.hammer
+            : g.nutT >= 0.f ? picks
                           : (item.id == g.state.equipped && !item.tool.empty() &&
                              g.state.heldTool(g.data) == item.tool))
             tool = &item;
@@ -157,7 +177,7 @@ void App::playerHands(float dt)
         tool = nullptr;
     for (const auto& [id, index] : g.heldWorld) { // the others wait out of sight
         const vf::game::ItemDef* item = g.data.item(id);
-        if (!item || item->tool.empty() || item == tool)
+        if (!item || (item->tool.empty() && id != g.data.outhouse.hammer) || item == tool)
             continue;
         const vf::voxel::MicroOccluder& o = m_microOccluders[index];
         m_microSvoPass.setWorldAnimation(
@@ -242,11 +262,16 @@ void App::playerHands(float dt)
     for (const int i : cobs)
         if (i != cob)
             putAway(i);
+    // a hand for an animal (animals_care.cpp): the left, or the right one beside a torch
+    const int wisp = parked(g.data.animals.hayHeld);
+    putAway(wisp);
+    const bool caring = g.care.t >= 0.f && shows && !kiss && !roast && !nut && !(lit && tool);
+    const float care = caring ? ease((g.care.t - 0.35f) / 0.5f) * ease((g.care.seconds - g.care.t) / 0.45f) : 0.f;
     const bool hasBody = body < m_microBehaviours.size();
     const bool free = (toolWorld < 0 || (kiss && g.carry <= 0.f)) &&
                       (torchWorld < 0 || (kiss && g.torchUp <= 0.f));
     const float inHers = shows && !kiss ? ease(g.mind.hands.up()) : 0.f; // hand in hand with her
-    if (!shows || !hasBody || (free && !kiss && g.sitRest <= 0.f && inHers <= 0.f)) {
+    if (!shows || !hasBody || (free && !kiss && g.sitRest <= 0.f && inHers <= 0.f && care <= 0.f)) {
         putAway(toolWorld);
         putAway(torchWorld);
         if (hasBody)
@@ -671,10 +696,13 @@ void App::playerHands(float dt)
         }
     } else if (toolWorld >= 0 && (tool || nut) && !(kiss && free)) {
         const float t = g.swing / kWorkStroke;
-        Grip grip = kCarry;
-        const Grip at = nut ? nutStroke(t) : tool->tool == "dig" ? digStroke(t) : chopStroke(t);
+        const bool saw = !nut && !g.data.felling.saw.empty() && tool->tool == g.data.felling.saw;
+        const bool hammer = !nut && !saw && tool->id == g.data.outhouse.hammer; // in one hand
+        const Grip carried = saw ? kSawCarry : kCarry;
+        Grip grip = carried;
+        const Grip at = nut ? nutStroke(t) : saw ? sawStroke(t) : hammer ? hammerStroke(t) : tool->tool == "dig" ? digStroke(t) : chopStroke(t);
         if (w > 0.f)
-            grip = blend(kCarry, at, w);
+            grip = blend(carried, at, w);
         // before the tool is up it comes from below
         const glm::vec3 hand = m_camera.pos + world(grip.at + sway * (1.f - w)) -
                                up * (0.25f * (1.f - c));
@@ -685,10 +713,10 @@ void App::playerHands(float dt)
         if (nut) { // the left hand holds it up, palm to the sky, thumb ahead
             reach(1, m_camera.pos + world({ -0.06f, -0.085f, 0.40f }), fwd, w);
             g.nutPos = gripAt(1);
-        } else if (!lit && w > 0.f) { // the left takes hold of the haft too
+        } else if (!lit && !saw && !hammer && w > 0.f) { // the left takes hold of the haft too
             reach(1, foot + haft * (grip.left * length), haft, w);
         }
-        lay(toolWorld, foot, haft);
+        lay(toolWorld, foot, haft, saw ? kSawTurn : 0.f);
     }
     if (torchWorld >= 0 && !(kiss && free)) {
         if (held2 || l > 0.f) {
@@ -700,7 +728,31 @@ void App::playerHands(float dt)
             putAway(torchWorld);
         }
     }
-    if (free) // (a tool lies where the hands are)
+    if (care > 0.f && animalOf(g.care.animal)) {
+        const int k = lit ? 0 : 1;
+        const vf::voxel::MicroBehaviour& a = m_microBehaviours[size_t(g.care.animal)];
+        const glm::vec3 level = glm::normalize(glm::vec3(fwd.x, 0.f, fwd.z) + 1e-4f * right);
+        const glm::vec3 aside = right * (k == 0 ? 1.f : -1.f), sky(0.f, 1.f, 0.f);
+        if (g.care.kind == GameRuntime::Care::Kind::Feed) { // the wisp held out, low
+            const glm::vec3 at = m_camera.pos + level * 0.52f + aside * 0.08f - sky * 0.30f;
+            const glm::vec3 haft = glm::normalize(level * 0.75f + sky * 0.55f - aside * 0.25f);
+            g.care.hand = at + haft * 0.12f;
+            reach(k, at, haft, care);
+            if (wisp >= 0)
+                lay(wisp, gripAt(k) - haft * (0.35f * lengthOf(wisp)), haft);
+        } else { // along its coat, to and fro; at the udder in short pulls
+            const bool milks = g.care.kind == GameRuntime::Care::Kind::Milk;
+            const glm::vec3 along(std::sin(a.heading), 0.f, std::cos(a.heading));
+            const float beat2 = std::sin(g.care.t * (milks ? 9.f : 4.2f));
+            const glm::vec3 fingers = glm::normalize(level - sky * 0.35f);
+            glm::vec3 on = a.toWorld(g.care.at) + along * (milks ? 0.f : 0.11f * beat2) + sky * (milks ? 0.03f * beat2 : 0.03f);
+            const glm::vec3 far = on - m_camera.pos; // no further than his arm goes
+            on = m_camera.pos + far * std::min(1.f, 0.95f / std::max(glm::length(far), 1e-3f));
+            g.care.hand = on;
+            place(k, on - fingers * 0.09f, fingers, -sky + 0.3f * level, care, aside * 0.7f - sky * 0.5f - level * 0.3f);
+        }
+    }
+    if (free && care <= 0.f) // (a tool lies where the hands are)
         clearArms(1, int(body), rot, xform, m_sophiaMicro, dt);
     b.boneRot = rot;
     b.boneXform = xform;

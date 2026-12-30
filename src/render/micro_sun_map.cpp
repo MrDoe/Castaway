@@ -146,6 +146,8 @@ bool MicroSvoPass::recordSunMap(VkCommandBuffer cmd, const RaymarchPush& push, u
         vkCmdSetViewport(cmd, 0, 1, &vp);
         vkCmdSetScissor(cmd, 0, 1, &sc);
         const auto within = [&](size_t world) {
+            if (waiting(world))
+                return false;
             const glm::vec3 d = glm::transpose(frame) * (balls[world].c - centre);
             const float r = balls[world].r;
             // wholly in the near picture, and so is its shadow: that is the one looked into
@@ -154,9 +156,9 @@ bool MicroSvoPass::recordSunMap(VkCommandBuffer cmd, const RaymarchPush& push, u
                 if (std::max(std::abs(nearer.x), std::abs(nearer.y)) + r + 0.5f < kSunMapHalf[k - 1])
                     return false;
             }
-            // (nothing wholly in the sea casts one; a thing below a few texels neither)
+            // (seen from the air nothing wholly in the sea casts one; a thing below a few texels neither)
             return std::abs(d.x) < half + r && std::abs(d.y) < half + r && std::abs(d.z) < kSunMapDepth + r &&
-                   balls[world].c.y + r > voxel::WATER_LEVEL && r > 2.f * texel;
+                   (balls[world].c.y + r > voxel::WATER_LEVEL || push.camPos.y < voxel::WATER_LEVEL) && r > 2.f * texel;
         };
         const auto place = [&](size_t world) {
             RaymarchPush mp = push;

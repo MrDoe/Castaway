@@ -133,7 +133,9 @@ std::string sophiaUnwilling(const SophActionDef& action, const SophNeedInput& in
 
 // What she says when one of its needs is missing and she takes nothing up
 // `instead`; "" when none is, or she has no word for it.
-std::string sophiaNotYet(const SophActionDef& action, const GameState& state);
+// (with the `data`, also for want of its condition: no milk, food enough)
+std::string sophiaNotYet(const SophActionDef& action, const GameState& state, const GameData* data = nullptr);
+bool aboutFire(const GameData& data, const std::string& words); // (FireDef::about)
 // Can he talk her out of this reason to refuse, as things stand? `good`: with a good
 // reason he can, however well she likes him (givesReason).
 bool sophiaPersuadable(const SophActionDef& action, const GameState& state, const std::string& reason, bool good = false);

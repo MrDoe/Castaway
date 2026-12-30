@@ -44,6 +44,8 @@ ui::Icon iconOf(const vf::game::ItemDef& item)
         return ui::Icon::Pickaxe;
     if (item.tool == "chop")
         return ui::Icon::Axe;
+    if (item.tool == "saw")
+        return ui::Icon::Saw;
     return ui::Icon::Gem;
 }
 
@@ -391,7 +393,7 @@ void App::drawGameHud()
 #else
         if (!g.chatting && !g.talkLine) {
             std::string keys = "WASD walk   Shift run   Space jump   E use   I bag   J missions";
-            if (g.state.has("done:sophia_talk") && gameMayChat() && sophiaNear(g.data.sophiaTalk.hears))
+            if (g.state.has("done:sophia_talk") && !g.player.inWater && gameMayChat() && sophiaNear(g.data.sophiaTalk.hears))
                 keys += "   T talk";
             if (!g.state.heldTool(g.data).empty())
                 keys += "   Left mouse use the tool   1-9 or wheel change tool";
@@ -974,6 +976,8 @@ void App::drawGameInventory()
             tip += g.state.bottleFull ? " (full): click to drink" : " (empty): fill it with fresh water";
         } else if (item->meal) {
             tip += ": click to eat";
+        } else if (item->bite > 0.f) {
+            tip += ": click to eat one raw (cooked they fill you more)";
         } else if (isTorch) {
             tip += g.state.torchOn ? ": click to put out" : ": click to light";
         } else if (beach && id == beach->dressItem) {
@@ -991,6 +995,8 @@ void App::drawGameInventory()
                 gameMenu("drink");
             else if (item->meal)
                 gameMenu("eat");
+            else if (item->bite > 0.f)
+                gameMenu("bite " + id);
             else if (isTorch)
                 gameMenu("torch");
             else if (beach && id == beach->dressItem)
@@ -1023,7 +1029,7 @@ void App::drawGameInventory()
         ui::endMenu(u);
         return;
     }
-    bool meal = false;
+    bool meal = g.state.bites(g.data) > 0;
     for (const std::string& id : g.state.inventory)
         if (const vf::game::ItemDef* item = g.data.item(id); item && item->meal)
             meal = true;
@@ -1543,9 +1549,69 @@ void App::drawGameOptions()
         if (llmModels.empty())
             ImGui::TextWrapped("No models found: %s.",
                                llmModelsErr.empty() ? "the server offers none" : llmModelsErr.c_str());
+        ImGui::TextUnformatted("Thinking");
+        ImGui::SetNextItemWidth(-1.f);
+        {
+            const struct {
+                const char* id;
+                const char* label;
+            } levels[] = { { "auto", "Auto (server default)" },
+                           { "off", "Off" },
+                           { "low", "Low" },
+                           { "medium", "Medium" },
+                           { "high", "High" } };
+            const char* chosen = levels[0].label;
+            for (const auto& l : levels)
+                if (g.settings.llmThinking == l.id)
+                    chosen = l.label;
+            if (ImGui::BeginCombo("##llm-thinking", chosen)) {
+                for (const auto& l : levels)
+                    if (ImGui::Selectable(l.label, g.settings.llmThinking == l.id)) {
+                        g.settings.llmThinking = l.id;
+                        vf::game::saveSettings(g.settingsFile, g.settings);
+                        g.audio.play("click");
+                    }
+                ImGui::EndCombo();
+            }
+        }
+        {
+            bool emb = g.settings.memoryEmbeddings;
+            if (ImGui::Checkbox("Relevant memories only (embeddings)", &emb)) {
+                g.settings.memoryEmbeddings = emb;
+                vf::game::saveSettings(g.settingsFile, g.settings);
+                g.audio.play("click");
+            }
+            ImGui::BeginDisabled(!g.settings.memoryEmbeddings);
+            ImGui::TextUnformatted("Embedding model");
+            ImGui::SetNextItemWidth(-1.f);
+            char embbuf[256];
+            std::snprintf(embbuf, sizeof(embbuf), "%s", g.settings.embedModel.c_str());
+            if (ImGui::InputText("##embed-model", embbuf, sizeof(embbuf),
+                                 ImGuiInputTextFlags_EnterReturnsTrue) ||
+                ImGui::IsItemDeactivatedAfterEdit()) {
+                if (g.settings.embedModel != embbuf) {
+                    g.settings.embedModel = embbuf;
+                    vf::game::saveSettings(g.settingsFile, g.settings);
+                    { // vectors of another model are a different space
+                        std::lock_guard<std::mutex> lk(g.mind.mtx);
+                        ++g.mind.embedGen;
+                        g.mind.embedIn = 0.f;
+                        g.mind.factEmbeddings.clear();
+                        g.mind.topicEmbedding.clear();
+                        g.mind.senseVecs.clear();
+                        g.mind.saidBefore.clear();
+                        g.mind.topicText.clear();
+                    }
+                }
+            }
+            ImGui::EndDisabled();
+            ImGui::TextWrapped("With it on, her prompt gets the open and promised memories plus the few "
+                               "that fit what he is saying (embedded with this model on the chat "
+                               "endpoint), not all of them. Off keeps every lasting memory in every prompt.");
+        }
         ImGui::TextWrapped("Applies to Sophia's live chat. For llama.cpp the "
-                           "VF_LLM_URL / VF_LLM_MODEL / VF_LLM_KEY environment variables "
-                           "override these values when set.");
+                           "VF_LLM_URL / VF_LLM_MODEL / VF_LLM_KEY / VF_LLM_THINKING "
+                           "environment variables override these values when set.");
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextUnformatted("Sophia's voice (TTS)");

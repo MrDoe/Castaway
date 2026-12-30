@@ -164,14 +164,23 @@ float regardChatty(const SophRegardDef& def, const SophiaRegard& regard, float s
     return std::clamp(spirit, 0.f, 1.f) * (1.f - regardLevel(def, regard, "annoyance") / 100.f);
 }
 
+namespace {
+float ease(float a, float b, float x)
+{
+    const float u = std::clamp((x - a) / (b - a), 0.f, 1.f);
+    return u * u * (3.f - 2.f * u);
+}
+} // namespace
+
 float sophiaSmiles(float want, float spirit, float since)
 {
-    const auto ease = [](float a, float b, float x) {
-        const float u = std::clamp((x - a) / (b - a), 0.f, 1.f);
-        return u * u * (3.f - 2.f * u);
-    };
     const float broad = std::max(want - 0.42f, 0.f);
     return ease(0.25f, 0.60f, spirit) * (want - 0.6f * broad * ease(1.2f, 3.5f, since));
+}
+
+float sophiaSorrow(float spirit, float feels, bool sore)
+{
+    return std::clamp(std::max({ 1.f - ease(0.15f, 0.55f, spirit), feels, sore ? 0.45f : 0.f }), 0.f, 1.f);
 }
 
 bool regardAdvance(const GameData& d, GameState& state, float dt)

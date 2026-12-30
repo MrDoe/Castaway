@@ -10,8 +10,11 @@ const float kSunMapDepth = 48.0; // m to each side of the centre (micro_svo_pass
 // figure leaves itself out so.
 float sunMapVis(vec3 p, vec3 n, float skip)
 {
-    if (lights.sunMap[0].w <= 0.0 || kSunDir.y <= 0.0 || p.y < kWaterLevel)
+    if (lights.sunMap[0].w <= 0.0 || kSunDir.y <= 0.0 || (p.y < kWaterLevel && !gUnderwater))
         return 1.0;
+    // seen by a diver: the waves throw the light about, so its edge is far softer
+    const bool sea = p.y < kWaterLevel;
+    const float most = sea ? 0.30 : 0.11; // m
     const vec3 f = -normalize(kSunDir);
     const vec3 r = normalize(cross(abs(f.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), f));
     const vec3 u = cross(f, r);
@@ -40,7 +43,7 @@ float sunMapVis(vec3 p, vec3 n, float skip)
                                  vec2(0.354, 0.354), vec2(-0.354, 0.354), vec2(-0.354, -0.354), vec2(0.354, -0.354));
     float sum = 0.0, count = 0.0;
     for (int i = -1; i < 8; ++i) {
-        const vec4 z = textureGather(uSunMap, at + (i < 0 ? vec2(0.0) : dirs[i] * max(0.11, 2.0 * texel) * perMetre));
+        const vec4 z = textureGather(uSunMap, at + (i < 0 ? vec2(0.0) : dirs[i] * max(most, 2.0 * texel) * perMetre));
         const vec4 before = vec4(lessThan(z, vec4(d)));
         sum += dot(before, z);
         count += dot(before, vec4(1.0));
@@ -49,7 +52,7 @@ float sunMapVis(vec3 p, vec3 n, float skip)
         return 1.0;
     // the farther off, the softer its edge
     const float gap = (d - sum / count) * 2.0 * kSunMapDepth + skip;
-    const float wide = clamp(0.006 + 0.035 * gap, 1.2 * texel, max(0.11, 2.0 * texel));
+    const float wide = clamp(0.006 + (sea ? 0.16 : 0.035) * gap, 1.2 * texel, max(most, 2.0 * texel));
     float lit = 0.0;
     for (int i = 0; i < 20; ++i) {
         const float a = float(i) * 2.399963;
@@ -59,5 +62,7 @@ float sunMapVis(vec3 p, vec3 n, float skip)
         lit += mix(mix(z.w, z.z, fr.x), mix(z.x, z.y, fr.x), fr.y);
     }
     lit /= 20.0;
+    if (sea)
+        lit = mix(1.0, lit, 0.75 * exp(-0.12 * gap));
     return k == 1 ? mix(lit, 1.0, smoothstep(0.85, 1.0, edge / half_)) : lit;
 }

@@ -445,6 +445,19 @@ std::vector<uint32_t> App::updateWaterBuckets()
     return m_waterRel;
 }
 
+void App::settleLoose(glm::vec2 lo, glm::vec2 hi)
+{
+    if (!m_layers.loaded())
+        return;
+    const vf::voxel::ChunkStore& store = m_layers.store();
+    for (LooseLayer& l : m_looseLayers) {
+        const auto [from, to] = vf::voxel::settle(l.pieces, l.verts, lo, hi, [&](float x, float z) {
+            return vf::voxel::groundGone(store, x, z);
+        });
+        m_microSvoPass.patchGlbVertices(l.world, l.verts, from, to);
+    }
+}
+
 void App::patchHeightTexture(int x0, int z0, int x1, int z1, int riseCells)
 {
     auto& store = m_layers.store();
@@ -479,6 +492,7 @@ void App::patchHeightTexture(int x0, int z0, int x1, int z1, int riseCells)
                 glm::vec2(topY, float(mat) / 255.0f);
             topMost = std::max(topMost, y);
         }
+    settleLoose(glm::vec2(x0, z0) * vf::voxel::VOXEL - half, glm::vec2(x1 + 1, z1 + 1) * vf::voxel::VOXEL - half);
     if (m_heightImg.img == VK_NULL_HANDLE)
         return;
     const uint32_t w = uint32_t(x1 - x0 + 1), h = uint32_t(z1 - z0 + 1);

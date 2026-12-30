@@ -61,6 +61,9 @@ public:
     // needed. An empty vector leaves the grass draw inert and byte-exact.
     bool setGrassCards(const std::vector<voxel::GrassCard>& cards,
                        const std::vector<voxel::GrassCard>& leaves = {});
+    // Write over the leaf cards from `first` on, in the next frame that is drawn: a tree that
+    // falls. Cheap, unlike setGrassCards: no waiting, only these cards.
+    void updateLeafCards(size_t first, std::vector<voxel::GrassCard> cards);
     bool hasGrass() const { return m_grassCount != 0; }
 
     // The live preview state, mirrored from the micro overlay so the fur
@@ -218,6 +221,7 @@ private:
     size_t m_cardCount = 0;
     size_t m_grassCount = 0;
     size_t m_leafCount = 0; // stored after the grass cards in m_grassCards
+    std::vector<std::pair<size_t, std::vector<voxel::GrassCard>>> m_leafUpdates; // updateLeafCards
 };
 
 }  // namespace vf

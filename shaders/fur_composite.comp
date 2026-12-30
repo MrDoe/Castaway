@@ -72,10 +72,10 @@ float foliageCardSunVis(vec3 ro, vec3 rd)
         const vec3 sp = ro + rd * t;
         const float sHf = sp.y - heightAt(sp.xz);
         if (sHf < -0.04)
-            return 0.22;
+            return kShadeSun;
         const float sObj = objDist(sp);
         if (sObj < 1.2474 && sObj < -0.05)
-            return 0.22;
+            return kShadeSun;
         // The step grows with the distance: with the sun low the ray skims the
         // ground, where the distance to it stays tiny, and 16 short steps ended
         // a few metres out - long before the barn or the trees that shade the
@@ -144,12 +144,21 @@ void main()
     const vec2 figure = grassSun > 0.0 ? figureShade(pAvg, vec3(0.0, 1.0, 0.0)) : vec2(1.0);
     sunVis *= figure.x;
     if (grassSun > 0.0 && sunVis > 0.0)
-        sunVis = min(sunVis, mix(0.22, 1.0, sunMapVis(pAvg, vec3(0.0, 1.0, 0.0), 0.0))); // (as deep as a tree's)
+        sunVis = min(sunVis, mix(kShadeSun, 1.0, sunMapVis(pAvg, vec3(0.0, 1.0, 0.0), 0.0))); // (as deep as a tree's)
+
+    // An animal's coat is baked without the world round it: under a tree or behind the barn
+    // its fibres shone on a body in shade.
+    float coatVis = 1.0;
+    if (!card && hair < 0.5 && A.y - grassSun > 0.0 && (gRenderFlags & 2) != 0) {
+        coatVis = clamp((foliageCardSunVis(pAvg + nAvg * 0.06, kSunDir) - kShadeSun) / (1.0 - kShadeSun), 0.0, 1.0);
+        if (coatVis > 0.0)
+            coatVis = sunMapVis(pAvg, nAvg, 2.0); // (it leaves itself out)
+    }
 
     // The lighting, evaluated ONCE per pixel: the sun term is the average of
     // the cards' own (with the grass part shadowed above), and the sky
     // ambient is a function of the average normal.
-    vec3 light = sunCol() * ((A.y - grassSun + grassSun * sunVis) / sumA);
+    vec3 light = sunCol() * (((A.y - grassSun) * coatVis + grassSun * sunVis) / sumA);
     light += skyIrradiance(nAvg) * (0.28 + 0.30 * aoAvg);
     if (D.w / sumA >= 0.5) // hair: light goes in among the strands, less comes back
         light = sunCol() * ((A.y / sumA) * 0.55) + skyIrradiance(nAvg) * (0.16 + 0.26 * aoAvg);
@@ -208,7 +217,7 @@ void main()
         const vec3 rdv = normalize(pAvg - pc.camPos.xyz);
         const float towardSun = max(dot(rdv, kSunDir), 0.0);
         const float thin = exp(-sumA);
-        furCol += alb * sunCol() * pow(towardSun, 3.0) * thin * sss;
+        furCol += alb * sunCol() * pow(towardSun, 3.0) * thin * sss * coatVis;
     }
 
     // HAIR shines along its strands (Kajiya-Kay with Marschner's two lobes):
@@ -264,5 +273,8 @@ void main()
     // unchanged unless temporal AA is active for this frame.
     if ((gRenderFlags & (1 << 15)) != 0 &&
         imageSize(uTaaPos) == uvec2(uint(pc.a.z), uint(pc.a.w)) && coverage > 0.03)
-        imageStore(uTaaPos, pix, vec4(distance(pAvg, pc.camPos.xyz), card ? E.xyz / sumA : vec3(0.0)));
+        // (bark is a surface like a wall, its place in the G-buffer: taken for a blade in the wind it
+        // got hardly any of the frames before and glittered)
+        imageStore(uTaaPos, pix, C.w > 0.5 * sumA ? vec4(0.0)
+                                                  : vec4(distance(pAvg, pc.camPos.xyz), card ? E.xyz / sumA : vec3(0.0)));
 }

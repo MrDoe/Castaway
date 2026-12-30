@@ -79,7 +79,7 @@ bool App::sophiaAtBlock(int block) const
 {
     const SophiaMind& m = m_game.mind;
     const vf::game::SophActionDef* a = orderDef(m_game.data, m.order);
-    return a && a->logs > 0 && m.phase == Phase::Working && m_game.data.chop.blockAt(a->face) == block;
+    return a && a->chops() && m.phase == Phase::Working && m_game.data.chop.blockAt(a->face) == block;
 }
 
 // Where an errand begins: he has the tool, or there is something to fetch first.
@@ -269,7 +269,7 @@ void App::sophiaAimBlow(const vf::game::SophActionDef& a, glm::vec3& hand, glm::
                         glm::vec3& side) const
 {
     const SophiaMind& m = m_game.mind;
-    const int block = a.logs > 0 ? m_game.data.chop.blockAt(a.face) : -1;
+    const int block = a.chops() ? m_game.data.chop.blockAt(a.face) : -1;
     if (block < 0 || !m.working || m.phase != Phase::Working)
         return;
     const float t = std::fmod(std::max(0.f, m.beat), 1.5f);
@@ -298,7 +298,7 @@ void App::sophiaAxeHands(vf::voxel::MicroBehaviour& b, float dt)
 {
     SophiaMind& m = m_game.mind;
     const vf::game::SophActionDef* a = orderDef(m_game.data, m.order);
-    const bool both = a && a->logs > 0 && m.phase == Phase::Working && m.holds == a->uses && b.clip &&
+    const bool both = a && a->chops() && m.phase == Phase::Working && m.holds == a->uses && b.clip &&
                       b.clipActive && b.clip->name == a->clip;
     m.axeBoth = std::clamp(m.axeBoth + (both ? 4.f : -4.f) * dt, 0.f, 1.f);
     if (!both) // (on the way out of it the axe stays in her right hand, where it is held from)

@@ -172,6 +172,9 @@ std::string Settings::toJson() const
     root.set("llmModel", Json::makeString(llmModel));
     root.set("llmUrl", Json::makeString(llmUrl));
     root.set("llmKey", Json::makeString(llmKey));
+    root.set("llmThinking", Json::makeString(llmThinking));
+    root.set("memoryEmbeddings", Json::makeBool(memoryEmbeddings));
+    root.set("embedModel", Json::makeString(embedModel));
     root.set("ttsProvider", Json::makeString(ttsProvider));
     root.set("ttsVoice", Json::makeString(ttsVoice));
     root.set("resolutionScale", Json::makeNumber(resolutionScale));
@@ -222,6 +225,18 @@ bool Settings::fromJson(const std::string& text)
     }
     if (const Json* v = root.find("llmKey"))
         llmKey = v->str(); // ("" takes it out again)
+    if (const Json* v = root.find("llmThinking")) {
+        const std::string t = v->str();
+        if (t == "auto" || t == "off" || t == "low" || t == "medium" || t == "high")
+            llmThinking = t;
+    }
+    if (const Json* v = root.find("memoryEmbeddings"))
+        memoryEmbeddings = v->boolean(memoryEmbeddings);
+    if (const Json* v = root.find("embedModel")) {
+        const std::string m = v->str();
+        if (!m.empty())
+            embedModel = m;
+    }
     if (const Json* v = root.find("ttsProvider")) {
         const std::string p = v->str();
         if (p == "chatterbox" || p == "turbo" || p == "phonon" || p == "kokoro")

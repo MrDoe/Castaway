@@ -10,6 +10,7 @@
 #include <cstring>
 #include <functional>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace vf::voxel {
@@ -255,6 +256,34 @@ inline std::vector<int> chunkRangeFromAABB(const WorldAABB& b)
 
 } // namespace
 
+void paintGround(const std::vector<VoxelRecord>& paint, std::vector<VoxelRecord>& records,
+                 size_t landBegin, size_t landEnd, const std::vector<int16_t>& colTop,
+                 std::vector<uint8_t>& colMat)
+{
+    if (paint.empty())
+        return;
+    std::unordered_map<size_t, const VoxelRecord*> byColumn;
+    for (const VoxelRecord& v : paint) {
+        const size_t c = size_t(v.z) * size_t(int(WORLD / VOXEL)) + size_t(v.x);
+        if (c >= colTop.size() || colTop[c] < 0)
+            continue;
+        byColumn[c] = &v;
+        colMat[c] = v.materialId;
+    }
+    for (size_t i = landBegin; i < std::min(landEnd, records.size()); ++i) {
+        VoxelRecord& r = records[i];
+        const size_t c = size_t(r.z) * size_t(int(WORLD / VOXEL)) + size_t(r.x);
+        if (int(r.y) != int(colTop[c]))
+            continue;
+        const auto it = byColumn.find(c);
+        if (it == byColumn.end())
+            continue;
+        const uint16_t y = r.y;
+        r = *it->second;
+        r.y = y;
+    }
+}
+
 bool LayeredWorld::load(const std::string& manifestPath)
 {
     m_manifestPath = manifestPath;
@@ -310,6 +339,8 @@ bool LayeredWorld::parseAndComputeDirty(bool& outFull, std::vector<int>& outDirt
 
     std::unordered_set<uint32_t> claimed;
     claimed.reserve(1u << 22);
+    std::vector<VoxelRecord> groundPaint; // of the "ground" layers, the first listed last
+    size_t landBegin = 0, landEnd = 0;    // the landscape's own cells in m_records
 
     auto addSig = [&](const std::string& file) -> unsigned long long {
         std::filesystem::path p = std::filesystem::path(dir) / file;
@@ -459,6 +490,7 @@ bool LayeredWorld::parseAndComputeDirty(bool& outFull, std::vector<int>& outDirt
         const bool isLandscape = (l.name == "landscape" || l.file == "landscape.vxw");
         const bool isCarve = (l.role == "carve");
         const bool isRaise = (l.role == "raise");
+        const bool isGround = (l.role == "ground");
         const bool isPlaceable = l.role == "object" || l.role == "scatter";
         uint8_t layerId = 0;
         if (isPlaceable) {
@@ -511,11 +543,17 @@ bool LayeredWorld::parseAndComputeDirty(bool& outFull, std::vector<int>& outDirt
         curPlace[l.file] = placeKey;
 
         WorldAABB& box = curBox[l.file];
+        if (isGround)
+            groundPaint.insert(groundPaint.begin(), layerVox->begin(), layerVox->end());
+        if (isLandscape)
+            landBegin = m_records.size();
         for (const VoxelRecord& v : *layerVox) {
             uint32_t key = cellKey(v.x, v.y, v.z);
             glm::vec3 wp = v.position(expected);
             box.lo = glm::min(box.lo, wp);
             box.hi = glm::max(box.hi, wp);
+            if (isGround)
+                continue; // paints the land once every layer is in
             if (isCarve) {
                 // subtractive field: carve cells are fed to VoxelField::build as a
                 // separate (carved) volume and never enter the merged record set.
@@ -545,7 +583,10 @@ bool LayeredWorld::parseAndComputeDirty(bool& outFull, std::vector<int>& outDirt
                 m_objLayerIds.push_back(layerId);
             }
         }
+        if (isLandscape)
+            landEnd = m_records.size();
     }
+    paintGround(groundPaint, m_records, landBegin, landEnd, m_colTop, m_colMat);
 
     // --- decide full vs incremental rebuild -------------------------------
     // Toggles stay incremental: only layers whose enabled-state, record AABB

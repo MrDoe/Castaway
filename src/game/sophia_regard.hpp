@@ -42,6 +42,10 @@ float regardChatty(const SophRegardDef& def, const SophiaRegard& regard, float s
 // (`spirit`), and a broad smile settles to a lighter one after a moment (`since`, seconds it has lasted).
 // Up to 0.42 her lips stay together, beyond that they part (glb_mesh.vert).
 float sophiaSmiles(float want, float spirit, float since);
+
+// How unhappy she looks, 0..1: by her spirits (all of it after the wreck, gone once she is
+// halfway up again), by what she feels as she speaks, and a little as long as a quarrel stands.
+float sophiaSorrow(float spirit, float feels, bool sore);
 // The seconds she keeps quiet of her own accord, for that mood.
 inline float chattyPause(float seconds, float chatty) { return seconds * (2.4f - 1.8f * chatty); }
 

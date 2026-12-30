@@ -16,7 +16,12 @@
   "oak": 59,
   "palm_frond": 64,
   "wild": 68,
-  "wild_b": 70
+  "wild_b": 70,
+  "leaves_fine": 74,
+  "pine": 75,
+  "fern": 76,
+  "bark_pine": 77,
+  "bark_moss": 78
  },
  "files": {
   "bark_old": "card_65_bark_old.png",
@@ -35,7 +40,12 @@
   "oak": "card_59_oak.png",
   "palm_frond": "card_64_palm_frond.png",
   "wild": "card_68_wild.png",
-  "wild_b": "card_70_wild_b.png"
+  "wild_b": "card_70_wild_b.png",
+  "leaves_fine": "card_74_leaves_fine.png",
+  "pine": "card_75_pine.png",
+  "fern": "card_76_fern.png",
+  "bark_pine": "card_77_bark_pine.png",
+  "bark_moss": "card_78_bark_moss.png"
  },
  "layerBase": 57,
  "size": 512

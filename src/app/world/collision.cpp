@@ -87,8 +87,9 @@ float App::supportTopAt(float x, float z, float nearY, int skipMicro)
             m_microOccluders[i].layerFile == "../../assets/models/player_body.glb")
             continue;
         if (i < m_microBehaviours.size() && m_microBehaviours[i].active &&
-            m_microBehaviours[i].kind == vf::voxel::MicroBehaviour::Kind::Swim)
-            continue;
+            (m_microBehaviours[i].kind == vf::voxel::MicroBehaviour::Kind::Swim ||
+             (m_microBehaviours[i].kind == vf::voxel::MicroBehaviour::Kind::Grazer && m_microBehaviours[i].rig.legCount > 2)))
+            continue; // (nor is the back of a goat)
         glm::vec3 a, b;
         if (microWorldBounds(i, a, b) && x >= a.x && x <= b.x && z >= a.z &&
             z <= b.z && b.y > lo && a.y < hi)
@@ -157,11 +158,16 @@ float App::supportTopAt(float x, float z, float nearY, int skipMicro)
 
 bool App::worldSolidAt(glm::vec3 p)
 {
-    if (p.y < -0.9f && m_sea.solidAt(p)) // (no part of it reaches the water's surface)
+    const glm::ivec3 c = worldCell(p);
+    if (p.y < -0.9f && m_sea.solidAt(p)) { // (no part of it reaches the water's surface)
+        // The sea's own bed knows nothing of a hole dug into it (its bed lies up to two cells over the ground's).
+        for (int k = 0; k < 3 && c.x >= 0 && c.y >= k && m_layers.loaded(); ++k)
+            if (!m_layers.store().cellAt(c.x, c.y - k, c.z).solid && m_layers.field().sample(c.x, c.y - k, c.z).d <= 0.f)
+                return false;
         return true;
+    }
     if (!m_layers.loaded())
         return false;
-    const glm::ivec3 c = worldCell(p);
     if (c.x < 0)
         return false;
     return m_layers.store().cellAt(c.x, c.y, c.z).solid;
@@ -296,6 +302,8 @@ bool App::microWorldBounds(size_t j, glm::vec3& outLo, glm::vec3& outHi) const
 
 bool App::microFootprintBlocked(int index, glm::vec3 offset, int* why)
 {
+    if (index >= 0 && index < int(m_microBehaviours.size()) && m_microBehaviours[size_t(index)].slim)
+        return footprintBlockedBand(index, offset, 0.34f, true, vf::game::kWalkStepUp + 0.06f, 1.f, 24, 6, why);
     return footprintBlockedBand(index, offset, -1.f, false, 0.02f, -1.f, 32, 3, why);
 }
 
@@ -326,6 +334,7 @@ bool App::footprintBlockedBand(int index, glm::vec3 offset, float radiusOverride
     // changes the verdict.
     if (why)
         *why = 0;
+    m_barredBy = -1;
     if (index < 0 || index >= int(m_microFields.size()))
         return false;
     const vf::voxel::MicroField& f = m_microFields[size_t(index)];
@@ -365,6 +374,7 @@ bool App::footprintBlockedBand(int index, glm::vec3 offset, float radiusOverride
     // the candidate pose is what matters, not the lake far below it. Only ask
     // for the support height when the terrain itself says "water" (the common
     // dry-land probe stays one terrain query).
+    static_assert(vf::game::WalkRules {}.waterY == vf::voxel::WATER_LEVEL, "her routes and her body know the same sea");
     const float shore = vf::voxel::WATER_LEVEL + (navBody ? -vf::game::kWalkWade : 0.01f);
     float waterGround = ground;
     if (navBody && ground > -1e8f && ground < shore)
@@ -408,21 +418,23 @@ bool App::footprintBlockedBand(int index, glm::vec3 offset, float radiusOverride
     // Any staged Move/Rotate preview switches the filter OFF, because
     // microFieldSolidAt then applies a transform this box does not model -
     // and a preview only exists during a drag, where the extra tests cost
-    // nothing that matters. Over 160 micro objects the filter also gives up
+    // nothing that matters. Over that many micro objects the filter also gives up
     // (the sample array is fixed) rather than silently dropping one.
-    constexpr size_t kMaxCand = 160; // = the micro pass's world limit
+    constexpr size_t kMaxCand = 512;
     size_t cand[kMaxCand];
     int candN = 0;
     const bool preview = m_moveStaged || m_moving || m_rotating ||
                          m_rotationStaged || m_rotationPreviewPending;
     const bool filter = !preview && m_microFields.size() <= kMaxCand;
+    const int* kin = size_t(index) < m_microBehaviours.size() ? m_microBehaviours[size_t(index)].kin : nullptr;
+    const auto passes = [&](size_t j) { return int(j) == index || (kin && (kin[0] == int(j) || kin[1] == int(j))); };
     if (filter) {
         // The cylinder's own AABB - every sample point lies inside it, so
         // rejecting on it can miss a point only if the box were wrong.
         const float cLoX = cx - radius, cHiX = cx + radius;
         const float cLoZ = cz - radius, cHiZ = cz + radius;
         for (size_t j = 0; j < m_microFields.size(); ++j) {
-            if (int(j) == index)
+            if (passes(j))
                 continue;
             glm::vec3 blo, bhi;
             if (!microWorldBounds(j, blo, bhi))
@@ -467,9 +479,10 @@ bool App::footprintBlockedBand(int index, glm::vec3 offset, float radiusOverride
         const int n = filter ? candN : int(m_microFields.size());
         for (int t = 0; t < n; ++t) {
             const size_t j = filter ? cand[size_t(t)] : size_t(t);
-            if (int(j) == index || m_microFields[j].size3() == 0 || hisBody(j))
+            if (passes(j) || m_microFields[j].size3() == 0 || hisBody(j))
                 continue;
             if (microFieldSolidAt(j, p)) {
+                m_barredBy = int(j);
                 if (why)
                     *why = 3;
                 return true;

@@ -81,7 +81,7 @@ vf::game::HandWay App::sophiaHandWay(size_t i, const Behaviour& b, float dt)
     w.together = m.order == "follow" || m.order == "tour" || (idle && (m.along || m.hands.held() || w.apart < (m.handLed ? kComesFrom : kJoins)));
     w.hers = m.holds.empty() && m.armLoad <= 0.f && m.fist <= 0.f && m.bag.clip < 0.f && !m.bag.down &&
              !m.working && !g.staging && !g.sitting && !g.sophiaFireSit && !g.sophiaBrings() && m.wave <= 0.f &&
-             !sophiaLying() && !sophiaSwimming() && m.dressStage < 0 && up;
+             !sophiaLying() && !sophiaInWater() && m.dressStage < 0 && up;
 
     // (the ground under him, not his soles: on a slope they are up on the highest of it he touches)
     const float ground = w.fond && w.together ? supportTopAt(him.x, him.y, g.player.pos.y, int(i)) : g.player.pos.y;

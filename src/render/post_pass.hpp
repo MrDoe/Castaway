@@ -60,6 +60,10 @@ public:
         m_depthTint = tint;
     }
 
+    // Haze in a wood: its centre (x, z), radius and strength (radius 0: none), and how much
+    // of it the sun gets to.
+    void setHaze(const glm::vec4& place, float sunlit) { m_haze = place, m_hazeSun = glm::vec4(sunlit, 0.f, 0.f, 0.f); }
+
 private:
     const Context* m_ctx = nullptr;
     VkPipeline m_pipeline = VK_NULL_HANDLE;
@@ -82,6 +86,7 @@ private:
     glm::vec4 m_depthTint { 0.f };
     glm::vec4 m_boxLo { 0.f }; // bounding-box selection (lattice cells)
     glm::vec4 m_boxHi { 0.f };
+    glm::vec4 m_haze { 0.f }, m_hazeSun { 0.f };
 };
 
 } // namespace vf

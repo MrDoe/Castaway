@@ -1,4 +1,6 @@
 #include "game/sophia_intent.hpp"
+
+#include "game/sense.hpp"
 #include "game/day_plan.hpp"
 
 #include <algorithm>
@@ -145,8 +147,9 @@ std::string sophiaActionFromRequest(const std::string& text,
     const std::string t = lower(text);
     for (const SophPhrase& w : words)
         for (const std::string& p : w.phrases)
-            if (!p.empty() && t.find(p) != std::string::npos)
-                return w.action;
+            for (size_t at = p.empty() ? std::string::npos : t.find(p); at != std::string::npos; at = t.find(p, at + 1))
+                if (!forbids(t, at))
+                    return w.action;
     return "none";
 }
 
@@ -177,7 +180,8 @@ ChatWords splitChatWords(const std::string& text)
 bool sophiaConditionKnown(const std::string& condition)
 {
     return condition.empty() || condition == "water" || condition == "food" ||
-           condition == "fire_low" || condition == "wood_low" || condition == "stones";
+           condition == "fire_low" || condition == "wood_low" || condition == "stones" ||
+           condition == "milk" || condition == "build";
 }
 
 bool sophiaActionAvailable(const SophActionDef& action, const GameData& data,
@@ -199,12 +203,18 @@ bool sophiaActionAvailable(const SophActionDef& action, const GameData& data,
     if (c == "water")
         return (state.has("item:bottle") && !state.bottleFull) || state.thirst < 0.75f;
     if (c == "food")
-        return state.hunger < 0.8f;
+        return state.hunger < 0.8f && state.bites(data) < 2; // (else he has only to eat them)
     if (c == "fire_low")
         return state.fireBurns() && data.fire.enabled && data.fire.burnMinutes > 0.f &&
                state.fireLeft < 0.5f * 60.f * data.fire.burnMinutes;
     if (c == "wood_low")
         return state.wood < data.chop.need;
+    if (c == "build")
+        return data.outhouse.enabled && state.hasPit && state.houseLogs < int(data.outhouse.stages.size()) &&
+               std::all_of(data.outhouse.needs.begin(), data.outhouse.needs.end(), [&](const std::string& f) { return state.has(f); }) &&
+               looseLogs(data.felling, state.felled) > 0;
+    if (c == "milk")
+        return milkThere(data.animals, state.animals, state.hoursLived());
     return false;
 }
 
@@ -360,6 +370,16 @@ std::string sophiaUnwilling(const SophActionDef& action, const SophNeedInput& in
     };
     if (says("hurt", in.cool))
         return "hurt";
+    if (action.dive) { // (a dive in the dark is no matter of liking him)
+        if (says("night", in.night || in.clockHour < 5.5f || in.clockHour >= 20.f))
+            return "night";
+        if (says("cold", in.warmth < 0.15f))
+            return "cold";
+        if (says("tired", in.tired > 0.75f))
+            return "tired";
+        if (says("hungry", in.fed < 0.3f || in.water < 0.3f))
+            return "hungry";
+    }
     if (in.willing)
         return {};
     if (says("night", in.night || in.clockHour < 5.5f || in.clockHour >= 20.f))
@@ -375,7 +395,14 @@ std::string sophiaUnwilling(const SophActionDef& action, const SophNeedInput& in
     return {};
 }
 
-std::string sophiaNotYet(const SophActionDef& action, const GameState& state)
+bool aboutFire(const GameData& data, const std::string& words)
+{
+    std::string low = words;
+    std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return std::any_of(data.fire.about.begin(), data.fire.about.end(), [&](const std::string& w) { return low.find(w) != std::string::npos; });
+}
+
+std::string sophiaNotYet(const SophActionDef& action, const GameState& state, const GameData* data)
 {
     for (const std::string& n : action.needs)
         if (!state.has(n)) {
@@ -387,6 +414,9 @@ std::string sophiaNotYet(const SophActionDef& action, const GameState& state)
     for (const std::string& n : action.unless) // (only where she has a word for it)
         if (const auto it = action.refuse.find(n); it != action.refuse.end() && state.has(n))
             return it->second;
+    if (const auto it = action.refuse.find(action.condition);
+        data && !action.condition.empty() && it != action.refuse.end() && !sophiaActionAvailable(action, *data, state))
+        return it->second;
     return {};
 }
 
@@ -403,6 +433,7 @@ scoreSophiaActions(const GameData& data, const GameState& state, const SophNeedI
     std::vector<std::pair<std::string, float>> out;
     for (const SophActionDef& a : data.sophiaActions) {
         if (!a.hasSpot || !sophiaActionAvailable(a, data, state) ||
+            (a.condition == "fire_low" && !state.fireMatters(data)) ||
             std::find(in.notYet.begin(), in.notYet.end(), a.id) != in.notYet.end() ||
             !sophiaUnwilling(a, in).empty() ||
             // (his axe, or the bottle he has, she takes only when he asks her for something with it)
@@ -414,8 +445,10 @@ scoreSophiaActions(const GameData& data, const GameState& state, const SophNeedI
         const std::string& c = a.condition;
         if (c == "fire_low" && in.fireLeftFrac >= 0.f)
             u = std::clamp(1.f - in.fireLeftFrac, 0.5f, 1.f);
-        else if (c == "stones")
+        else if (c == "stones" || c == "build")
             u = 0.6f;
+        else if (c == "milk") // (it is there every morning, and good for both)
+            u = std::clamp(1.2f - std::min(in.thirst, in.hunger), 0.5f, 1.f);
         // a step of her own project: on the day it is planned for, and only then
         const bool planned = std::find(state.sophiaPlan.todo.begin(), state.sophiaPlan.todo.end(), a.id) !=
                                  state.sophiaPlan.todo.end() && state.sophiaPlan.day == state.nights;

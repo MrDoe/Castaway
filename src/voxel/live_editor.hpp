@@ -41,13 +41,14 @@ public:
     // restoring a persisted overlay whose geometry the GPU does not have yet.
     void seedFromStore(int chunk, const SurfelParams& params);
 
-    // Re-enumeration margin around the edited AABB. The fast path (+-3 cells)
-    // covers surface membership changes and their immediate shading.
+    // Re-enumeration margin around the edited AABB. The fast path (+-6 cells)
+    // covers surface membership changes, their immediate shading and what a dug
+    // wall's normal looks at (two skins behind the wall, three cells round each).
     // kExactStampMargin matches ChunkStore's live SDF band (kLiveBand), so the
     // refreshed run covers every cell whose SDF/normal/AO the store just
     // re-solved: a live patch is then identical to what a full reload of that
     // region would build. Smooth strokes use the exact margin.
-    static constexpr int kStampMargin = 3;
+    static constexpr int kStampMargin = 6;
     static constexpr int kExactStampMargin = 12;
 
     // Apply the edits and refresh the caches of every dirty chunk. Returns the

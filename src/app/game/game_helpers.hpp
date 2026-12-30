@@ -24,6 +24,14 @@ constexpr float kSophiaToolRow = 7.0f; // her things wait this far along z,
 constexpr float kSophiaSlot = 3.0f;    // one slot apart
 constexpr float kSophiaBagRow = 64.0f; // and her bag past all of them
 inline float sophiaSlotZ(int slot) { return kSophiaToolRow + kSophiaSlot * float(slot); }
+// All the models she ever has in her hand or beside her for a work, each in its slot.
+inline std::vector<const std::string*> sophiaThings(const vf::game::SophActionDef& a)
+{
+    std::vector<const std::string*> all { &a.tool, &a.carry, &a.load, &a.offers };
+    for (const std::string& s : a.stands)
+        all.push_back(&s);
+    return all;
+}
 constexpr float kMessageTime = 7.0f;
 constexpr float kAutosaveEvery = 5.0f;
 constexpr float kPickPad = 0.12f;      // small items get this much aim slack (m)
@@ -55,6 +63,8 @@ inline float rayToSegment(glm::vec3 ro, glm::vec3 rd, glm::vec3 a, glm::vec3 b, 
     t = glm::dot(a + along * s - ro, rd);
     return glm::length(ro + rd * t - (a + along * s));
 }
+
+constexpr float kKneel = 0.55f; // m his eyes go down beside an animal
 
 // Is the sphere of `radius` about `at` under the view ray, within `reach`?
 inline bool spotInView(glm::vec3 at, float radius, glm::vec3 ro, glm::vec3 rd, float reach)

@@ -4,6 +4,7 @@
 
 #include "ai/ollama_client.hpp"
 #include "game/sophia_intent.hpp"
+#include "game/sophia_knows.hpp"
 #include "game/sophia_regard.hpp"
 
 #include <algorithm>
@@ -267,31 +268,19 @@ void App::sophiaTalked(const std::string& his, const std::string& verdict, const
 }
 
 // The things worth telling that have come up now count as told.
-void App::sophiaTopicsTold(const std::string& said)
+void App::sophiaTopicsTold(const std::string& said, bool his)
 {
     GameRuntime& g = m_game;
-    std::string low = said;
-    for (char& c : low)
-        c = char(std::tolower(static_cast<unsigned char>(c)));
+    std::vector<std::string> told; // (first all, then the flags: one topic opens the next)
     for (const vf::game::SophTopicDef& t : g.data.sophiaTopics)
-        if (sophiaTopicOpen(t) && std::any_of(t.about.begin(), t.about.end(), [&](const std::string& w) {
-                return low.find(w) != std::string::npos;
-            })) {
-            g.state.flags.insert("done:" + t.id);
-            spdlog::info("game: talked about '{}'", t.id);
-            gameSave();
-        }
-}
-
-bool App::sophiaTopicOpen(const vf::game::SophTopicDef& topic) const
-{
-    const vf::game::GameState& state = m_game.state;
-    const vf::game::InteractDef* it = m_game.data.interactable(topic.id);
-    return it && !topic.about.empty() && !state.has("done:" + topic.id) &&
-           std::all_of(it->needs.begin(), it->needs.end(),
-                       [&](const std::string& f) { return state.has(f); }) &&
-           std::none_of(it->unless.begin(), it->unless.end(),
-                        [&](const std::string& f) { return state.has(f); });
+        if (vf::game::topicOpen(g.data, g.state, t) && vf::game::topicTold(t, said, his))
+            told.push_back(t.id);
+    for (const std::string& id : told) {
+        g.state.flags.insert("done:" + id);
+        spdlog::info("game: talked about '{}'", id);
+    }
+    if (!told.empty())
+        gameSave();
 }
 
 // Told to the model with every sentence of his: what she could bring up, and what
@@ -299,19 +288,7 @@ bool App::sophiaTopicOpen(const vf::game::SophTopicDef& topic) const
 std::string App::sophiaChatNotes() const
 {
     const GameRuntime& g = m_game;
-    std::string s;
-    for (const vf::game::SophTopicDef& t : g.data.sophiaTopics) {
-        if (!sophiaTopicOpen(t))
-            continue;
-        std::string tell = t.tell.empty() ? g.data.interactable(t.id)->tells.facts : t.tell;
-        if (tell.empty())
-            for (const vf::game::Effect& e : g.data.interactable(t.id)->effects)
-                if (e.kind == vf::game::Effect::Kind::Message)
-                    tell += (tell.empty() ? "" : " ") + e.arg;
-        if (!tell.empty())
-            s += " Not talked about yet; bring it up in your own words once it fits: " + tell.substr(0, 500);
-        break;
-    }
+    std::string s = vf::game::topicNotes(g.data, g.state);
     const std::string& no = g.mind.refused;
     if (!no.empty() && g.time - g.mind.refusedAt < 180.f)
         for (const vf::game::SophActionDef& a : g.data.sophiaActions)
@@ -377,6 +354,34 @@ void App::gameGive(const std::string& id)
         return;
     }
     gameGiven(*v, id);
+}
+
+bool App::sophiaTakesBite(float dist)
+{
+    GameRuntime& g = m_game;
+    if (dist > 2.6f || g.player.inWater || g.player.onTrunk)
+        return false;
+    const auto& states = g.data.sophiaBody.states;
+    const auto hungry = states.find("hungry");
+    for (const std::string& id : g.state.inventory) {
+        const vf::game::ItemDef* item = g.data.item(id);
+        const vf::game::SophGiveDef* v = item && item->bite > 0.f ? gameGiveDef(id) : nullptr;
+        if (!v || v->eases != "hungry")
+            continue;
+        const std::string name = item->name, act = v->action;
+        if (!g.state.giveAway(g.data, std::string(id)))
+            return false;
+        spdlog::info("game: sophia eats out of his pack: {}", name);
+        g.state.her.fed = 1.f;
+        if (hungry != states.end() && !hungry->second.his.empty())
+            sophiaUtter(hungry->second.his, "");
+        g.audio.play("pickup");
+        sophiaDoesNow(act);
+        gameSyncProps();
+        gameSave();
+        return true;
+    }
+    return false;
 }
 
 void App::gameGiven(const vf::game::SophGiveDef& given, const std::string& id)

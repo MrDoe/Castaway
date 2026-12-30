@@ -105,9 +105,9 @@ void App::recordStudioFrame(VkCommandBuffer cmd, const vf::RaymarchPush& push)
         m_furPass.record(cmd, push);
         computeToCompute(cmd);
     }
-    // her hair's edge, over the fur and foliage cards drawn behind it
+    // smoke and her hair's edge, over the fur and foliage cards drawn behind them
     if (!m_microSvoPass.empty())
-        m_microSvoPass.recordHairEdge(cmd, push);
+        m_microSvoPass.recordOverCards(cmd, push);
 
     const uint32_t profBase = uint32_t(m_frameIdx % kMaxFramesInFlight) * kProfMarks;
     auto profMark = [&](uint32_t mark) {

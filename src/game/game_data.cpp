@@ -403,6 +403,136 @@ float timeOfDay(const std::string& s)
 }
 
 // The pit ("fire") and the kitchen stove ("stove") share one shape.
+bool parseOuthouse(const Json& o, OuthouseDef& h, std::string& err)
+{
+    h.enabled = true;
+    h.mission = text(o, "mission"), h.wanted = text(o, "wanted"), h.asks = text(o, "asks");
+    h.after = strings(o, "after");
+    if (const Json* v = o.find("ground"); v && v->type == Json::Type::Array) {
+        h.ground.clear();
+        for (const Json& m : v->arr)
+            h.ground.push_back(int(m.num(-1)));
+    }
+    h.depth = number(o, "depth", h.depth), h.half = number(o, "half", h.half);
+    h.back = number(o, "back", h.back), h.slope = number(o, "slope", h.slope);
+    for (const Json& p : list(o, "off")) {
+        OuthouseDef::Off off;
+        if (const Json* at = p.find("at"); at && at->type == Json::Type::Array && at->arr.size() == 2)
+            off.at = { float(at->arr[0].num(0)), float(at->arr[1].num(0)) };
+        off.radius = number(p, "radius", 0.f), off.says = text(p, "says");
+        h.off.push_back(std::move(off));
+    }
+    h.sand = text(o, "sand"), h.steep = text(o, "steep"), h.cramped = text(o, "cramped"), h.well = text(o, "well");
+    const auto part = [](const Json& p, OuthouseDef::Part& out) {
+        out.file = text(p, "file"), out.says = text(p, "says"), out.hers = text(p, "hers");
+        if (const Json* t = p.find("tied"))
+            out.tied = t->boolean(false);
+        return !out.file.empty() && vec3Of(p, "at", out.at);
+    };
+    bool good = true;
+    for (const Json& p : list(o, "stages"))
+        good = part(p, h.stages.emplace_back()) && good;
+    if (const Json* d = o.find("door"); d && d->type == Json::Type::Object) {
+        good = part(*d, h.door) && good;
+        h.swing = number(*d, "swing", h.swing);
+        if (const Json* at = d->find("hinge"); at && at->type == Json::Type::Array && at->arr.size() == 2)
+            h.hinge = { float(at->arr[0].num(0)), float(at->arr[1].num(0)) };
+    } else
+        good = false;
+    h.good = text(o, "good"), h.deeper = text(o, "deeper"), h.shortLogs = text(o, "shortLogs"), h.thanks = text(o, "thanks");
+    h.needs = strings(o, "needs"), h.missing = text(o, "missing", "Something is missing.");
+    if (const Json* each = o.find("missingEach"); each && each->type == Json::Type::Object)
+        for (const std::string& n : h.needs)
+            if (const std::string words = text(*each, n.c_str()); !words.empty())
+                h.missingEach[n] = words;
+    h.hammer = text(o, "hammer"), h.blows = int(number(o, "blows", float(h.blows)));
+    h.herWork = text(o, "herWork");
+    h.action = text(o, "action"), h.stays = number(o, "stays", h.stays), h.waits = text(o, "waits");
+    h.occupied = strings(o, "occupied"), h.barges = strings(o, "barges"), h.again = strings(o, "again");
+    if (!good || h.stages.empty() || h.wanted.empty() || h.mission.empty() || !(h.depth > 0.f && h.half > 0.f && h.stays > 0.f)) {
+        err = "\"outhouse\": needs \"mission\", \"wanted\", \"stages\" and a \"door\" with \"file\" and \"at\", and sizes over 0";
+        return false;
+    }
+    return true;
+}
+
+bool parseAnimals(const Json& o, AnimalsDef& a, std::string& err)
+{
+    a.enabled = true;
+    for (const Json& p : list(o, "all")) {
+        AnimalDef one { text(p, "layer"), text(p, "name"), false };
+        if (const Json* m = p.find("milk"))
+            one.milk = m->boolean(false);
+        one.of = text(p, "of");
+        if (const Json* u = p.find("udder"); u && u->type == Json::Type::Array && u->arr.size() == 2)
+            one.udder = { float(u->arr[0].n), float(u->arr[1].n) };
+        if (one.milk && !(one.udder.x > 0.f)) {
+            err = "\"animals\": " + one.layer + " has milk and needs an \"udder\"";
+            return false;
+        }
+        if (one.layer.empty() || one.name.empty()) {
+            err = "\"animals\": each needs a \"layer\" and a \"name\"";
+            return false;
+        }
+        a.all.push_back(std::move(one));
+    }
+    a.hayRadius = number(o, "hayRadius", a.hayRadius), a.carry = int(number(o, "carry", float(a.carry)));
+    a.perHay = number(o, "perHay", a.perHay), a.perStroke = number(o, "perStroke", a.perStroke), a.shy = number(o, "shy", a.shy);
+    a.strokeHours = number(o, "strokeHours", a.strokeHours), a.hungryHours = number(o, "hungryHours", a.hungryHours);
+    a.milkHours = number(o, "milkHours", a.milkHours);
+    a.milkWater = number(o, "milkWater", a.milkWater), a.milkFood = number(o, "milkFood", a.milkFood);
+    a.milkAction = text(o, "milkAction");
+    a.drinkEvery = number(o, "drinkEvery", a.drinkEvery), a.drinkSeconds = number(o, "drinkSeconds", a.drinkSeconds);
+    a.drinkBow = number(o, "drinkBow", a.drinkBow);
+    a.wooSeconds = number(o, "wooSeconds", a.wooSeconds), a.wooLines = strings(o, "wooLines"), a.wooDone = text(o, "wooDone");
+    a.milkNeeds = strings(o, "milkNeeds"), a.hayHeld = text(o, "hayHeld");
+    for (const auto& [key, words] : std::initializer_list<std::pair<const char*, std::string*>> {
+             { "takeHay", &a.takeHay }, { "hayTaken", &a.hayTaken }, { "hayFull", &a.hayFull }, { "stroke", &a.stroke },
+             { "stroked", &a.stroked }, { "shies", &a.shies }, { "feed", &a.feed }, { "fed", &a.fed }, { "sated", &a.sated },
+             { "tame", &a.tame }, { "milk", &a.milk }, { "milked", &a.milked }, { "dry", &a.dry }, { "milkMissing", &a.milkMissing }, { "milkAlone", &a.milkAlone } })
+        *words = text(o, key);
+    if (const Json* s = o.find("lesson"); s && s->type == Json::Type::Object) {
+        AnimalsDef::Lesson& l = a.lesson;
+        for (const Json& p : list(*s, "steps")) {
+            AnimalsDef::Lesson::Step one { text(p, "line"), text(p, "hands", "milk"), false, number(p, "seconds", 3.f) };
+            if (const Json* him = p.find("toHim"))
+                one.toHim = him->boolean(false);
+            if (one.line.empty() || std::find(kMilkHands.begin(), kMilkHands.end(), one.hands) == kMilkHands.end()) {
+                err = "\"animals\": a step of the \"lesson\" needs a \"line\" and hands she knows, not \"" + one.hands + "\"";
+                return false;
+            }
+            l.steps.push_back(std::move(one));
+        }
+        l.flag = text(*s, "flag"), l.near = number(*s, "near", l.near);
+        l.hisSeconds = number(*s, "hisSeconds", l.hisSeconds), l.last = number(*s, "last", l.last);
+        l.done = text(*s, "done"), l.shy = text(*s, "shy"), l.attempt = text(*s, "attempt");
+        l.tried = text(*s, "tried"), l.alone = text(*s, "alone");
+        if (l.flag.empty() || l.steps.empty()) {
+            err = "\"animals\": \"lesson\" needs a \"flag\" and \"steps\"";
+            return false;
+        }
+    }
+    if (const Json* s = o.find("stray"); s && s->type == Json::Type::Object) {
+        AnimalsDef::Stray& w = a.stray;
+        w.layer = text(*s, "layer"), w.after = strings(*s, "after");
+        w.radius = number(*s, "radius", w.radius), w.nights = int(number(*s, "nights", float(w.nights)));
+        w.asks = text(*s, "asks"), w.found = text(*s, "found"), w.needs = text(*s, "needs");
+        w.back = text(*s, "back"), w.thanks = text(*s, "thanks");
+        const Json* home = s->find("home");
+        const bool placed = home && home->type == Json::Type::Array && home->arr.size() == 2;
+        if (!a.find(w.layer) || !vec3Of(*s, "at", w.at) || !placed) {
+            err = "\"animals\": \"stray\" needs the \"layer\" of one of them, \"at\" and \"home\"";
+            return false;
+        }
+        w.home = { float(home->arr[0].num(0)), float(home->arr[1].num(0)) };
+    }
+    if (a.all.empty() || !vec3Of(o, "hay", a.hay) || a.carry < 1 || !(a.perHay > 0.f && a.perStroke > 0.f)) {
+        err = "\"animals\": needs \"all\", the place of the \"hay\", and carry, perHay and perStroke over 0";
+        return false;
+    }
+    return true;
+}
+
 bool parseFire(const Json& f, const char* name, FireDef& fire, std::string& err)
 {
     const std::string owner = std::string("\"") + name + "\": ";
@@ -423,6 +553,8 @@ bool parseFire(const Json& f, const char* name, FireDef& fire, std::string& err)
     }
     fire.logs = int(number(f, "logs", float(fire.logs)));
     fire.burnMinutes = number(f, "burnMinutes", fire.burnMinutes);
+    fire.notNow = text(f, "notNow");
+    fire.about = strings(f, "about");
     fire.needs = strings(f, "needs");
     fire.missing = text(f, "missing", "Something is missing.");
     fire.region = text(f, "region");
@@ -716,13 +848,13 @@ bool crossCheck(const GameData& d, std::string& err)
             err = "sophia action '" + a.id + "': uses '" + a.uses + "', which is no tool of the game";
             return false;
         }
-        if (a.logs > 0 && d.chop.blockAt(a.face) < 0) {
+        if (a.chops() && d.chop.blockAt(a.face) < 0) {
             err = "sophia action '" + a.id + "': fetched logs are split at a block of \"chop\": face must be one";
             return false;
         }
-        if (!a.dressItem.empty() && ((a.swim.empty() && a.sun.towel.empty()) || !d.item(a.dressItem))) {
+        if (!a.dressItem.empty() && ((!a.intoWater() && a.sun.towel.empty()) || !d.item(a.dressItem))) {
             err = "sophia action '" + a.id + "': dressItem '" + a.dressItem +
-                  "' needs a swim or a sun, and an item of the game";
+                  "' needs a swim, a dive or a sun, and an item of the game";
             return false;
         }
         if (!a.sun.towel.empty() && (a.dressItem.empty() || !a.hasSpot || !(a.sun.minutes > 0.f))) {
@@ -768,6 +900,10 @@ bool crossCheck(const GameData& d, std::string& err)
     // ...and the ones the survival rules set themselves (game_state.cpp)
     if (d.well.enabled)
         flags.insert({ "done:wellsite", "done:well", "done:drink" });
+    if (d.outhouse.enabled)
+        flags.insert({ d.outhouse.wanted, "done:outhouse_pit", "done:outhouse" });
+    if (!d.animals.stray.layer.empty())
+        flags.insert({ "stray:gone", "stray:found", "stray:told", "done:stray" });
     if (d.rain.enabled)
         flags.insert({ "rain:empty", "rain:last", "water:none" });
     if (!d.quarry.mats.empty())
@@ -816,6 +952,10 @@ bool crossCheck(const GameData& d, std::string& err)
         if (!l.flag.empty())
             flags.insert(l.flag); // set by the app on the first opening
     }
+    if (d.sophiaDive.enabled)
+        flags.insert({ "dive:asked", "dive:course" }); // she has asked for her course; he has agreed
+    for (const DiveLessonDef& l : d.sophiaDive.lessons)
+        flags.insert(l.flag);
     for (const MissionDef& m : d.missions)
         for (const std::string& f : { m.unlock, m.done })
             if (!f.empty() && !flags.count(f)) {
@@ -1108,6 +1248,11 @@ bool crossCheck(const GameData& d, std::string& err)
             err = "sophia story: nothing is told of '" + s.flag + "'";
             return false;
         }
+        for (const std::string& f : s.unless)
+            if (!flags.count(f)) {
+                err = "sophia story '" + s.flag + "' ends with unknown flag '" + f + "'";
+                return false;
+            }
         if (s.unseen.empty() != s.about.empty()) {
             err = "sophia story '" + s.flag + "': `unseen` and `about` go together";
             return false;
@@ -1178,6 +1323,9 @@ bool crossCheck(const GameData& d, std::string& err)
     for (const SophTopicDef& t : d.sophiaTopics)
         if (!d.interactable(t.id)) {
             err = "sophia topic '" + t.id + "' is not an interactable";
+            return false;
+        } else if (!t.his.empty() && (t.about.empty() || t.tell.empty())) {
+            err = "sophia topic '" + t.id + "' is his to tell: it needs `about`, and `tell` for what she knows until then";
             return false;
         }
     for (const auto& [owner, needs] : { std::pair<const char*, const std::vector<std::string>*> {
@@ -1386,6 +1534,7 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
     if (const Json* dig = root.find("dig")) {
         d.digDiameter = number(*dig, "diameter", d.digDiameter);
         d.pickDiameter = number(*dig, "pickDiameter", d.pickDiameter);
+        d.digRough = std::clamp(number(*dig, "rough", d.digRough), 0.f, 0.5f);
         d.animalRefusal = text(*dig, "animalRefusal", d.animalRefusal);
     }
 
@@ -1398,6 +1547,15 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
         const std::string night = text(*c, "night");
         d.clock.nightAt = night.empty() ? d.clock.stop : timeOfDay(night);
         d.clock.nightFalls = flagOf(*c, "nightFalls", false);
+    }
+    if (const Json* s = root.find("storm"); s && s->type == Json::Type::Object) {
+        d.storm.enabled = true;
+        d.storm.until = timeOfDay(text(*s, "until"));
+        d.storm.clear = timeOfDay(text(*s, "clear"));
+        if (!d.clock.enabled || d.storm.until < 0.f || !(d.storm.clear > d.storm.until)) {
+            err = "\"storm\" needs a \"clock\", and \"until\" before \"clear\" (\"HH:MM\")";
+            return false;
+        }
     }
     if (const Json* p = root.find("power"); p && p->type == Json::Type::Object) {
         d.power.when = text(*p, "when");
@@ -1560,6 +1718,35 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             return false;
         }
     }
+    if (const Json* f = root.find("felling"); f && f->type == Json::Type::Object) {
+        FellingDef& w = d.felling;
+        w.enabled = true;
+        w.trees = text(*f, "trees", w.trees);
+        w.ability = text(*f, "ability", w.ability);
+        w.saw = text(*f, "saw", "");
+        w.sawMissing = text(*f, "sawMissing", "");
+        w.blows = int(number(*f, "blows", float(w.blows)));
+        w.limbing = int(number(*f, "limbing", float(w.limbing)));
+        w.logs = int(number(*f, "logs", float(w.logs)));
+        w.cut = int(number(*f, "cut", float(w.cut)));
+        w.height = number(*f, "height", w.height);
+        w.fallSeconds = number(*f, "fallSeconds", w.fallSeconds);
+        w.sproutHours = number(*f, "sproutHours", w.sproutHours);
+        w.prompt = text(*f, "prompt", w.prompt);
+        w.her = text(*f, "her", "");
+        w.animal = text(*f, "animal", "");
+        if (w.trees.empty() || w.blows < 1 || w.limbing < 1 || w.logs < 1 || w.logs > 16 || w.cut < 1 ||
+            !(w.height >= 0.2f && w.fallSeconds > 0.f && w.sproutHours > 0.f)) {
+            err = "\"felling\": needs \"trees\", counts of at least 1, height, fallSeconds and sproutHours";
+            return false;
+        }
+    }
+    if (const Json* o = root.find("outhouse"); o && o->type == Json::Type::Object)
+        if (!parseOuthouse(*o, d.outhouse, err))
+            return false;
+    if (const Json* o = root.find("animals"); o && o->type == Json::Type::Object)
+        if (!parseAnimals(*o, d.animals, err))
+            return false;
     if (const Json* f = root.find("fire"); f && f->type == Json::Type::Object)
         if (!parseFire(*f, "fire", d.fire, err))
             return false;
@@ -1672,6 +1859,7 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
         i.toolName = text(o, "toolName", i.name);
         i.held = text(o, "held");
         i.eatMessage = text(o, "eat");
+        i.bite = number(o, "bite", 0.f);
         if (!parseEffects(o, i.id, i.effects, err))
             return false;
         if (const std::string voice = text(o, "voice"); !voice.empty())
@@ -1776,6 +1964,7 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
                 f.smile = float(number(o, "smile", f.smile));
                 f.lids = float(number(o, "lids", f.lids));
                 f.headDown = float(number(o, "headDown", f.headDown));
+                f.sorrow = std::clamp(float(number(o, "sorrow", f.sorrow)), 0.f, 1.f);
                 f.tilt = float(number(o, "tilt", f.tilt));
                 f.flirts = flagOf(o, "flirts", false);
                 if (o.find("eyes"))
@@ -1844,7 +2033,7 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             d.sophiaGestures.push_back(std::move(g));
         }
         for (const Json& o : list(*soph, "story"))
-            d.sophiaStory.push_back({ text(o, "flag"), text(o, "text"), text(o, "unseen"), strings(o, "about") });
+            d.sophiaStory.push_back({ text(o, "flag"), text(o, "text"), text(o, "unseen"), strings(o, "about"), strings(o, "unless") });
         if (const Json* will = soph->find("will"); will && !parseWill(*will, d.sophiaWill, err))
             return false;
         if (const Json* timing = soph->find("timing"); timing && !parseTiming(*timing, d.sophiaTiming, err))
@@ -1859,11 +2048,13 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             t.when = text(o, "when");
             t.tell = text(o, "tell");
             t.about = strings(o, "about");
+            t.his = strings(o, "his");
             d.sophiaTopics.push_back(std::move(t));
         }
         if (const Json* chat = soph->find("chat")) {
             d.sophiaChat.system = text(*chat, "system");
             d.sophiaChat.regard.her = strings(*chat, "her");
+            d.sophiaChat.onlyTalk = strings(*chat, "onlyTalk");
             for (const Json& o : list(*chat, "regard")) {
                 SophRegardKind k;
                 k.id = text(o, "id");
@@ -1988,6 +2179,7 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             a.id = text(o, "id");
             a.hint = text(o, "hint");
             a.phrases = strings(o, "phrases");
+            a.saidAs = strings(o, "saidAs");
             const auto pair = [&](const char* key, glm::vec2& out) {
                 const auto& v = list(o, key);
                 if (v.size() != 2)
@@ -2007,6 +2199,8 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             a.clip = text(o, "clip");
             a.tool = text(o, "tool");
             a.carry = text(o, "carry");
+            a.stands = strings(o, "stands");
+            a.offers = text(o, "offers");
             a.toolThere = flagOf(o, "toolThere", false);
             a.uses = text(o, "uses");
             a.asks = text(o, "asks");
@@ -2022,7 +2216,9 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
                 a.fetchSeconds = float(number(*f, "seconds", a.fetchSeconds));
                 a.fetchClip = text(*f, "clip");
                 a.load = text(*f, "load");
-                if (!at("spot", a.fetchSpot) || !at("face", a.fetchFace) || a.logs < 1 || !a.hasSpot ||
+                a.builds = flagOf(*f, "wood", false); // (where, is settled as she goes)
+                const bool where = at("spot", a.fetchSpot) && at("face", a.fetchFace);
+                if (!(where || a.builds) || a.logs < 1 || !a.hasSpot ||
                     a.gotoSpot || a.here) {
                     err = "sophia action '" + a.id + "': fetch needs spot, face and logs, and the action a spot to work at";
                     return false;
@@ -2080,6 +2276,7 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             for (const Json& p : list(o, "swim"))
                 a.swim.emplace_back(p.arr.size() == 2 ? glm::vec2(p.arr[0].num(0), p.arr[1].num(0))
                                                       : glm::vec2(std::numeric_limits<float>::quiet_NaN()));
+            a.dive = flagOf(o, "dive", false);
             a.dryMinutes = float(number(o, "dryMinutes", 0.f));
             a.dressItem = text(o, "dressItem");
             a.dressShow = text(o, "dressShow");
@@ -2164,6 +2361,10 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
                         return false;
                     }
             }
+            if (a.dive && (!a.hasSpot || a.here || !a.swim.empty())) {
+                err = "sophia action '" + a.id + "': a dive needs a spot, and is no swim";
+                return false;
+            }
             if (!a.swim.empty() &&
                 (a.swim.size() < 3 || !a.hasSpot || a.here ||
                  std::any_of(a.swim.begin(), a.swim.end(), [](glm::vec2 p) { return p != p; }))) {
@@ -2176,10 +2377,12 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             for (const auto& [reason, line] : a.refuse)
                 if (line.empty() || (reason != "night" && reason != "cold" && reason != "tired" &&
                                      reason != "again" && reason != "mood" && reason != "hurt" && reason != "needs" &&
+                                     !(a.dive && reason == "hungry") &&
+                                     (a.condition.empty() || reason != a.condition) &&
                                      std::find(a.needs.begin(), a.needs.end(), reason) == a.needs.end() &&
                                      std::find(a.unless.begin(), a.unless.end(), reason) == a.unless.end())) {
                     err = "sophia action '" + a.id + "': refuse '" + reason +
-                          "' (use night, cold, tired, again, mood, hurt, needs, or one of its needs or unless, each with a line)";
+                          "' (use night, cold, tired, again, mood, hurt, needs, its condition, or one of its needs or unless, each with a line)";
                     return false;
                 }
             d.sophiaActions.push_back(std::move(a));
@@ -2217,6 +2420,7 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
                     s.below = float(number(*st, "below", s.below));
                     s.say = text(*st, "say");
                     s.without = text(*st, "without");
+                    s.his = text(*st, "his");
                     s.clip = text(*st, "clip");
                     s.eyes = float(number(*st, "eyes", s.eyes));
                     s.she = text(*st, "she");
@@ -2359,6 +2563,72 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             if (!good) {
                 err = "sophia bag: needs model, track, flag, clip and pos [x,z]; search, say and "
                       "fists are lists of pairs, bed has a pos [x,y,z]";
+                return false;
+            }
+        }
+        if (const Json* o = soph->find("dive")) {
+            SophDiveDef& dive = d.sophiaDive;
+            dive.enabled = true;
+            const std::pair<const char*, float*> all[] = {
+                { "side", &dive.side },       { "behind", &dive.behind },     { "room", &dive.room },
+                { "trailRoom", &dive.trailRoom }, { "pace", &dive.pace },     { "rise", &dive.rise },
+                { "upAt", &dive.upAt },       { "breathes", &dive.breathes }, { "losesAt", &dive.losesAt },
+                { "waits", &dive.waits },     { "beyond", &dive.beyond },
+            };
+            bool good = true;
+            for (const auto& [key, value] : all) {
+                *value = float(number(*o, key, double(*value)));
+                good = good && *value > 0.f;
+            }
+            dive.answer = text(*o, "answer");
+            dive.gone = strings(*o, "gone");
+            if (const Json* w = o->find("wish")) {
+                good = good && whenOf(*w, dive.wish);
+                dive.trust = float(number(*w, "trust", 0.0));
+                dive.again = int(number(*w, "again", double(dive.again)));
+                dive.asks = strings(*w, "asks");
+                dive.asksAgain = strings(*w, "asksAgain");
+                dive.onYes = strings(*w, "yes");
+                dive.onLater = strings(*w, "later");
+            }
+            const auto place = [](const Json& at, glm::vec2& p) {
+                if (at.arr.size() != 2)
+                    return false;
+                p = { float(at.arr[0].num(0.0)), float(at.arr[1].num(0.0)) };
+                return true;
+            };
+            for (const Json& l : list(*o, "lessons")) {
+                DiveLessonDef t;
+                t.id = text(l, "id");
+                t.flag = text(l, "flag");
+                t.holds = float(number(l, "holds", double(t.holds)));
+                t.signs = strings(l, "signs");
+                const Json *stand = l.find("stand"), *duck = l.find("duck");
+                good = good && !t.id.empty() && !t.flag.empty() && t.holds > 0.f && t.signs.size() == 3 && stand && duck &&
+                       place(*stand, t.stand) && place(*duck, t.duck);
+                for (const Json& at : list(l, "round")) {
+                    t.round.emplace_back();
+                    good = good && place(at, t.round.back());
+                }
+                good = good && !t.round.empty();
+                if (const Json* says = l.find("says"))
+                    for (const std::string& beat : says->keys)
+                        t.says[beat] = strings(*says, beat.c_str());
+                if (const Json* hints = l.find("hints"))
+                    for (const std::string& beat : hints->keys)
+                        t.hints[beat] = text(*hints, beat.c_str());
+                dive.lessons.push_back(std::move(t));
+            }
+            if (o->find("air")) {
+                dive.air.clear();
+                for (const Json& s : list(*o, "air"))
+                    dive.air.push_back(float(s.num(0.0)));
+            }
+            good = good && !dive.air.empty() && dive.upAt < 1.f &&
+                   std::all_of(dive.air.begin(), dive.air.end(), [](float s) { return s > 0.f; });
+            if (!good) {
+                err = "sophia dive: its distances and times are above 0, air is a list of seconds, wish says when, a lesson has "
+                      "id, flag, stand and duck [x,z], round [[x,z]..] and three signs";
                 return false;
             }
         }

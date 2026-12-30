@@ -24,7 +24,7 @@ const int kPaletteN = 57;
 // run-time lookup in one makes a phone GPU compiler (Adreno 810) copy the whole
 // table into per-pixel memory, which cost the terrain pass 60 ms a frame.
 layout(std140, set = 0, binding = 23) uniform TexTable {
-    vec4 matTex[74];   // x = layer index (-1 = none, palette), y = m/tile,
+    vec4 matTex[79];   // x = layer index (-1 = none, palette), y = m/tile,
                        // z = emissive scale (0 = this texture does not emit)
     vec3 palette[57];  // albedo per material id
     vec2 matRefl[57];  // reflectance, roughness (0..1)
@@ -63,6 +63,15 @@ bool underWater(vec2 xz) { return heightAt(xz) < kWaterLevel; }
 // is for the player who swims there: also a wall whose top just stands out of it, and a cave.
 bool seaAt(vec3 p) { return p.y < kWaterLevel && ((gRenderFlags & 131072) != 0 || underWater(p.xz)); }
 bool gUnderwater = false; // camera currently below the fixed water plane
+// Is `p` in the sea and seen through its surface out where no water disk lies (outside the voxel square)?
+// The sea there is painted with the background and has no depth, so nothing else would hide `p`.
+bool underFarSea(vec3 ro, vec3 p)
+{
+    if ((gRenderFlags & 8) == 0 || (gRenderFlags & 131072) == 0 || ro.y <= kWaterLevel || p.y >= kWaterLevel)
+        return false;
+    const vec2 at = mix(ro.xz, p.xz, (ro.y - kWaterLevel) / (ro.y - p.y));
+    return max(abs(at.x), abs(at.y)) > 0.5 * pc.b.x;
+}
 // How far a place lies under the ground (1 = in a cave, where no sun and no sky come): the ground all
 // round it is higher than it is.
 float buried(vec3 p)
@@ -92,15 +101,38 @@ float landOver(vec3 p) { return seaAt(p) ? buried(p) : 0.0; } // the same for a 
 // is suddenly far below it. Where the ray only comes up through the ground there is rock in the way.
 bool seesOut(vec3 ro, vec3 rd)
 {
+    float before = heightAt(ro.xz), earlier = before;
+    bool up = false;
     for (int i = 1; i <= 64; ++i) {
         const vec3 p = ro + rd * (0.4 * float(i));
         if (max(abs(p.x), abs(p.z)) > 0.5 * pc.b.x)
             return true;
-        const float over = p.y - heightAt(p.xz);
-        if (over > 0.0) // (a dug shaft ends at the cave's floor, far below; a mere slope of the isle does not)
-            return over > (ro.y > kWaterLevel ? 1.5 : 0.5);
+        const float ground = heightAt(p.xz), over = p.y - ground;
+        // (a dug shaft ends at the cave's floor, far below; a mere slope of the isle does not. The mouth of a
+        // low passage is not that deep, but its edge is sheer, in one step or, beside its walls, in two)
+        if ((!up && over > (ro.y > kWaterLevel ? 1.5 : 0.5)) || (over > 0.0 && (before - ground > 0.6 || earlier - ground > 0.9)))
+            return true;
+        if (up)
+            return false;
+        up = over > 0.0;
+        earlier = before;
+        before = ground;
     }
     return false;
+}
+// Whether the way from the eye to q never leaves the ground, and q lies in it too: the end of a passage
+// dug up to a hand's breadth under a slope is a wall, though the open is right behind it.
+bool staysUnder(vec3 ro, vec3 q)
+{
+    if (heightAt(q.xz) - q.y < 0.15)
+        return false; // (the turf, seen from below)
+    const float far = length(q - ro);
+    for (float t = 0.4; t < min(far, 25.6); t += 0.4) {
+        const vec3 p = mix(ro, q, t / far);
+        if (p.y > heightAt(p.xz))
+            return false;
+    }
+    return true;
 }
 // Whether p stands out on the land while the eye is in a cave (App::frameRenderFlags) and no hole leads to it.
 bool outOfCave(vec3 p, vec3 ro)
@@ -246,18 +278,29 @@ float causticAt(vec2 xz, float t)
 // steps, and fewer samples left square patches of foam in the shallows.
 vec2 gSmoothAt = vec2(1e9); // the last place asked, and its answer
 float gSmoothBed = 0.0;
+float gSmoothWet = 0.0; // how much of what lies round it is under water, 0..1
 float smoothBedAt(vec2 xz)
 {
     if (xz == gSmoothAt)
         return gSmoothBed;
-    float sum = 0.0;
+    float sum = 0.0, wet = 0.0;
     for (int i = 0; i < 12; ++i) {
         float a = float(i) * 2.3999632;
-        sum += heightAt(xz + vec2(cos(a), sin(a)) * (0.25 + 0.075 * float(i)));
+        float bed = heightAt(xz + vec2(cos(a), sin(a)) * (0.25 + 0.075 * float(i)));
+        sum += bed;
+        wet += bed < kWaterLevel ? 1.0 : 0.0;
     }
     gSmoothAt = xz;
+    gSmoothWet = wet / 12.0;
     gSmoothBed = sum / 12.0;
     return gSmoothBed;
+}
+
+// 0 in the water that stands in a hole dug in the beach, with land all round it; 1 in the sea.
+float openWater(vec2 xz)
+{
+    smoothBedAt(xz);
+    return smoothstep(0.05, 0.25, gSmoothWet);
 }
 
 // Breakers running up the beach, from the depth of water under a point: lines
@@ -293,7 +336,8 @@ vec2 breakers(vec2 xz, float depth)
     float hem = 1.0 - smoothstep(0.015, 0.05 + 0.10 * surge, edge);
     cover = max(cover, hem * smoothstep(0.18, 0.55, lace + 0.25 * surge));
     float face = smoothstep(0.80, 0.97, s) * near * smoothstep(0.08, 0.25, depth);
-    return clamp(vec2(cover, face), 0.0, 1.0);
+    // (no surf in a dug hole)
+    return clamp(vec2(cover, face), 0.0, 1.0) * openWater(xz);
 }
 
 
@@ -816,6 +860,9 @@ float sunFade()
 const float kDaySunGain = 1.65;
 const vec3 kDaySunTint = vec3(1.00, 0.955, 0.88);
 const float kDaySkyFill = 0.55;
+// How much of the sun still reaches a place in the shade out of doors, through crowns and from what is lit
+// round it: the same for the grass and for the ground it grows on, or each tuft is a square in the other.
+const float kShadeSun = 0.14;
 
 float dayLight()
 {
@@ -831,9 +878,29 @@ float dayAmbient(float enclosed)
     return mix(mix(1.0, kDaySkyFill, dayLight()), 1.0, smoothstep(0.0, 0.25, enclosed));
 }
 
+// How much of a storm's thick cloud is overhead: 0 = the fair sky (everywhere but
+// at the start of a game that has a "storm"), 1 = the sky is full of it.
+float stormCloud()
+{
+    return clamp(pc.sunDir.w, 0.0, 1.0);
+}
+
+// What of the sun comes through that cloud.
+float stormSun()
+{
+    return 1.0 - 0.84 * smoothstep(0.05, 0.90, stormCloud());
+}
+
+// The light under it: grey and duller. Exactly `col` without a storm.
+vec3 stormGrey(vec3 col)
+{
+    float lum = min(dot(col, vec3(0.3, 0.55, 0.15)), 1.1);
+    return mix(col, lum * vec3(0.56, 0.60, 0.67), 0.85 * stormCloud());
+}
+
 vec3 sunCol()
 {
-    return kSunCol * sunFade() * mix(vec3(1.0), kDaySunTint * kDaySunGain, dayLight());
+    return kSunCol * stormSun() * sunFade() * mix(vec3(1.0), kDaySunTint * kDaySunGain, dayLight());
 }
 
 // How much of the NOON sky is still lit, as a function of sun elevation.
@@ -947,6 +1014,51 @@ float cumulusField(vec2 p, float t)
     return v;
 }
 
+// The storm's cloud at `p` of its layer, about 0.15..0.85: great soft banks, torn
+// at the edges, lower and faster than the fair-weather heaps (after those of the
+// opening film: tools/film/stage.py).
+float stormField(vec2 p, float t)
+{
+    const mat2 turn = mat2(0.80, 0.60, -0.60, 0.80);
+    vec2 wind = vec2(0.045, 0.017) * t;
+    vec2 q = p * 1.5 + wind;
+    q += 0.30 * (vec2(wnoise(q * 1.3 + 7.9), wnoise(q * 1.3 + 41.3)) - 0.5);
+    float v = 0.0, amp = 0.50, freq = 1.0;
+    for (int k = 0; k < 6; ++k) {
+        v += amp * wnoise(q * freq + wind * 0.35 * float(k) + 13.7 * float(k) + 3.1);
+        q = turn * q;
+        amp *= 0.5;
+        freq *= 2.07;
+    }
+    return v;
+}
+
+// Lay it over the sky `col`. Colours relative to `fair`, the sky without its cumulus
+// (whose white heads shone through):
+// slate where it is thick, pale at the torn edges, a paler strip over the sea.
+vec3 stormClouds(vec3 d, vec3 fair, vec3 col)
+{
+    float storm = stormCloud();
+    float lum = min(dot(fair, vec3(0.3, 0.55, 0.15)), 1.1);
+    col = stormGrey(col);
+    if (d.y <= 0.0)
+        return col;
+    // a dome, not a flat ceiling: there the banks were drawn out into streaks
+    vec2 p = d.xz / (d.y + 0.42);
+    float t = pc.misc.y;
+    float v = stormField(p, t);
+    float cover = mix(0.72, 0.20, storm); // it breaks up as it goes
+    float a = smoothstep(cover, cover + 0.13, v) * smoothstep(0.0, 0.07, d.y) * smoothstep(0.0, 0.12, storm);
+    if (a <= 0.001)
+        return col;
+    float above = stormField(p - p / (length(p) + 1e-4) * 0.10, t);
+    float thick = smoothstep(cover + 0.03, cover + 0.26, v), body = smoothstep(0.30, 0.68, v);
+    float lit = clamp(0.80 - 0.45 * thick - 0.38 * body + (v - above) * 1.5, 0.0, 1.0);
+    vec3 cloud = lum * mix(vec3(0.14, 0.165, 0.20), vec3(0.62, 0.66, 0.72), lit);
+    cloud = mix(cloud, stormGrey(fair), 0.55 * (1.0 - smoothstep(0.03, 0.18, d.y)));
+    return mix(col, cloud, a);
+}
+
 vec3 skyColor(vec3 d)
 {
     // Preetham / Hosek-inspired sky with turbidity-controlled Perez distribution
@@ -990,6 +1102,7 @@ vec3 skyColor(vec3 d)
     col += sunsetTint * horizBand * lowSun * (0.20 + 1.75 * pow(cosGamma, 2.0));
     col = mix(col, col * vec3(1.16, 0.87, 0.72) + vec3(0.07, 0.02, 0.0),
               lowSun * 0.80 * horizBand * (0.15 + 0.85 * clamp(cosGamma, 0.0, 1.0)));
+    vec3 fair = col;
     // ---- fair-weather cumulus, drifting (cumulusField above) ----
     if (d.y > 0.0) {
         // a flat layer overhead: clouds shrink and flatten towards the horizon
@@ -1024,6 +1137,8 @@ vec3 skyColor(vec3 d)
             col = mix(col, cloudCol, a * 0.96);
         }
     }
+    if (stormCloud() > 0.0)
+        col = stormClouds(d, fair, col);
     col *= sunDaylight(); // after the clouds, so the deck dims with the sky
     return applyNight(d, col, true);
 }
@@ -1070,6 +1185,8 @@ vec3 skyColorFast(vec3 d)
     col += sunsetTint * horizBand * lowSun * (0.20 + 1.75 * pow(cosGamma, 2.0));
     col = mix(col, col * vec3(1.16, 0.87, 0.72) + vec3(0.07, 0.02, 0.0),
               lowSun * 0.80 * horizBand * (0.15 + 0.85 * clamp(cosGamma, 0.0, 1.0)));
+    if (stormCloud() > 0.0)
+        col = stormGrey(col);
     col *= sunDaylight();
     return applyNight(d, col, false);
 }
@@ -1182,6 +1299,8 @@ layout(std430, set = 0, binding = 25) readonly buffer LightUBO {
     vec4 figureA[5];     // ... and its shapes, from A to B; w = radius for the sun
     vec4 figureB[5];     // w = radius for the sky's light
     vec4 sunMap[2];      // the sun map's pictures (sun_map.glsl): centre, half width
+    vec4 waterRingBound; // swimmers' rings on the water (game/water_rings.hpp): a circle round them (z = 0: none)
+    vec4 waterRing[24];  // x, z, age (s), strength
     // voxel/lamp_shadow.hpp: a map per light (-1 = none), then the maps - for
     // each cube face kShadowFace^2 distances to the first voxel, a byte each
     int  lampShadowSlot[256];
@@ -1528,7 +1647,7 @@ vec3 fogColor(vec3 rd, vec3 p)
     vec3 fc = skyColorFast(rd) * 0.88;
     float sunAmt = pow(clamp(dot(rd, kSunDir), 0.0, 1.0), 3.0);
     float lowSun = 1.0 - smoothstep(0.08, 0.55, kSunDir.y);
-    fc += mix(vec3(1.0, 0.75, 0.45), vec3(1.0, 0.55, 0.30), lowSun) * (0.10 + 0.12 * lowSun) * sunAmt;
+    fc += mix(vec3(1.0, 0.75, 0.45), vec3(1.0, 0.55, 0.30), lowSun) * (0.10 + 0.12 * lowSun) * sunAmt * stormSun();
     fc *= clamp(0.60 + 0.40 * clamp((p.y + 1.5) * 0.08, 0.0, 1.0), 0.0, 1.0);
     return fc;
 }
@@ -1785,6 +1904,37 @@ float waterFootprint(vec3 rd, float t)
     return t * 2.0 * pc.a.x / max(pc.a.w, 1.0) / sqrt(max(abs(rd.y), 0.03));
 }
 
+// What swimmers leave on the water: rings that run out from each stroke (xy = their slope)
+// and the froth of the water they beat (z = its cover).
+vec3 swimmersAt(vec2 xz, float footprint)
+{
+    const vec3 bound = lights.waterRingBound.xyz;
+    if (bound.z <= 0.0 || distance(xz, bound.xy) > bound.z)
+        return vec3(0.0);
+    vec3 got = vec3(0.0);
+    for (int i = 0; i < 24; ++i) {
+        const vec4 r = lights.waterRing[i];
+        if (r.w <= 0.0)
+            continue;
+        const vec2 to = xz - r.xy;
+        const float d = length(to);
+        const float front = 0.10 + 0.55 * r.z; // (WaterRings::kRuns)
+        const float wide = 0.10 + 0.05 * r.z, len = 0.22 + 0.05 * r.z;
+        const float off = (d - front) / wide;
+        if (abs(off) < 3.0) {
+            const float fades = exp(-0.55 * r.z) * (1.0 - smoothstep(3.5, 5.0, r.z)) * smoothstep(2.0, 5.0, len / max(footprint, 1e-4));
+            got.xy += to / max(d, 0.02) * (0.62 * r.w * fades * exp(-off * off) * cos(6.2831853 * (d - front) / len));
+        }
+        // the froth: thick where she kicked, drifting apart into patches
+        const float spread = 0.24 + 0.15 * r.z;
+        const float froth = max(r.w - 0.5, 0.0) * 2.4 * exp(-0.9 * r.z) * exp(-d * d / (spread * spread));
+        if (froth > 0.02)
+            got.z = max(got.z, froth * smoothstep(0.75 - 0.75 * froth, 1.0 - 0.4 * froth,
+                                                  0.6 * wnoise(xz * 17.0 + r.xy) + 0.4 * wnoise(xz * 43.0 - r.xy) + 0.18));
+    }
+    return got;
+}
+
 // The normal of the sea at xz: travelling waves from a long swell down to
 // ripples, with peaked crests, bent by slow noise so that no row repeats.
 // Waves too short for the pixel are left out of the normal and returned as
@@ -1816,6 +1966,7 @@ vec3 waterNormal(vec2 xz, float footprint, out float roughness)
         roughness += 0.5 * steep * steep * (1.0 - seen * seen);
         len *= 0.81;
     }
+    slope += swimmersAt(xz, footprint).xy;
     return normalize(vec3(-slope.x, 1.0, -slope.y));
 }
 
@@ -1878,12 +2029,12 @@ float seaOffshore(vec2 xz)
 }
 
 // The bed comes in voxel steps: away from the water's edge its depth is taken
-// as the average over a metre.
+// as the average over a metre (not in a dug hole: that is land).
 float seaDepth(vec2 xz)
 {
     float here = max(kWaterLevel - heightAt(xz), 0.0);
     float around = max(kWaterLevel - smoothBedAt(xz), 0.0);
-    float depth = mix(here, around, smoothstep(0.0, 0.08, here));
+    float depth = mix(here, around, smoothstep(0.0, 0.08, here) * openWater(xz));
     return depth + seaOffshore(xz) * 0.22;
 }
 
@@ -1939,7 +2090,7 @@ vec3 seaColor(vec3 rd, vec3 pw, float tWater, vec3 n, float roughness, vec3 refl
     float fres = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
     fres = mix(fres, min(fres, 0.55), min(roughness * 18.0, 1.0)); // rough water mirrors less
     col = mix(col, reflected, fres);
-    col += waterGlitter(rd, n, roughness, kSunDir, sunCol());
+    col += waterGlitter(rd, n, roughness, kSunDir, sunCol() * (1.0 - stormCloud())); // (no disc to mirror)
     col += waterGlitter(rd, n, roughness, moonDir(), vec3(0.10, 0.13, 0.20) * nightFactor());
 
     // surf and the swash along the shore
@@ -1947,7 +2098,10 @@ vec3 seaColor(vec3 rd, vec3 pw, float tWater, vec3 n, float roughness, vec3 refl
     col *= 1.0 - 0.22 * surf.y;
     vec3 foam = skyFill * 0.55 + sunCol() * (0.18 + 0.55 * day);
     foam *= 0.82 + 0.3 * wnoise(pw.xz * 14.0 + pc.misc.y * 0.4);
-    col = mix(col, foam, surf.x * 0.9);
+    // (clear water over pale sand hardly shows a ripple but for the light it bends: a bright and a dark side)
+    const vec3 swum = swimmersAt(pw.xz, footprint);
+    col *= clamp(1.0 + 1.3 * dot(swum.xy, normalize(kSunDir.xz + vec2(1e-4))), 0.55, 1.6);
+    col = mix(col, foam, max(surf.x * 0.9, 0.85 * min(swum.z, 1.0)));
 
     return mix(col, fogColor(rd, pw), 1.0 - exp(-tWater * 0.0025));
 }

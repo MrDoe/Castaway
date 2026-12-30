@@ -16,6 +16,7 @@
 #include "ai/chat_llm.hpp"
 #include "audio/clip.hpp"
 #include "audio/synth.hpp"
+#include "game/sense.hpp"
 #include "game/sophia_intent.hpp"
 #include "game/sophia_regard.hpp"
 #include "game/own_will.hpp"
@@ -129,7 +130,7 @@ void App::gameChatOpen()
         return;
     // Scripted runs stay deterministic unless the VF_TEST_CHAT hook drives
     // one exchange headlessly (the whole Gemma+TTS path, like the speak hook).
-    if (!gameMayChat())
+    if (!gameMayChat() || gameHeadUnder())
         return;
     if (g.data.sophiaChat.system.empty()) {
         gameMessage("She has nothing to say right now.");
@@ -315,7 +316,7 @@ App::SophiaAsk App::sophiaAskFor(const std::string& text, const std::string& fre
 
     // what she would say no to now, whoever puts it into her mouth, or do only after something else
     for (const vf::game::SophActionDef& a : g.data.sophiaActions) {
-        std::string no = vf::game::sophiaNotYet(a, g.state);
+        std::string no = vf::game::sophiaNotYet(a, g.state, &g.data);
         if (no.empty()) {
             no = sophiaRefusal(a);
             if (!no.empty() && a.id == refused && a.id == wanted && !g.data.sophiaWill.stands.empty())
@@ -391,6 +392,21 @@ App::SophiaAsk App::sophiaAskFor(const std::string& text, const std::string& fre
         if (!cooling)
             g.talk.hurt = r.id;
         break;
+    }
+    // (a word of a list may stand in a sentence that asks for nothing)
+    const vf::game::SophActionDef* named = nullptr;
+    for (const vf::game::SophActionDef& a : g.data.sophiaActions)
+        if (a.id == ask.plainAction && !a.saidAs.empty() && ask.must.empty() && mind.givesIn.empty())
+            named = &a;
+    ask.compares = g.settings.memoryEmbeddings;
+    ask.embedFrom = embedSource();
+    if (g.settings.memoryEmbeddings && (named || (ask.plain.empty() && ask.plainAction == "none"))) {
+        ask.said = typed.said;
+        ask.embeds = true;
+        ask.examples = vf::game::senseExamples(g.data);
+        for (const vf::game::SophActionDef& a : g.data.sophiaActions)
+            if (!a.saidAs.empty() && (ask.noes.count(a.id) || vf::game::sophiaActionAvailable(a, g.data, g.state)))
+                ask.yeses[a.id] = a.accept.empty() ? "All right." : a.accept;
     }
     return ask;
 }
@@ -578,9 +594,11 @@ void App::sophiaTellWritten()
 }
 
 // A line as it is written: with its recordings, else her voice is made for it.
-void App::sophiaSays(const std::string& line, const std::vector<std::string>& recordings)
+// (`message` may name it: "@id" of audio/lines.json; the chat, her model and the save get the words)
+void App::sophiaSays(const std::string& message, const std::vector<std::string>& recordings)
 {
     GameRuntime& g = m_game;
+    const std::string line = g.data.words(message);
     if (recordings.empty() && !g.scripted) {
         sophiaVoiceNew(line);
         return;
@@ -679,7 +697,7 @@ void App::sophiaFindWords(float dt)
 vf::ai::LlmChoice App::sophiaLlm() const
 {
     const vf::game::Settings& s = m_game.settings;
-    return { s.llmProvider, s.llmModel, s.llmUrl, s.llmKey };
+    return { s.llmProvider, s.llmModel, s.llmUrl, s.llmKey, s.llmThinking };
 }
 
 void App::sophiaAskModel(SophiaAsk ask)
@@ -689,7 +707,8 @@ void App::sophiaAskModel(SophiaAsk ask)
     // the Options menu (see the provider choice in Options -> Chat).
     ask.llm = sophiaLlm();
     ask.feelings = g.data.sophiaFeelings;
-    spdlog::info("game chat: ask via {} model {} ({} new lines)", ask.llm.provider, ask.llm.model, g.talk.asked);
+    spdlog::info("game chat: ask via {} model {} thinking {} ({} new lines)", ask.llm.provider, ask.llm.model,
+                 ask.llm.thinking.empty() ? "auto" : ask.llm.thinking, g.talk.asked);
     if (g.chatThread.joinable())
         g.chatThread.join(); // it has ended (chatWorkerAlive)
     sophiaVoiceStart();
@@ -747,8 +766,13 @@ void App::sophiaAnswerWorker(SophiaAsk ask)
     for (const auto& [id, f] : ask.feelings)
         feelings.push_back(id);
     vf::game::ReplyStream reply(ask.known, feelings, ask.longest);
-    const auto give = [&](const std::vector<std::string>& sentences) {
+    std::string held; // left out, for she has said it before; said after all when there is nothing else
+    const auto give = [&](const std::vector<std::string>& sentences, bool compare = false) {
         for (const std::string& text : sentences) {
+            if (compare && ask.compares && sophiaSaidIt(ask.embedFrom, text)) {
+                held = held.empty() ? text : held;
+                continue;
+            }
             Talk::Sentence s;
             s.number = number++;
             s.text = text;
@@ -788,7 +812,7 @@ void App::sophiaAnswerWorker(SophiaAsk ask)
                                const std::vector<std::string> next = reply.add(piece);
                                if (refuses(next))
                                    return false;
-                               give(next);
+                               give(next, true);
                                return true;
                            });
     std::string action = "none", problem;
@@ -796,13 +820,21 @@ void App::sophiaAnswerWorker(SophiaAsk ask)
         action = after; // that was all
     } else if (llm.ok) {
         if (const std::vector<std::string> rest = reply.finish(); !refuses(rest))
-            give(rest);
+            give(rest, true);
+        if (number == 0 && !held.empty()) // (he may have asked her to say it again)
+            give({ held });
         action = refused ? after : ask.noes.count(reply.reply().action) ? "none" : reply.reply().action;
         if (number == 0 && action != "none")
             give({ "All right." });
         else if (number == 0 && !ask.silenceOk)
             problem = "Sophia drew a blank — try again.";
-    } else if (number == 0 && (!ask.plain.empty() || ask.plainAction != "none")) {
+    } else if (const std::string meant = number == 0 && ask.must.empty() ? sophiaSense(ask) : "none";
+               meant != "none" && meant != "talk" && ask.plainAction == "none") {
+        const auto no = ask.noes.find(meant);
+        const auto first = ask.firsts.find(meant);
+        give({ no != ask.noes.end() ? no->second : first != ask.firsts.end() ? first->second : ask.yeses[meant] });
+        action = no != ask.noes.end() ? "none" : meant;
+    } else if (number == 0 && meant != "talk" && (!ask.plain.empty() || ask.plainAction != "none")) {
         give({ ask.plain });
         action = ask.plainAction;
     } else if (number == 0 && !ask.silenceOk) {
@@ -905,7 +937,7 @@ void App::sophiaShow(Talk::Sentence& s)
     spdlog::info("game: sophia answers: {}", s.text);
     if (s.number >= 0) {
         sophiaJudges(s.feel);
-        sophiaTopicsTold(s.text);
+        sophiaTopicsTold(s.text, false);
     }
 }
 
@@ -919,7 +951,7 @@ void App::sophiaJudges(const std::string& feel)
     sophiaTalked(t.his, t.he, feel);
     if (std::exchange(t.tellsHurt, false) && m_game.state.quarrel.stage != vf::game::SophQuarrel::None)
         m_game.state.quarrel.raised = true;
-    sophiaTopicsTold(t.his);
+    sophiaTopicsTold(t.his, true);
 }
 
 void App::sophiaSpeakOn(float dt)

@@ -297,6 +297,42 @@ glm::vec3 heightfieldNormal(const VoxelField& field, glm::vec3 p) {
     return heightfieldNormal([&](float dx, float dz) { return heightAt(field, p.x + dx, p.z + dz); });
 }
 
+// The ground's columns are steps of 10 cm, and seen from low above a slope one looked in between the disk on
+// a step's edge and the one at its foot. So the disks lie on the slope and not on the steps: `lift` is how
+// far the ground evened over 0.7 m lies above (or below) the column's own top, in metres, and `grow` how
+// much wider the disk has to be to cover what is left. Only steps one can walk up are evened: a column more
+// than two cells higher or lower belongs to a bank or a hole's edge, and that keeps its shape.
+// (never out of the column's own cell: a splat's place tells which cell it belongs to)
+// `top(dx, dz)` is the top of the column that many cells away, in metres.
+struct GroundFit {
+    float lift = 0.0f, grow = 1.0f;
+};
+
+template <typename Top>
+GroundFit groundFit(Top&& top)
+{
+    constexpr int kReach = 3;
+    const float own = top(0, 0);
+    if (own <= kNoGround)
+        return {};
+    float sum = 0.0f;
+    int n = 0;
+    bool step = false;
+    for (int dz = -kReach; dz <= kReach; ++dz)
+        for (int dx = -kReach; dx <= kReach; ++dx) {
+            const float h = top(dx, dz);
+            const float d = h - own;
+            if (h <= kNoGround || std::fabs(d) > 2.5f * VOXEL)
+                continue;
+            sum += d;
+            ++n;
+            step = step || std::fabs(d) > 0.5f * VOXEL;
+        }
+    if (!step)
+        return {};
+    return { glm::clamp(sum / float(n), -0.45f * VOXEL, 0.45f * VOXEL), 1.2f };
+}
+
 // Mean outward direction over the 6 face neighbours that are air (field
 // sample d > 0). Returns a ZERO vector when no neighbour is air: the SDF
 // marks enclosed air (building interiors, hollow roof/wall shells, sealed
@@ -326,7 +362,8 @@ glm::vec3 meanNormal(const FieldT& field, int x, int y, int z) {
 // The rock of a cave is rounded, but its cells are steps: from the six cells beside it a disk took one of a
 // few directions and stood out of the wall like a coin. What is open within 0.3 m gives the way out of the
 // rock, and how much of that is open how far the smoothed wall lies from the cell's middle (`out`, in cells).
-glm::vec3 wallNormal(const VoxelField& field, int x, int y, int z, float& out)
+template <class Open>
+glm::vec3 wallNormal(const Open& isOpen, float& out)
 {
     constexpr int kReach = 3, kReach2 = 11;
     glm::vec3 way(0.0f);
@@ -337,7 +374,7 @@ glm::vec3 wallNormal(const VoxelField& field, int x, int y, int z, float& out)
                 if (dx * dx + dy * dy + dz * dz > kReach2)
                     continue;
                 ++all;
-                if (field.sample(x + dx, y + dy, z + dz).d > 0.0f) {
+                if (isOpen(dx, dy, dz)) {
                     ++open;
                     way += glm::vec3(float(dx), float(dy), float(dz));
                 }
@@ -345,8 +382,15 @@ glm::vec3 wallNormal(const VoxelField& field, int x, int y, int z, float& out)
     // (a plane at a height h above the middle of a ball leaves 0.5 - 0.75 h / r of it open)
     out = std::max((0.5f - float(open) / float(all)) * 3.4f / 0.75f, 0.0f);
     const float len = glm::length(way);
-    return len > 1e-3f ? way / len : meanNormal(field, x, y, z);
+    return len > 1e-3f ? way / len : glm::vec3(0.0f);
 }
+
+// Where a wall's disk lies along its normal (in cells from the cell's middle), and how much wider it is: the
+// skin behind lies half a cell under the wall (at the same height, one look along the floor went through both),
+// is never seen and may be wide. `wallLight`: from there on it has the light of the wall before it.
+float wallPlace(float out) { return std::clamp(out > 1.0f ? out - 0.5f : out, 0.0f, 1.0f); }
+float wallWidth(float out) { return out > 1.0f ? 1.8f : 1.25f; } // (steps of a slope lie further apart than a flat's cells)
+float wallLight(float out) { return out > 1.0f ? std::max(0.5f, out - 1.0f) : 0.0f; }
 
 // Anisotropy from the local normal field: the surface bends toward the
 // neighbours whose normals differ, so the disk stretches along the crease —
@@ -1424,8 +1468,11 @@ SurfelSet buildSurfels(const VoxelField& field, const SurfelParams& params) {
                     int x, y, z;
                     unpackKey(keys[i], x, y, z);
                     rawNormals[i] = std::binary_search(wallKeys.begin(), wallKeys.end(), keys[i])
-                                        ? wallNormal(field, x, y, z, wallOut[i])
-                                        : meanNormal(field, x, y, z);
+                                        ? wallNormal([&](int dx, int dy, int dz) {
+                                              return field.sample(x + dx, y + dy, z + dz).d > 0.0f; }, wallOut[i])
+                                        : glm::vec3(0.0f);
+                    if (rawNormals[i] == glm::vec3(0.0f))
+                        rawNormals[i] = meanNormal(field, x, y, z);
                     }
                 }
             });
@@ -1631,6 +1678,7 @@ SurfelSet buildSurfels(const VoxelField& field, const SurfelParams& params) {
                     // as a field of hard-edged cobblestones.
                     glm::vec3 hfN(0.0f);
                     bool terrainTop = false;
+                    GroundFit fit;
                     if (params.terrainHeightfieldNormals && !exactEntry[i]) {
                         const int16_t colTop =
                             field.colTops()[size_t(z) * latN + size_t(x)];
@@ -1641,6 +1689,13 @@ SurfelSet buildSurfels(const VoxelField& field, const SurfelParams& params) {
                                           -51.2f + (y + 0.5f) * voxel,
                                           -51.2f + (z + 0.5f) * voxel));
                             terrainTop = true;
+                            if (params.terrainAnalytic)
+                                fit = groundFit([&](int dx, int dz) {
+                                    const int cx = x + dx, cz = z + dz;
+                                    return cx < 0 || cz < 0 || cx >= int(latN) || cz >= int(latN)
+                                               ? kNoGround
+                                               : field.heightTexture()[size_t(cz) * latN + size_t(cx)].r;
+                                });
                             if (!params.terrainAnalytic)
                                 n = safeNormalize(glm::mix(n, hfN,
                                                            params.heightfieldBlend));
@@ -1699,8 +1754,7 @@ SurfelSet buildSurfels(const VoxelField& field, const SurfelParams& params) {
                     }
                     const bool caveWall = wallOut[i] >= 0.0f && !s.obj && !exactEntry[i];
                     if (caveWall) {
-                        rChaos = wallOut[i] > 1.0f ? 1.8f : 1.25f; // (steps of a slope lie further apart than a flat's
-                                                                   // cells; the skin behind is never seen: wide)
+                        rChaos = wallWidth(wallOut[i]);
                         aspect = 1.0f;
                         tanDir = glm::vec3(0.0f);
                     }
@@ -1739,13 +1793,10 @@ SurfelSet buildSurfels(const VoxelField& field, const SurfelParams& params) {
                                   -51.2f + (z + 0.5f) * voxel);
                     if (params.terrainAnalytic && terrainTop)
                         // the heightfield surface point: the cell's top face
-                        pos = cellCentre + glm::vec3(0.0f, 0.5f * voxel, 0.0f);
+                        pos = cellCentre + glm::vec3(0.0f, 0.5f * voxel + fit.lift, 0.0f);
                     else
-                        // (the skin behind a wall lies half a cell under it: at the same height, one look
-                        // along the floor went through both; it has the light of the wall before it)
-                        pos = cellCentre + n * ((caveWall ? std::clamp(wallOut[i] > 1.0f ? wallOut[i] - 0.5f : wallOut[i], 0.0f, 1.0f)
-                                                          : 0.5f) * voxel);
-                    const glm::vec3 lit = caveWall ? pos + n * ((wallOut[i] > 1.0f ? std::max(0.5f, wallOut[i] - 1.0f) : 0.0f) * voxel) : pos;
+                        pos = cellCentre + n * ((caveWall ? wallPlace(wallOut[i]) : 0.5f) * voxel);
+                    const glm::vec3 lit = caveWall ? pos + n * (wallLight(wallOut[i]) * voxel) : pos;
 
                     // baked sun shadow (binary march on the exact oracle) +
                     // bent-normal AO; backfaces skip the march (FS gates too).
@@ -1832,7 +1883,7 @@ SurfelSet buildSurfels(const VoxelField& field, const SurfelParams& params) {
                     const float edgeFactor =
                         hardEdge ? 1.0f - glm::clamp(shrink, 0.0f, 1.0f) : 1.0f;
                     const float rr =
-                        baseR * std::min(foliageGrow * rChaos * edgeFactor, 2.2f);
+                        baseR * std::min(foliageGrow * rChaos * edgeFactor * fit.grow, 2.2f);
                     float rU = rr, rV = rr;
                     glm::vec3 tanOut(0.0f);
                     if (fp.thin) {
@@ -2876,8 +2927,10 @@ struct SurfelCand {
     // bake uses.
     glm::vec3 hfN { 0.0f };
     bool terrainTop = false;
+    GroundFit fit; // how a terrain top lies on the slope its steps stand for
     StoreCell cell;
     float aspect = 1.0f;  // 1 = isotropic; >1 stretches along `tan`
+    float wallOut = -1.0f; // the wall of a hole in the ground: how far it lies from the cell's middle (wallNormal)
     float bend = 1.0f;    // the ground's splats grow where it bends (the bake's rChaos)
     glm::vec3 tan { 0.0f };
     // Thin-structure footprint (see thinFootprintAt): explicit radii replace
@@ -2903,6 +2956,8 @@ public:
     int latN() const { return m_store.latN(); }
     StoreCell cellAt(int x, int y, int z) const { return m_store.drawnAt(x, y, z); }
     bool solidObjAt(int x, int y, int z) const { return m_store.solidObjAt(x, y, z); }
+    bool dugAt(int x, int y, int z) const { return m_store.dugAt(x, y, z); }
+    int turfAt(int x, int z) const { return m_store.turfAt(x, z); }
     VoxelField::Sample sample(int x, int y, int z) const
     {
         VoxelField::Sample s = m_store.sample(x, y, z);
@@ -3002,10 +3057,12 @@ void computeCandidateAnisotropy(const DrawnStore& store,
                 glm::dot(cd.hfN, cd.hfN) > 1e-6f)
                 cd.n = safeNormalize(
                     glm::mix(cd.n, cd.hfN, params.heightfieldBlend));
-            if (params.anisotropy)
+            if (cd.wallOut >= 0.0f)
+                cd.bend = wallWidth(cd.wallOut);
+            else if (params.anisotropy)
                 anisotropyFromBend(bendSum, cd.n, cd.aspect, cd.tan);
         }
-        if (params.anisotropy) {
+        if (params.anisotropy && cd.wallOut < 0.0f) {
             // Same long-thin rule as the bake, so a live edit inside a reed bed
             // matches the surrounding baked geometry (probed from the CELL
             // CENTRE, never the normal-offset surfel position).
@@ -3076,13 +3133,67 @@ float storeTopAt(const DrawnStore& store, int cx, int cz, int hintY)
     return kNoGround;
 }
 
+// (the turf keeps its slope up to a hole's edge: with the hole's floor in it, its disks tilted into the hole
+// and stood out of the ground)
+float storeGroundAt(const DrawnStore& store, int x, int z, int hintY)
+{
+    const int turf = store.turfAt(x, z);
+    if (std::abs(turf - hintY) <= kTopReach && store.dugAt(x, turf, z))
+        return (float(turf) + 1.0f) * VOXEL - 0.5f * WORLD;
+    return storeTopAt(store, x, z, hintY);
+}
+
 glm::vec3 storeHeightfieldNormal(const DrawnStore& store, glm::vec3 p, int hintY)
 {
-    const auto top = [&](int x, int z) { return storeTopAt(store, x, z, hintY); };
+    const auto top = [&](int x, int z) { return storeGroundAt(store, x, z, hintY); };
     return heightfieldNormal([&](float dx, float dz) {
         return groundHeightAt(top, store.latN(), p.x + dx, p.z + dz);
     });
 }
+
+// What is open in a box of cells and three round it, asked of the store once: the walls of holes
+// look at each cell many times over.
+class OpenRound {
+public:
+    OpenRound(const DrawnStore& store, glm::ivec3 lo, glm::ivec3 hi)
+        : m_store(store), m_lo(lo - kRim), m_n(glm::max(hi - lo, glm::ivec3(0)) + 2 * kRim),
+          m_cells(size_t(m_n.x) * size_t(m_n.y) * size_t(m_n.z))
+    {
+        size_t i = 0;
+        for (int z = 0; z < m_n.z; ++z)
+            for (int y = 0; y < m_n.y; ++y)
+                for (int x = 0; x < m_n.x; ++x, ++i) {
+                    const glm::ivec3 c = m_lo + glm::ivec3(x, y, z);
+                    if (store.cellAt(c.x, c.y, c.z).sdfRaw <= 0)
+                        continue;
+                    m_cells[i] = store.dugAt(c.x, c.y, c.z) ? 3 : 1;
+                    m_anyDug |= m_cells[i] == 3;
+                }
+    }
+    bool open(int x, int y, int z) const { return at(x, y, z) & 1; }
+    // Ground, the turf too, that a hole, a tunnel or a cave comes near: its wall, or one of the two skins
+    // behind it (the bake's wallKeys).
+    bool wallAt(int x, int y, int z) const
+    {
+        if (m_anyDug && !open(x, y, z) && y <= m_store.turfAt(x, z))
+            for (int k = 1; k <= kRim; ++k)
+                if ((at(x - k, y, z) | at(x + k, y, z) | at(x, y - k, z) | at(x, y + k, z) | at(x, y, z - k) |
+                     at(x, y, z + k)) & 2)
+                    return true;
+        return false;
+    }
+
+private:
+    static constexpr int kRim = 3;
+    uint8_t at(int x, int y, int z) const
+    {
+        return m_cells[(size_t(z - m_lo.z) * size_t(m_n.y) + size_t(y - m_lo.y)) * size_t(m_n.x) + size_t(x - m_lo.x)];
+    }
+    const DrawnStore& m_store;
+    glm::ivec3 m_lo, m_n;
+    std::vector<uint8_t> m_cells;
+    bool m_anyDug = false;
+};
 
 std::vector<SurfelCand> collectChunkCandidates(const DrawnStore& store, int chunk,
                                                glm::ivec3 lo, glm::ivec3 hi,
@@ -3099,9 +3210,12 @@ std::vector<SurfelCand> collectChunkCandidates(const DrawnStore& store, int chun
     const int latN = store.latN();
     const int dirs[6][3] = { { 1, 0, 0 },  { -1, 0, 0 }, { 0, 1, 0 },
                              { 0, -1, 0 }, { 0, 0, 1 },  { 0, 0, -1 } };
+    const OpenRound round(store, { x0, y0, z0 }, { x1, y1, z1 });
     for (int z = z0; z < z1; ++z)
         for (int y = y0; y < y1; ++y)
             for (int x = x0; x < x1; ++x) {
+                if (round.open(x, y, z))
+                    continue;
                 const StoreCell c = store.cellAt(x, y, z);
                 // raw == 0 counts as solid here: the SVO DDA tests `sdf <= 0`
                 if (c.sdfRaw > 0 || (c.obj && c.tags == kShadowOnlyTex))
@@ -3116,14 +3230,15 @@ std::vector<SurfelCand> collectChunkCandidates(const DrawnStore& store, int chun
                               nz = z + dirs[d][2];
                     const bool air = nx < 0 || nx >= latN || ny < 0 ||
                                      ny >= latN || nz < 0 || nz >= latN ||
-                                     store.cellAt(nx, ny, nz).sdfRaw > 0;
+                                     round.open(nx, ny, nz);
                     if (!air)
                         continue;
                     exposed |= 1u << d;
                     raw += glm::vec3(float(dirs[d][0]), float(dirs[d][1]),
                                      float(dirs[d][2]));
                 }
-                if (exposed == 0)
+                const bool wall = !c.obj && round.wallAt(x, y, z);
+                if (exposed == 0 && !wall)
                     continue; // buried: no face is visible from outside
                 const VoxelField::Sample provenance = store.sample(x, y, z);
                 SurfelCand base;
@@ -3134,7 +3249,18 @@ std::vector<SurfelCand> collectChunkCandidates(const DrawnStore& store, int chun
                 base.faceClip = c.obj && (exposed & (exposed - 1u)) == 0u;
                 base.layer = provenance.obj ? provenance.layer : uint8_t(0);
                 base.rawN = safeNormalize(raw); // a cancelling sum stays zero
-                const bool degenerate = glm::dot(raw, raw) < 1e-6f;
+                if (wall) {
+                    const glm::vec3 way = wallNormal([&](int dx, int dy, int dz) {
+                        return round.open(x + dx, y + dy, z + dz); }, base.wallOut);
+                    if (way == glm::vec3(0.0f) && exposed == 0)
+                        continue;
+                    if (way == glm::vec3(0.0f))
+                        base.wallOut = -1.0f;
+                    else
+                        base.rawN = way;
+                }
+                // (`raw`, not rawN: a sum that cancels was made to point up)
+                const bool degenerate = base.wallOut < 0.0f && glm::dot(raw, raw) < 1e-6f;
                 const bool exact = isExactFaceCell(
                     [&](glm::vec3 q) { return storeObjectAt(store, q); }, wp, c.obj,
                     c.mat, exposed, params);
@@ -3172,7 +3298,7 @@ std::vector<SurfelCand> collectChunkCandidates(const DrawnStore& store, int chun
                 // terrainHeightfieldNormals block. Object cells are excluded:
                 // their surfaces are not a height field, and the bake excludes
                 // them too (it keys on `y == colTop`).
-                if (params.terrainHeightfieldNormals && !c.obj &&
+                if (params.terrainHeightfieldNormals && !c.obj && base.wallOut < 0.0f &&
                     (exposed & (1u << 2))) { // air directly above
                     const glm::vec3 hn = storeHeightfieldNormal(store, wp, y);
                     if (glm::dot(hn, hn) > 1e-6f) {
@@ -3184,6 +3310,14 @@ std::vector<SurfelCand> collectChunkCandidates(const DrawnStore& store, int chun
                         // survives with a weight of 1/(1+neighbours).
                         base.hfN = hn;
                         base.terrainTop = true;
+                        // (the floor of a hole stays where it was dug)
+                        if (params.terrainAnalytic && y >= store.turfAt(x, z))
+                            base.fit = groundFit([&](int dx, int dz) {
+                                const int cx = x + dx, cz = z + dz;
+                                return cx < 0 || cz < 0 || cx >= latN || cz >= latN
+                                           ? kNoGround
+                                           : storeGroundAt(store, cx, cz, y);
+                            });
                         if (!params.terrainAnalytic)
                             base.n = safeNormalize(
                                 glm::mix(base.n, hn, params.heightfieldBlend));
@@ -3219,19 +3353,20 @@ void shadeCandidates(const DrawnStore& store, const std::vector<SurfelCand>& can
         // voxel's face along the normal. Same rule as the bake.
         const glm::vec3 pos =
             (params.terrainAnalytic && cd.terrainTop)
-                ? cd.pos + glm::vec3(0.0f, 0.5f * VOXEL, 0.0f)
-                : cd.pos + cd.n * (0.5f * VOXEL);
+                ? cd.pos + glm::vec3(0.0f, 0.5f * VOXEL + cd.fit.lift, 0.0f)
+                : cd.pos + cd.n * ((cd.wallOut >= 0.0f ? wallPlace(cd.wallOut) : 0.5f) * VOXEL);
+        const glm::vec3 lit = pos + cd.n * (wallLight(cd.wallOut) * VOXEL);
         float shadow = 1.0f;
         if (glm::dot(cd.n, sunDir) > 0.02f)
         {
-            shadow = shadowMarch(store, pos + cd.n * 0.3f, sunDir);
+            shadow = shadowMarch(store, lit + cd.n * 0.3f, sunDir);
             if (params.microOccluders && !params.microOccluders->empty())
                 shadow *= microShadow(*params.microOccluders, pos + cd.n * 0.01f,
                                       sunDir);
         }
         float ao = 1.0f;
         glm::vec3 bent = cd.n;
-        aoBake(store, pos + cd.n * 0.02f, cd.n, ao, bent);
+        aoBake(store, lit + cd.n * 0.02f, cd.n, ao, bent);
         if (!cd.cell.obj)
             ao *= hollowShade(params.microOccluders, pos + cd.n * 0.02f);
         // Exact sky verdict: the SAME rays and the SAME packing as the bake
@@ -3276,7 +3411,15 @@ void shadeCandidates(const DrawnStore& store, const std::vector<SurfelCand>& can
                                    : std::min(params.edgeShrink, kEdgeShrinkLimit);
         const float edgeFactor =
             hardEdge ? 1.0f - glm::clamp(shrink, 0.0f, 1.0f) : 1.0f;
-        const float r = baseR * std::min(foliageGrow * cd.bend * edgeFactor, 2.2f);
+        float r = baseR * std::min(foliageGrow * cd.bend * edgeFactor * cd.fit.grow, 2.2f);
+        int cx, cy, cz;
+        unpackKey(cd.key, cx, cy, cz);
+        if (cd.wallOut >= 0.0f && cy + 4 > store.turfAt(cx, cz)) {
+            // (at a hole's edge no disk stands up out of the turf like a lid)
+            const float tilt = std::sqrt(std::max(0.0f, 1.0f - cd.n.y * cd.n.y));
+            const float room = (float(store.turfAt(cx, cz)) + 1.5f) * VOXEL - 0.5f * WORLD - pos.y;
+            r = std::min(r, std::max(room / std::max(tilt, 1e-3f), 0.7f * baseR));
+        }
         // Long-thin structures carry explicit radii (tall and narrow); the
         // crease rule only applies when they are absent. Hard-edge parents
         // stay isotropic; their separate bridges carry the elongation.
@@ -3301,8 +3444,6 @@ void shadeCandidates(const DrawnStore& store, const std::vector<SurfelCand>& can
         // unchanged. Mirror of the bake's pack.
         sl.mat_ao = glm::vec4(float(mat) + (cd.faceClip ? 0.25f : 0.0f), refl,
                               rough, packSurfelAo(ao, cd.layer));
-        int cx, cy, cz;
-        unpackKey(cd.key, cx, cy, cz);
         const int near = comparableNeighbours(
             [&](int x, int y, int z) { return store.cellAt(x, y, z).solid; }, cx, cy,
             cz, cd.n);
@@ -3376,7 +3517,21 @@ SurfelRange buildChunkSurfelsRange(const ChunkStore& store, int chunk, glm::ivec
         out.keys.push_back(c.key);
     computeCandidateAnisotropy(store, cands, params);
     out.surfels.resize(cands.size());
-    shadeCandidates(store, cands, params, out.surfels, 0, cands.size());
+    // (each splat for itself; a stroke of the spade has a few thousand)
+    constexpr size_t kShare = 256;
+    const size_t helpers = std::min<size_t>({ 8, std::max(1u, std::thread::hardware_concurrency()),
+                                              (cands.size() + kShare - 1) / kShare });
+    std::atomic<size_t> next { 0 };
+    const auto work = [&] {
+        for (size_t i; (i = next.fetch_add(kShare)) < cands.size();)
+            shadeCandidates(store, cands, params, out.surfels, i, std::min(i + kShare, cands.size()));
+    };
+    std::vector<std::thread> threads;
+    for (size_t t = 1; t < helpers; ++t)
+        threads.emplace_back(work);
+    work();
+    for (std::thread& t : threads)
+        t.join();
     appendCandidateEdgeBridges(cands, out.surfels, params,
                                out.edgeKeys, out.edgeSurfels);
     return out;

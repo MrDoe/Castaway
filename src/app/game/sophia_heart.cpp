@@ -55,7 +55,7 @@ void App::sophiaHeartTick(float dist, float dt, bool agency)
         m.heartIn = def.first;
     const bool free = m.order == "none" || m.order == "follow" || m.order == "stay";
     if (!free || g.screen != GameScreen::Playing || !g.worldReady || g.inTalk() || g.herTurn() || g.staging ||
-        g.sophiaBrings() || sophiaLying() || sophiaSwimming() || m.dressStage >= 0 || m.bag.clip >= 0.f ||
+        g.sophiaBrings() || sophiaLying() || sophiaInWater() || m.dressStage >= 0 || m.bag.clip >= 0.f ||
         !m.pendingSay.empty() || !g.audio.mixer()->speaking().empty())
         return;
     m.heartIn = std::max(0.f, m.heartIn - dt);

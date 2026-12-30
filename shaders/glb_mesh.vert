@@ -10,6 +10,7 @@
 #include "micro_motion.glsl"
 #include "mirror_cut.glsl"
 #include "glb_lids.glsl"
+#include "hair_strands.glsl"
 
 // Per-world face animation (binding 15): [anim(jaw,yaw,pitch,lid), jaw
 // anchor+radius, eyeL anchor+radius, eyeR anchor+radius] per world. Rest
@@ -39,6 +40,20 @@ vec3 faceEye(vec3 p, vec3 C, float R, mat3 Rg, float lid)
     return mix(p, q, wt);
 }
 
+// Her lower lid and the corner by the nose lie on the eyeball. The file has them some 4 mm before
+// it: seen from above that showed a broad pink ledge, with the eye behind it as in a hole.
+vec3 lidLies(vec3 p, vec3 C, vec3 inward, float mm)
+{
+    const vec3 d = (p - C) / mm;
+    const float l = dot(d, inward);
+    const vec2 edge = lidEdges(clamp(l, -12.4, 12.6));
+    if (d.z < 0.0 || abs(l) > 17.0 || d.y > 0.5 * (edge.x + edge.y) || d.y < edge.y - 9.0)
+        return p;
+    const float on = sqrt(max(12.7 * 12.7 - l * l - d.y * d.y, 0.0)) + 0.7;
+    const float share = smoothstep(-8.0, -0.5, d.y - edge.y) * smoothstep(17.0, 9.0, abs(l));
+    return p - vec3(0.0, 0.0, clamp(d.z - on, 0.0, 3.2) * share * mm);
+}
+
 // A blink where the eyeball is one of its own: the upper lid slides down to the lower
 // one, over the whole width of the opening, and lies down on the ball as it goes (open it
 // stands some 4 mm before it). The fold above it stays; what comes out from under it is
@@ -64,7 +79,7 @@ vec3 blinkLid(vec3 p, vec3 C, vec3 inward, float mm, float lid, inout vec3 n)
     if (r2 > 0.0) {
         const float on = sqrt(r2);
         if (upper) {
-            const float lies = min(shut, 1.0) * f * smoothstep(0.0, 2.5, h) * smoothstep(0.0, 25.0, r2);
+            const float lies = clamp(shut, 0.0, 1.0) * f * smoothstep(0.0, 2.5, h) * smoothstep(0.0, 25.0, r2);
             q.z = mix(q.z, on, lies);
             n = normalize(mix(n, normalize(q), lies));
         }
@@ -73,12 +88,44 @@ vec3 blinkLid(vec3 p, vec3 C, vec3 inward, float mm, float lid, inout vec3 n)
     return C + q * mm;
 }
 
+// Unhappy (0..1): the inner ends of her brows go up and together, the outer ones sink, the
+// corners of her mouth go down and her chin pushes the lower lip up. One smooth field for
+// all that lies there, so the lips stay as closed as they were. Lengths in mm as above, from
+// the middle between her eyes. `shade` is what the skin's folds take of the light (a log).
+vec3 sorrowFace(vec3 p, vec3 mid, vec3 lat, float mm, float much, inout float shade)
+{
+    const vec3 d = (p - mid) / mm;
+    const float x = dot(d, lat), a = abs(x), y = d.y;
+    if (d.z < -12.0 || a > 66.0 || y > 60.0 || y < -105.0)
+        return p;
+    // (from above the lid's fold, which blinkLid needs where it is)
+    const float brow = smoothstep(8.5, 17.0, y) * (1.0 - smoothstep(26.0, 56.0, y));
+    const float inner = exp(-pow((a - 13.0) / 12.0, 2.0));
+    const float outer = smoothstep(28.0, 42.0, a) * (1.0 - smoothstep(50.0, 64.0, a));
+    float up = brow * (4.4 * inner - 1.4 * outer);
+    float out_ = -brow * 1.5 * exp(-pow((a - 17.0) / 9.0, 2.0));
+    const float corner = exp(-pow((a - 27.0) / 11.0, 2.0) - pow((y + 70.0) / 13.0, 2.0));
+    const float chin = exp(-pow(a / 15.0, 2.0) - pow((y + 82.0) / 10.0, 2.0));
+    up += 1.3 * chin - 2.8 * corner; // (a little: far down they are a clown's)
+    out_ -= 0.4 * corner;
+    const float fold =
+        0.20 * exp(-pow((a - 5.5) / 2.6, 2.0)) * smoothstep(10.0, 16.0, y) * (1.0 - smoothstep(22.0, 32.0, y)) + // between the brows
+        0.08 * exp(-pow((a - 31.0) / 4.0, 2.0) - pow((y + 76.0) / 8.0, 2.0)) +                                  // under the corners
+        0.17 * exp(-pow((a - 27.0) / 12.0, 2.0) - pow((y + 13.0) / 4.5, 2.0)) +                                 // below the eyes
+        0.07 * exp(-pow(a / 14.0, 2.0) - pow((y + 86.0) / 4.0, 2.0));                                            // over the chin
+    shade -= fold * much;
+    return p + (vec3(0.0, up, 0.0) + lat * (sign(x) * out_) + vec3(0.0, 0.0, 0.4 * chin)) * (mm * much);
+}
+
 // The hair of one who lies (rest frame of her head: C its joint, R its size): each lock
 // hangs from where it leaves her head along `down`, and what is longer than the way to the
 // ground (`floorAt` from C) lies spread out on it. What fell over her shoulders goes behind.
-vec3 hairLies(vec3 p, vec3 C, float R, vec3 down, float floorAt)
+vec3 hairLies(vec3 p, vec3 C, float R, vec3 down, float floorAt, out float forward)
 {
+    forward = 0.0; // how far this lock falls forward over her shoulder (on her side)
     const float len = max(C.y - 0.2 * R - p.y, 0.0);
+    // (upright it hangs close to neck and back; lying it is loose, and takes its full width again)
+    p.z += 0.45 * min(p.z - C.z + 0.02, 0.0) * smoothstep(0.0, R, len);
     vec3 q = p - C;
     q.y += len;
     const float below = smoothstep(0.0, R, len);
@@ -89,11 +136,53 @@ vec3 hairLies(vec3 p, vec3 C, float R, vec3 down, float floorAt)
     q += down * len;
     const float over = max(dot(q, down) - ground, 0.0);
     if (over > 0.0 && len > 0.0) {
-        vec3 way = vec3(q.x * 2.2 / R, 0.7, 0.0);
+        // (on her back it spreads round her head, on her side it lies behind her, down to the shoulder)
+        vec3 way = mix(vec3(q.x * 2.2 / R, 0.7, 0.0), vec3(0.0, -0.8, -0.6 - 0.5 * q.z / R), smoothstep(0.5, 0.85, abs(down.x)));
         way -= down * dot(way, down);
         q += normalize(way) * (0.75 * min(over, len)) - down * over;
     }
+    // On her side: a fan behind her head on the pillow. The locks at her face go down to the
+    // shoulder, the ones at the back of her head lie out, the upper ones over the lower.
+    const float aside = smoothstep(0.5, 0.85, abs(down.x));
+    if (aside > 0.0 && len > 0.0) {
+        vec3 r = p - C;
+        r.y += len;
+        const float back = clamp((0.45 * R - r.z) / (1.45 * R), 0.0, 1.0);
+        const float upper = clamp(0.5 - 0.5 * dot(r, down) / R, 0.0, 1.0);
+        // (what grows on the side turned up falls forward over her shoulder)
+        forward = aside * max(smoothstep(0.62, 0.98, upper), 1.0 - smoothstep(0.0, 0.75, back));
+        r.z = mix(r.z, mix(0.75 * r.z - 0.25 * R, 0.25 * r.z - 0.15 * R, forward), below);
+        const float turn = radians(mix(84.0, -42.0, forward)) * (0.45 + 0.55 * smoothstep(0.0, 2.0 * R, len)) + 0.10 * sin(7.0 * back + 3.0 * upper);
+        vec3 way = vec3(0.0, -cos(turn), -sin(turn));
+        way = normalize(way - down * dot(way, down));
+        const float fall = max(floorAt - 0.015 - 0.055 * upper - dot(r, down), 0.0);
+        const float drop = fall * (1.0 - exp(-0.8 * len / max(fall, 1e-3)));
+        const float wave = mix(0.011 * sin(30.0 * len + 11.0 * back + 5.0 * upper), 0.012 * sin(85.0 * len + 9.0 * back), forward) * below;
+        q = mix(q, r + way * (mix(0.88, 0.62, forward) * sqrt(max(len * len - drop * drop, 0.0))) + down * drop + cross(way, down) * wave, aside);
+        // (what grows on the side she lies on goes under and behind her, not out before her chin)
+        const float under = aside * below * (1.0 - smoothstep(0.12, 0.45, upper));
+        q += under * R * (down * 0.45 - vec3(0.0, 0.0, 1.2));
+    }
     return C + q;
+}
+
+// The hair of one under water (as above; `up`: the way up): each lock lifts from where it leaves
+// her head, the longer the more, spreads and sways a little; what hung before her goes behind.
+vec3 hairFloats(vec3 p, vec3 C, float R, vec3 up, float time)
+{
+    const float len = max(C.y - 0.2 * R - p.y, 0.0);
+    if (len <= 0.0)
+        return p;
+    vec3 q = p - C;
+    q.y += len;
+    q.z = mix(q.z, 0.4 * q.z - 0.55 * R, 0.8 * smoothstep(0.0, R, len));
+    const vec3 wide = vec3(q.x, 0.0, min(q.z, 0.0)) / (length(q.xz) + 0.3 * R);
+    const float loose = smoothstep(0.0, 0.25, len);
+    // (stretched out she glides, and it streams behind her rather than rising)
+    const float rise = mix(0.22, 0.6, smoothstep(0.35, 0.85, abs(up.y)));
+    const vec3 way = normalize(vec3(0.0, -1.0, 0.0) + loose * (rise * up + mix(0.2, 0.35, abs(up.y)) * wide));
+    const float sway = 0.02 * smoothstep(0.0, 0.3, len) * sin(1.5708 * time + 9.0 * p.x + 5.0 * p.y);
+    return C + q + way * len + (abs(way.x) < 0.7 ? vec3(sway, 0.0, 0.5 * sway) : vec3(0.0, 0.5 * sway, sway));
 }
 
 // GlbGpuVertex
@@ -191,6 +280,9 @@ void main()
         const float jawOpen = f0.x + 0.078 * parted;
         if (eyeLR > 0.0 && eyeRR > 0.0) {
             const vec3 lat = normalize(eyeR - eyeL);
+            const float sorrow = uFace[w * kFaceRows + 6].z;
+            if (sorrow > 1e-3 && aFace.z < 0.75 && aFace.w < 0.2) // (neither eyeballs nor hair)
+                restPos = sorrowFace(restPos, 0.5 * (eyeL + eyeR), lat, distance(eyeL, eyeR) / 67.0, sorrow, vFold);
             // A negative radius: the file paints the lower jaw itself
             // (a cut mouth), else the falloff about the joint guesses it.
             if (jawR != 0.0 && abs(jawOpen) > 1e-4) {
@@ -200,14 +292,19 @@ void main()
                 if (wt > 0.0)
                     restPos = mix(restPos, jawC + rotAxis(lat, jawOpen) * (restPos - jawC), wt);
             }
-            if (abs(f0.y) > 1e-4 || abs(f0.z) > 1e-4 || f0.w < 0.999) {
+            if (balls && aFace.z < 0.25 && aFace.w < 0.2) {
+                const float mm = distance(eyeL, eyeR) / 67.0;
+                restPos = lidLies(restPos, eyeL, lat, mm);
+                restPos = lidLies(restPos, eyeR, -lat, mm);
+            }
+            if (abs(f0.y) > 1e-4 || abs(f0.z) > 1e-4 || abs(f0.w - 1.0) > 0.001) {
                 const float follow = balls ? 0.15 : 1.0;
                 const mat3 Rg = rotAxis(vec3(0.0, 1.0, 0.0), f0.y * follow) *
                                 rotAxis(lat, -f0.z * follow);
                 if (aFace.z < 0.75) {
                     restPos = faceEye(restPos, eyeL, eyeLR, Rg, balls ? 1.0 : f0.w);
                     restPos = faceEye(restPos, eyeR, eyeRR, Rg, balls ? 1.0 : f0.w);
-                    if (balls && f0.w < 0.999) {
+                    if (balls && abs(f0.w - 1.0) > 0.001) { // (above 1: the lid goes up with her eyes)
                         const float mm = distance(eyeL, eyeR) / 67.0;
                         restPos = blinkLid(restPos, eyeL, lat, mm, f0.w, restN);
                         restPos = blinkLid(restPos, eyeR, -lat, mm, f0.w, restN);
@@ -216,16 +313,6 @@ void main()
                     const vec3 C = distance(aPos, eyeL) < distance(aPos, eyeR) ? eyeL : eyeR;
                     eyeTurn = rotAxis(vec3(0.0, 1.0, 0.0), f0.y) * rotAxis(lat, -f0.z);
                     restPos = C + eyeTurn * (aPos - C);
-                    if (balls && f0.w < 0.999) { // the shade of the lid and its lashes on the ball
-                        const vec3 e = (restPos - C) / (distance(eyeL, eyeR) / 67.0);
-                        const float i = dot(e, C == eyeL ? lat : -lat);
-                        const vec2 edge = lidEdges(i);
-                        const float shut = lidShut(f0.w);
-                        const float under = edge.x - lidDrop(max(edge.x - edge.y, 0.0), shut) - e.y;
-                        // (and in both corners of the eye)
-                        const float corner = max(smoothstep(6.0, 10.5, i), smoothstep(8.0, 12.0, -i));
-                        vFold = -min(2.0 * shut, 1.0) * max(1.5 * exp(-max(under, 0.0) / 1.5), 1.1 * corner);
-                    }
                 }
             }
         }
@@ -252,10 +339,18 @@ void main()
         }
         // Hair wind: verts in the head shell (below/behind the crown, face
         // front spared) ride gusts by their length below the crown.
-        if (windV.w > 3.5) { // she lies: xyz = the way down in her head's frame
+        if (windV.w < 0.0) { // under water: xyz = the way up in her head's frame, -w how far it floats
+            if (aFace.w > 0.2) {
+                hairShare = min(-windV.w, 1.0);
+                restPos = mix(restPos, hairFloats(restPos, headV.xyz, headV.w, windV.xyz, pc.misc.y), hairShare);
+            }
+        } else if (windV.w > 3.5) { // she lies: xyz = the way down in her head's frame
             if (aFace.w > 0.2) {
                 hairShare = clamp(length(windV.xyz), 0.0, 1.0);
-                restPos = mix(restPos, hairLies(restPos, headV.xyz, headV.w, windV.xyz / max(hairShare, 1e-4), windV.w - 4.0), hairShare);
+                float forward;
+                const vec3 lies = hairLies(restPos, headV.xyz, headV.w, windV.xyz / max(hairShare, 1e-4), windV.w - 4.0, forward);
+                hairShare = mix(hairShare, sqrt(hairShare), forward); // (a lock that falls forward lets go of her back)
+                restPos = mix(restPos, lies, hairShare);
             }
         } else if (windV.w > 2.5) { // her head lies aside: xyz = how the way down has turned in its frame
             if (aFace.w > 0.2) // (hair only: each lock turns about where it leaves her head)
@@ -285,8 +380,9 @@ void main()
         // hair shell rides it (aFace.w is the packed hair marker); skin
         // and face ride the head as they always did.
         if (swingV.w > 0.0 && aFace.w > 0.2 && aFace.w < 0.7 && headV.w > 0.0) {
-            const float depth = clamp(headV.y + 0.7 * headV.w - restPos.y, 0.0, 0.55);
-            restPos += swingV.xyz * depth;
+            // (from below her ears: above, the hair lies on her head, and moved it would cut through ear and temple)
+            const float depth = clamp(headV.y + 0.1 * headV.w - restPos.y, 0.0, 0.5);
+            restPos += swingV.xyz * (1.4 * depth * depth / (depth + 0.04));
         }
     }
     vec3 p = restPos;
@@ -336,6 +432,14 @@ void main()
 
     vShell = aFace.z < 0.5 && aFace.w > 0.2 && aFace.w < 0.7 ? 1.0 : 0.0; // (0.55: lit as hair too)
     vRest = restPos;
+    // dry hair's ribbons (haircards.py marks them) are drawn by themselves, cut into strands
+    const bool ribbon = vShell > 0.5 && aTangent.w < 0.0, ribbons = gl_InstanceIndex == kHairCards;
+    if (ribbon != ribbons) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }
+    if (ribbon)
+        vShell = 2.0;
     const vec3 world = vWorld;
     // the tracer's own projection (micro_mesh.vert)
     const vec3 d = world - pc.camPos.xyz;
@@ -371,6 +475,6 @@ void main()
         vFlameWide = uFace[w * kFaceRows + 7].x;
     }
     // -4: a mirror's glass; -5: one whose picture is this frame's
-    if (gl_InstanceIndex > 0)
+    if (gl_InstanceIndex > 0 && !ribbons)
         vSkin = -3.0 - float(gl_InstanceIndex);
 }

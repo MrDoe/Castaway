@@ -181,6 +181,8 @@ int App::recordHeadlessFrame(FrameSync& fr)
                            float(m_offscreen.extent.height));
         push.b = glm::vec4(m_pushB.x, m_pushB.y, m_pushB.z, float(m_frameIdx % 1024));
         push.sunDir = m_sunDir;
+        if (m_game.active) // (w: the storm's cloud, common_base.glsl)
+            push.sunDir.w = m_game.state.stormLeft(m_game.data.storm);
         push.misc = glm::vec4(float(frameRenderFlags()), m_animTime, float(m_tonemapLook), m_exposure);
         // buried camera (inside solid): render shells two-sided this frame
         updateBuriedProbe();
@@ -388,9 +390,9 @@ int App::recordHeadlessFrame(FrameSync& fr)
                 di3.pMemoryBarriers = &mb3;
                 vkCmdPipelineBarrier2(fr.cmd, &di3);
             }
-            // her hair's edge, over the fur and foliage cards drawn behind it
+            // smoke and her hair's edge, over the fur and foliage cards drawn behind them
             if (!m_microSvoPass.empty())
-                m_microSvoPass.recordHairEdge(fr.cmd, push);
+                m_microSvoPass.recordOverCards(fr.cmd, push);
             profMark(1);
             // post pass reads HDR/G-buffer, writes LDR offscreen
             vf::transitionImage(fr.cmd, m_offscreen.img, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -402,6 +404,7 @@ int App::recordHeadlessFrame(FrameSync& fr)
             // chosen by one flag rather than duplicated: post.comp reads uHdr,
             // so running the effects chain on m_hdr first needs no shader
             // change — the tone map simply consumes what the effects produced.
+            feedHaze();
             if (m_linearFx) {
                 recordPhotorealism(fr.cmd, push, true);
                 profMark(2);

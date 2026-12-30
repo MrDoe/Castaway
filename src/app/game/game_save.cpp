@@ -150,12 +150,19 @@ void App::gameSave()
     // (nor a swim or her towel: she is back on the beach when it is loaded).
     const std::string& ord = g.mind.order;
     const bool swims = std::any_of(g.data.sophiaActions.begin(), g.data.sophiaActions.end(),
-                                   [&](const auto& a) { return a.id == ord && (!a.swim.empty() || !a.sun.towel.empty()); });
+                                   [&](const auto& a) { return a.id == ord && (a.intoWater() || !a.sun.towel.empty()); });
     g.state.sophiaOrder =
         (swims || ord == "none" || ord == "come" || ord == "kiss" || ord == "sit_by_fire" ||
          ord == "tour") ? std::string()
                                                                                  : ord;
-    vf::game::saveGame(g.saveDir, g.state);
+    if (g.mind.diveStage != SophiaMind::DiveStage::Off) { // loaded, both of them are on the beach
+        glm::vec3 feet = g.player.pos;
+        for (const vf::game::SophActionDef& a : g.data.sophiaActions)
+            if (a.id == g.mind.swim && g.player.inWater)
+                feet = { a.spot.x + 0.8f, terrainTopAt(a.spot.x + 0.8f, a.spot.y) + 0.05f, a.spot.y };
+        vf::game::saveGame(g.saveDir, g.state.ashore(feet));
+    } else
+        vf::game::saveGame(g.saveDir, g.state);
     if (g.settings.timeOfDay >= 0.f) // (it has run on since it was picked)
         vf::game::saveSettings(g.settingsFile, g.settings);
     g.autosaveIn = kAutosaveEvery;
@@ -167,7 +174,7 @@ void App::gameReturnToStart()
     GameRuntime& g = m_game;
     g.player = {};
     g.player.pos = g.data.spawn;
-    g.player.unstick(gameSolid(g.player.pos), g.data.player);
+    g.player.unstick(gameSolid(g.player.pos), g.data.player, 12.f, dugRound(g.player.pos));
     m_camera.pos = g.player.eyePos(g.data.player);
     m_camera.yaw = glm::radians(g.data.spawnYawDeg);
     m_camera.pitch = 0.0f;
@@ -189,6 +196,9 @@ void App::gameEnterState(bool fresh)
     g.messages.clear();
     g.winText.clear();
     g.propOpen.clear();
+    g.falling.clear();
+    g.strayAt = GameRuntime::StrayAt::Unknown;
+    gameDressWood(); // the trees stand or lie as this game left them
     g.noteFromBag = false;
     g.audio.mixer()->hush();
     g.heardScreen = GameScreen::Win; // the intro is read again

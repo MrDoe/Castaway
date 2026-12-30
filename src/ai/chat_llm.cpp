@@ -89,7 +89,7 @@ std::vector<std::string> listModels(const LlmChoice& choice, std::string* err)
 ChatLlmResult chatStream(const LlmChoice& choice, const std::vector<std::pair<std::string, std::string>>& history,
                          const std::string& system, const OnText& onText, const std::string& closing)
 {
-    const auto& [provider, model, url, key] = choice;
+    const auto& [provider, model, url, key, thinking] = choice;
     ChatLlmResult out;
     if (provider == "opencode") {
         std::string pid = "opencode-go", mid = model;
@@ -114,10 +114,16 @@ ChatLlmResult chatStream(const LlmChoice& choice, const std::vector<std::pair<st
             out.error = "stopped";
             return out;
         }
+        // The thinking level names a model variant here (low/medium/high);
+        // "auto"/"off" send no variant (the model's own default effort).
+        const std::string variant =
+            (thinking == "low" || thinking == "medium" || thinking == "high")
+                ? ",\"variant\":\"" + thinking + "\""
+                : "";
         const std::string body =
             "{\"prompt\":\"" + escapeJsonString(prompt) +
             "\",\"model\":{\"id\":\"" + escapeJsonString(mid) +
-            "\",\"providerID\":\"" + escapeJsonString(pid) + "\"}}";
+            "\",\"providerID\":\"" + escapeJsonString(pid) + "\"" + variant + "}}";
         const std::string resp =
             oc.request("POST", "/api/experimental/generate/text", body, &err, 60);
         oc.stop();
@@ -134,6 +140,7 @@ ChatLlmResult chatStream(const LlmChoice& choice, const std::vector<std::pair<st
     OllamaClient client(url.empty() ? envOr("VF_LLM_URL", "http://127.0.0.1:8080/v1") : url,
                         model.empty() ? std::string("gemma-4-12b-uncensored") : model, 60000);
     client.setBearer(llmKey(key));
+    client.setReasoningEffort(envOr("VF_LLM_THINKING", thinking));
     std::vector<ChatMessage> msgs;
     for (const auto& [who, txt] : history)
         msgs.push_back({ who == "You" ? "user" : "assistant", txt });

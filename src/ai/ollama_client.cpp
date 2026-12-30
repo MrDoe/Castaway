@@ -81,6 +81,9 @@ std::string OllamaClient::buildChatBody(const std::vector<ChatMessage>& history,
     }
     oss << "]";
     if (enableTools) oss << ",\"tools\":" << buildToolDefsJson();
+    if (m_reasoningEffort == "off") oss << ",\"think\":false";
+    else if (m_reasoningEffort == "low" || m_reasoningEffort == "medium" || m_reasoningEffort == "high")
+        oss << ",\"think\":\"" << m_reasoningEffort << "\"";
     oss << "}";
     return oss.str();
 }
@@ -562,6 +565,10 @@ std::string OllamaClient::openAiBody(const std::vector<ChatMessage>& history, co
     for(auto &m: history){ if(!first) o<<","; o<<"{\"role\":\""<<escapeJsonString(m.role)<<"\",\"content\":\""<<escapeJsonString(m.content)<<"\"}"; first=false; }
     o<<"]";
     if(enableTools) o<<",\"tools\":"<<buildToolDefsJson();
+    if(m_reasoningEffort=="low"||m_reasoningEffort=="medium"||m_reasoningEffort=="high")
+        o<<",\"reasoning_effort\":\""<<m_reasoningEffort<<"\"";
+    else if(m_reasoningEffort=="off")
+        o<<",\"reasoning_effort\":\"none\"";
     o<<"}";
     return o.str();
 }

@@ -480,10 +480,11 @@ bool buildMeshFurCards(const GlbActor& actor, glm::vec3 offset, glm::vec3 frame,
     MicroRig placed = actor.rig;
     placeMicroRig(placed, offset);
     // A modelled coat already has its shape (the sheep's curls are geometry):
-    // the cards only soften it, so they are shorter and lie flatter.
+    // the cards are a down over them, short, thin and flat: longer ones lay as threads
+    // where the light changes.
     FurParams soft = params;
-    soft.length *= 0.6f;
-    soft.alpha *= 0.85f;
+    soft.length *= 0.38f;
+    soft.alpha *= 0.6f;
     soft.tiltMax = std::min(soft.tiltMax, 22.f);
     soft.tiltMin = std::min(soft.tiltMin, 6.f);
     return growCards(roots, kSpacing, soft, placed.bones.empty() ? nullptr : &placed, frame, out,

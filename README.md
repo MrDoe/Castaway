@@ -58,7 +58,11 @@ The first call builds the game, later ones only start it. `./play.sh --new-game`
 - A day on the island lasts half an hour. Towels from the backpack can be spread on the north
   beach to lie in the sun.
 - The sea round the island can be dived in, some 250 m out in every direction: coral, fish, rocks
-  and a wreck. Keep an eye on your air.
+  and a wreck. Keep an eye on your air. Sophia can come along, and wants her first diving lesson.
+- The sheep and goats get used to you: stroke them and feed them. With a bucket Sophia can milk
+  a tame mother.
+- With an axe you can fell the trees of the wood, and with saw, rope, hammer and nails build an
+  outhouse from their logs. Sophia lends a hand if she is in the mood.
 - With a fire burning you can cook. Corn goes on a stick and is held into the flames; for soup
   you need a pot to hang over them.
 - Sophia has her own needs and opinions. Call her with `V`, say something to her with `T`, or

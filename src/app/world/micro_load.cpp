@@ -173,6 +173,7 @@ void App::loadMicroObjects()
     m_furSourceField.clear();
     m_glbCoats.clear();
     m_glbBoxes.clear();
+    m_looseLayers.clear();
     m_bodyShapes.clear();
     // RESERVE before anything points into this vector. A push_back that
     // reallocates moves the fields, and every MicroOccluder::field pointer
@@ -646,15 +647,19 @@ void App::loadMicroObjects()
                                    faceJoint("eye_l", p.glb->model.hasEyeballs ? -0.045f : 0.045f),
                                    faceJoint("eye_r", p.glb->model.hasEyeballs ? -0.045f : 0.045f), faceJoint("head", 0.14f),
                                    vf::voxel::glbLidPicture(p.glb->model) });
+            if (l.settles) {
+                const auto& up = pendingGlb.back();
+                m_looseLayers.push_back({ up.world, up.verts, vf::voxel::loosePieces(up.verts, up.indices) });
+            }
             if (const glm::vec4 l0 = pendingGlb.back().faceEyeL, r0 = pendingGlb.back().faceEyeR;
                 l0.w != 0.f && r0.w != 0.f)
                 m_glbEyes[int(microWorldCount)] = 0.5f * glm::vec3(l0 + r0);
             if (vf::voxel::BodyShape shape = vf::voxel::bodyShapeOf(*p.glb, offset); !shape.empty())
                 m_bodyShapes[int(microWorldCount)] = std::move(shape);
             // a torch: where its flame stands and how high it burns (a part
-            // "smoke" is a chimney's plume in the same kind of hull)
+            // "smoke" is a chimney's plume in the same kind of hull, "jelly" a jellyfish)
             for (const auto& part : p.glb->model.parts)
-                if ((part.name == "flame" || part.name == "smoke") && part.vertCount > 0) {
+                if ((part.name == "flame" || part.name == "smoke" || part.name == "jelly") && part.vertCount > 0) {
                     glm::vec3 lo(1e9f), hi(-1e9f);
                     for (uint32_t v = 0; v < part.vertCount; ++v) {
                         const glm::vec3 at = p.glb->model.verts[part.firstVert + v].pos;
@@ -673,13 +678,13 @@ void App::loadMicroObjects()
                     pendingGlb.back().flameIndices = uint32_t(hull.size());
                     // the hull is 1.6 times as broad as the flame: room for it to lick
                     pendingGlb.back().flameWide = 0.25f * ((hi.x - lo.x) + (hi.z - lo.z)) / 1.6f;
-                    if (part.name == "smoke") // (the sign tells glb_mesh.frag)
+                    if (part.name != "flame") // (the sign tells glb_mesh.frag)
                         pendingGlb.back().flameWide = -pendingGlb.back().flameWide;
                     solid.insert(solid.end(), hull.begin(), hull.end());
                     ix = std::move(solid);
                     pendingGlb.back().faceHead =
                         glm::vec4(offset + glm::vec3(0.5f * (lo.x + hi.x), lo.y, 0.5f * (lo.z + hi.z)),
-                                  hi.y - lo.y);
+                                  part.name == "jelly" ? lo.y - hi.y : hi.y - lo.y); // (and this one: a jellyfish)
                 }
             // what only mirrors show, then a mirror's glass, to the very end
             auto toEnd = [](const vf::voxel::GlbModel& of, std::vector<uint32_t>& ix, const char* prefix) {
@@ -709,7 +714,10 @@ void App::loadMicroObjects()
             // the other textures it can wear, and which one the manifest asks for
             if (const auto& kinds = p.glb->model.variants; !kinds.empty() || !p.outfits.empty()) {
                 MicroVariants mv;
-                mv.world = size_t(microWorldCount);
+                // Use the upload's own index: the parallel loader's counter can
+                // advance between these assignments, and variant sync must
+                // address the same GLB world that was uploaded.
+                mv.world = pendingGlb.back().world;
                 mv.layer = l.name;
                 for (const auto& kind : kinds) {
                     mv.names.push_back(kind.name);
@@ -1194,6 +1202,7 @@ void App::loadMicroObjects()
     m_microSourceFromRest = std::move(sourceFromRest);
     m_microSvoPass.setMicroWorlds(worlds);
     m_microSvoPass.setGlbMeshes(pendingGlb);
+    settleLoose(glm::vec2(-1e9f), glm::vec2(1e9f)); // (holes from before)
     // Static objects lit from what is baked per vertex; nothing writes their
     // row again, so once is enough. ("baked" or "baked indoors" in world.json.)
     m_microFurniture.clear();
@@ -1208,6 +1217,10 @@ void App::loadMicroObjects()
             m_microSvoPass.setWorldAnimation(
                 i, glm::vec3(0.f), glm::mat3(1.f), m_microBehaviours[i].pivot, false,
                 behaviourFiles[i] == "baked indoors" ? 2.0f : 1.0f);
+    // What the game keeps in the sky until it is wanted is drawn only then.
+    for (size_t i = 0; i < m_microOccluders.size() && m_game.active; ++i)
+        if (m_microOccluders[i].aabbMin.y > 38.f - 2.f && m_microOccluders[i].aabbMax.x < -40.f)
+            m_microSvoPass.setWorldWaits(i);
     // Upload the mesh side-cars NOW that the worlds are compacted: a world
     // with an empty chunk grid was skipped, so the GPU index is the
     // microWorldCount value recorded at mesh-load time, NOT the manifest

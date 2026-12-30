@@ -132,7 +132,7 @@ void App::sophiaHands(vf::voxel::MicroBehaviour& b, float loudness, float dt)
     m.wasAway = m.wasAway || m.awayFor >= kBackFor;
 
     vf::game::HandScene s;
-    const bool own = g.staging || sophiaLying() || sophiaSwimming() || sophiaSunning() || (b.clip && b.clipActive && b.clip->ownHead);
+    const bool own = g.staging || sophiaLying() || sophiaInWater() || sophiaSunning() || (b.clip && b.clipActive && b.clip->ownHead);
     s.attention = own ? Attention::None : m_sophiaAttention;
     float strength = 0.f;
     sophiaFeeling(strength);

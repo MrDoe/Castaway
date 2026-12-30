@@ -44,6 +44,13 @@ struct WorldAABB {
     bool valid() const { return hi.x >= lo.x; }
 };
 
+// Role "ground": `paint` gives the land's top cell of its columns another material and
+// colour (bare earth of a trail) and leaves its shape alone. The land's own cells are
+// records[landBegin, landEnd); a paint cell's height is not read.
+void paintGround(const std::vector<VoxelRecord>& paint, std::vector<VoxelRecord>& records,
+                 size_t landBegin, size_t landEnd, const std::vector<int16_t>& colTop,
+                 std::vector<uint8_t>& colMat);
+
 class LayeredWorld {
 public:
     struct Stats {

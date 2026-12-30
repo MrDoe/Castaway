@@ -35,8 +35,13 @@ are released under CC0 (public domain).
 | `pot` | [Metal bucket](https://bigsoundbank.com/metal-bucket-s0543.html) | BigSoundBank (Joseph Sardin) | CC0 |
 | `chop_*` | [Ax on Wood](https://bigsoundbank.com/ax-on-wood-s0536.html) | BigSoundBank (Joseph Sardin) | CC0 |
 | `log_*` | [Ax on log](https://bigsoundbank.com/ax-on-log-s0705.html) | BigSoundBank (Joseph Sardin) | CC0 |
+| `saw_*` | [Saw](https://bigsoundbank.com/saw-s0016.html) | BigSoundBank (Joseph Sardin) | CC0 |
+| `nail_*` | [Nail and Hammer #1](https://bigsoundbank.com/detail-0005-nail-and-hammer-1.html) | BigSoundBank (Joseph Sardin) | CC0 |
+| `milk_*` | made from noise (`tools/make_milk_sounds.py`) | the project | project licence |
+| `tree_fall` | [Chainsaw and falling tree](https://bigsoundbank.com/chainsaw-and-falling-tree-s2750.html), with the creaks and thuds above and below | BigSoundBank (Joseph Sardin) | CC0 |
 | `stone_*` | [Fall of Stone](https://bigsoundbank.com/fall-of-stone-s1022.html) | BigSoundBank (Joseph Sardin) | CC0 |
-| `dig_*` | [Dig With a Shovel](https://bigsoundbank.com/dig-with-a-shovel-s1305.html) | BigSoundBank (Joseph Sardin) | CC0 |
+| `dig_grass_*`, `dig_sand_*`, `dig_gravel_*`, `dig_blocked_*` | [Dig With a Shovel](https://bigsoundbank.com/dig-with-a-shovel-s1305.html), [Wheelbarrow of Limestone, Filling](https://bigsoundbank.com/wheelbarrow-of-limestone-filling-s1635.html), [Shot of shovel](https://bigsoundbank.com/shot-shovel-s1084.html), `step_sand` above, thuds from the pack below | BigSoundBank (Joseph Sardin); Peludo; rubberduck | CC0 |
+| `pick_stone_*`, `pick_grass_*` | [75 CC0 breaking / falling / hit sfx](https://opengameart.org/content/75-cc0-breaking-falling-hit-sfx), [Fall of Stone](https://bigsoundbank.com/fall-of-stone-s1022.html), [Dig With a Shovel](https://bigsoundbank.com/dig-with-a-shovel-s1305.html) | rubberduck; BigSoundBank (Joseph Sardin) | CC0 |
 | `step_gravel_*` | [Footsteps on Gravels #4](https://bigsoundbank.com/footsteps-on-gravels-4-s3216.html) | BigSoundBank (Joseph Sardin) | CC0 |
 | `page_*` | [Pages that turn #3](https://bigsoundbank.com/pages-that-turn-3-s2210.html), [Pages that Turn #5](https://bigsoundbank.com/pages-that-turn-5-s2212.html), [Pages that turn #7](https://bigsoundbank.com/pages-that-turn-7-s2214.html) | BigSoundBank (Joseph Sardin) | CC0 |
 | `drawer` | [Wooden drawer, opening](https://bigsoundbank.com/wooden-drawer-opening-s1499.html) | BigSoundBank (Joseph Sardin) | CC0 |
@@ -68,11 +73,13 @@ the project owner's paid account:
 
 ## Voices
 
-Synthesised with [CosyVoice 3](https://github.com/FunAudioLLM/CosyVoice) from
-short reference clips supplied by the project owner (player: "Jax"; the
-keeper's cassette: "Mara"). The reference clips are not part of the repository.
-Sophia, the other survivor (`sophia_hello` … `sophia_kiss_loop`), is cloned
-from the "Clio" reference — deliberately not "Mara", so her living voice is
-never confused with the keeper's cassette. The intro line was re-spoken with
-"Jax" when she was added to the story. Her model is the Renderpeople free
-animated person "Sophia" (idling take), re-posed and textured at 2048².
+The spoken lines are synthetic speech, made with
+[Breeze TTS 2](https://huggingface.co/BreezeBlue/Breeze-TTS-2) by BreezeBlue on the
+project owner's computer; a few older files (such as `gasp` and `radio`) come from
+[CosyVoice 3](https://github.com/FunAudioLLM/CosyVoice). The reference clips
+("Jax" for the player, "Mara" for Sophia) were supplied by the project owner and are not
+part of the repository.
+
+What Breeze TTS 2 speaks may be used for research and non-commercial purposes only
+([licence](https://huggingface.co/BreezeBlue/Breeze-TTS-2/blob/main/LICENSE)).
+

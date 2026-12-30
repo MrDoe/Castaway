@@ -116,7 +116,7 @@ void App::sophiaWillTick(float dist, float dt, bool own)
         g.state.regard.levels[g.data.sophiaChat.regard.coolMeasure] = 0.f;
         spdlog::info("game: sophia has slept on it, the quarrel is over");
     }
-    const bool quiet = own && !g.inTalk() && !g.herTurn() && !g.staging && !sophiaLying() && !sophiaSwimming() &&
+    const bool quiet = own && !g.inTalk() && !g.herTurn() && !g.staging && !sophiaLying() && !sophiaInWater() &&
                        m.dressStage < 0 && g.state.has("done:sophia_talk") && g.audio.mixer()->speaking().empty();
     // it stands between them, and he says nothing: she does
     vf::game::SophQuarrel& q = g.state.quarrel;

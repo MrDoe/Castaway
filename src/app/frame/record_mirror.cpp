@@ -128,7 +128,7 @@ void App::recordMirrorView(VkCommandBuffer cmd, const vf::RaymarchPush& push)
     settle();
     m_furPass.record(cmd, view);
     settle();
-    m_microSvoPass.recordHairEdge(cmd, view);
+    m_microSvoPass.recordOverCards(cmd, view);
     m_microSvoPass.takeMirrorPicture(cmd, area);
     m_splatPass.setWindow({});
     m_microSvoPass.setWindow({});

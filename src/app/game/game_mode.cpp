@@ -41,6 +41,10 @@ bool App::initGame()
         spdlog::critical("game: {} (try ./play.sh or --scenery LighthouseIsle)", err);
         return false;
     }
+    if (g.data.felling.enabled && !vf::game::loadWood(g.root + "/" + g.data.felling.trees, g.wood)) {
+        spdlog::critical("game: cannot read the trees in '{}'", g.data.felling.trees);
+        return false;
+    }
     g.headless = m_args.selftest || m_args.smokeFrames > 0 || !m_args.shot.empty() ||
                  !m_args.shots.empty();
     const char* dir = getenv("VF_SAVE_DIR");
@@ -62,6 +66,10 @@ bool App::initGame()
     bool fresh = false;
     if (!gameReadSlot(g.saveDir, g.state, fresh))
         return false;
+    // The startup load never reaches gameEnterState/sophiaMindReset, so take
+    // the undigested-lines snapshot here too (sophiaKnows injects them until
+    // the memory tick has made facts of them).
+    g.mind.loadedUnread = g.state.sophiaUnread;
     g.prepareWorld = fresh;
     std::error_code ec;
     std::filesystem::create_directories(g.saveDir, ec);
@@ -182,12 +190,21 @@ bool App::gameRefreshProps()
             l.pos[c] = kHeldParking[c];
         layers.push_back(std::move(l));
     }
+    if (!g.data.animals.hayHeld.empty()) { // the wisp he holds out to the animals
+        vf::voxel::worldfile::WorldLayer l;
+        l.file = g.data.animals.hayHeld;
+        l.role = "micro";
+        l.name = "game:held:hay";
+        for (int c = 0; c < 3; ++c)
+            l.pos[c] = kHeldParking[c];
+        layers.push_back(std::move(l));
+    }
     // What Sophia has in her hand, parked apart from the player's things (they
     // are the same models): one waiting instance per use, each in its slot.
     {
         int slot = 0;
         for (const vf::game::SophActionDef& a : g.data.sophiaActions)
-            for (const std::string* file : { &a.tool, &a.carry, &a.load }) {
+            for (const std::string* file : sophiaThings(a)) {
                 if (file->empty())
                     continue;
                 vf::voxel::worldfile::WorldLayer l;
@@ -279,6 +296,10 @@ bool App::gameRefreshProps()
         l.enabled = true;
         layers.push_back(std::move(l));
     }
+    if (!gameOuthouseLayers(layers))
+        return false;
+    g.houseParts.clear();
+    g.care.t = -1.f; // (the worlds are renumbered)
     g.heldWorld.clear(); // the worlds are renumbered by the reload
     g.propWorld.clear();
     m_extraMicroLayers = std::move(layers);
@@ -319,6 +340,21 @@ vf::game::CellQuery App::gameCellQuery()
 
 // World + the micro objects near `feet` (the full micro list is too much to
 // test at every sample point).
+
+bool App::dugRound(glm::vec3 feet)
+{
+    if (!m_layers.loaded())
+        return false;
+    constexpr float kStep = 0.2f, kReach = 0.6f; // (his half width and the next step)
+    for (float y = 0.1f; y < m_game.data.player.height; y += kStep)
+        for (float x = -kReach; x <= kReach + 1e-3f; x += kStep)
+            for (float z = -kReach; z <= kReach + 1e-3f; z += kStep) {
+                const glm::ivec3 c = vf::game::cellOf(feet + glm::vec3(x, y, z));
+                if (m_layers.store().dugAt(c.x, c.y, c.z))
+                    return true;
+            }
+    return false;
+}
 
 vf::voxel::SolidTest App::gameSolid(glm::vec3 feet)
 {
@@ -412,7 +448,7 @@ void App::gamePlacePlayer()
     g.player = {};
     g.player.pos = g.state.pos;
     followSea(g.player.pos);
-    if (!g.player.unstick(gameSolid(g.player.pos), g.data.player)) {
+    if (!g.player.unstick(gameSolid(g.player.pos), g.data.player, 12.f, dugRound(g.player.pos))) {
         spdlog::warn("game: the saved position is inside solid ground - back to the start");
         g.player.pos = g.data.spawn;
         g.player.unstick(gameSolid(g.player.pos), g.data.player);
@@ -614,6 +650,8 @@ void App::gameDig()
 {
     GameRuntime& g = m_game;
     const glm::vec3 ro = m_camera.pos, rd = m_camera.forward();
+    if (g.nailing.on() || gameKnock(ro, rd))
+        return;
     const vf::voxel::PickHit hit = vf::voxel::rayPickStore(m_layers.store(), ro, rd, g.data.reach);
     const bool inReach = hit.hit && hit.dist <= g.data.reach;
     // A tool is never used on an animal, nor on her: he says so and does not strike.
@@ -624,6 +662,7 @@ void App::gameDig()
         const char* const no = atHer ? "refuse_her" : "refuse";
         if (!g.data.audio.say.count(no))
             gameMessage(g.data.animalRefusal);
+        spdlog::info("game: no stroke, {} is in the way", atHer ? "she" : "an animal");
         gameSay(no, 25.f);
         return;
     }
@@ -641,9 +680,16 @@ void App::gameDig()
                                                     "or press 1 to take a tool.");
         return;
     }
-    if (tool == "chop") { // the axe works at a chopping block and nowhere else
-        if (gameChop(ro, rd))
+    if (tool == "chop") { // the axe works at a chopping block and in the wood
+        if (gameChop(ro, rd) || gameFell(ro, rd))
             g.digCooldown = kStrokeSeconds; // one log blow per swing
+        else
+            g.audio.play("click");
+        return;
+    }
+    if (!g.data.felling.saw.empty() && tool == g.data.felling.saw) { // the saw at a trunk that lies
+        if (gameFell(ro, rd))
+            g.digCooldown = kStrokeSeconds;
         else
             g.audio.play("click");
         return;
@@ -657,12 +703,19 @@ void App::gameDig()
         if (s.diggable || (pick && s.hard))
             diggable.insert(s.mat);
     const vf::game::DigPlan plan = vf::game::planDig(
-        gameCellQuery(), hit.voxel, pick ? g.data.pickDiameter : g.data.digDiameter, diggable);
+        gameCellQuery(), hit.voxel, pick ? g.data.pickDiameter : g.data.digDiameter, diggable,
+        g.data.digRough);
+    // He digs in silence: what he has to say about it he says once in the whole game.
+    const auto remark = [&](const char* what) {
+        if (g.state.tellOnce(what))
+            gameSay(what, 0.f);
+    };
     if (plan.cells.empty()) {
-        g.audio.play("click");
-        if (plan.refused > 0)
-            gameMessage(pick ? "Even the pickaxe can't break this."
-                             : "The spade can't dig this. Rock needs a pickaxe.");
+        g.audio.playOr(plan.refused > 0 ? (pick ? "pick_stone" : "dig_blocked") : "click", "click");
+        if (plan.refused > 0 && pick)
+            remark("too_hard");
+        else if (plan.refused > 0)
+            gameMessage("The spade can't dig this. Rock needs a pickaxe.");
         return;
     }
     std::vector<vf::voxel::StoreEdit> edits;
@@ -679,6 +732,13 @@ void App::gameDig()
     for (const auto& [mat, n] : plan.removed)
         if (const vf::game::SurfaceDef* s = g.data.surface(mat))
             g.state.resources[s->name] += n;
+    // the ground that most of it was says how the stroke sounds
+    int most = 0;
+    std::string ground = "grass";
+    for (const auto& [mat, n] : plan.removed)
+        if (const vf::game::SurfaceDef* s = g.data.surface(mat); s && n > most)
+            most = n, ground = s->sound;
+    g.audio.playOr((pick ? "pick_" : "dig_") + ground, pick && ground == "stone" ? "stone" : "dig");
     // rock broken loose gives stones: every few blows one
     bool rock = false;
     for (const auto& [mat, n] : plan.removed)
@@ -690,20 +750,17 @@ void App::gameDig()
             if (n > 0 && std::find(g.data.quarry.mats.begin(), g.data.quarry.mats.end(), m) !=
                              g.data.quarry.mats.end())
                 mat = m;
-        g.audio.playOr("stone", "step_stone");
         if (g.state.strikeRock(g.data.quarry, mat)) {
             g.audio.play("pickup");
             gameMessage("A stone breaks loose (" + std::to_string(g.state.stones) + " of " +
                         std::to_string(g.data.quarry.need) + ").");
-            gameSay(g.state.stones >= g.data.quarry.need ? "stones_enough" : "stone", 150.f);
-        } else if (g.state.stones >= g.data.quarry.need) {
-            gameMessage("You have all the stones you need.");
         }
-    } else {
-        g.audio.play("dig");
+        if (g.state.stones >= g.data.quarry.need)
+            remark("stones_enough");
     }
     spdlog::info("game: dug {} voxels with the {}", plan.cells.size(), tool);
     gameCheckWell(hit.voxel, plan.removed);
+    gameCheckPit(hit.voxel);
     gameSave();
 }
 
@@ -738,6 +795,22 @@ void App::gameHoldCob(const std::string& forHer)
 
 // F: break open a coconut with the pickaxe, or grill a cob at the burning fire.
 
+void App::gameBite(const std::string& id)
+{
+    GameRuntime& g = m_game;
+    const std::string eaten = g.state.hunger < 0.97f ? g.state.bite(g.data, id) : std::string();
+    if (eaten.empty()) {
+        gameMessage("You are not hungry.");
+        return;
+    }
+    const vf::game::ItemDef* item = g.data.item(eaten);
+    g.audio.playOr("eat", "pickup");
+    gameMessage(item && !item->eatMessage.empty() ? item->eatMessage : "You eat it raw.");
+    spdlog::info("game: he eats '{}' raw, food {:.2f}", eaten, g.state.hunger);
+    gameSyncProps();
+    gameSave();
+}
+
 void App::gameEat()
 {
     GameRuntime& g = m_game;
@@ -769,6 +842,8 @@ void App::gameEat()
         gameSay("eat_" + eaten, 20.f); // e.g. eat_corn: the grilled cob
         sophiaSharedMeal();
         gameSave();
+    } else if (!g.player.onTrunk && g.state.bites(g.data) > 0) {
+        gameBite();
     } else if (!g.player.onTrunk) {
         bool corn = false, nut = false;
         for (const std::string& id : g.state.inventory)

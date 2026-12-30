@@ -74,6 +74,10 @@ public:
     void setWorldAnimation(size_t worldIndex, glm::vec3 offset, glm::mat3 R,
                            glm::vec3 pivot, bool active, float light = 0.0f);
 
+    // This world waits somewhere until it is needed (a tool nobody holds): where nothing has
+    // moved it, it is not drawn. Forgotten with the worlds (setMicroWorlds).
+    void setWorldWaits(size_t worldIndex);
+
     // Rewrite the SKELETON's bone rotations of one micro world. The gait
     // drives them every frame; the segments and the joints stay as they were
     // uploaded.
@@ -190,11 +194,14 @@ public:
     // Draw the model with the texture of that variant; -1 = its standard one.
     void setGlbVariant(size_t world, int variant);
     void setGlbMeshes(const std::vector<GlbUpload>& meshes);
+    // Vertices `from` up to `to` of a model that is already there, as they are in `verts` now.
+    void patchGlbVertices(size_t world, const std::vector<voxel::GlbGpuVertex>& verts, uint32_t from, uint32_t to);
     // Per-frame face params for one GLB world: (jaw angle, gaze yaw, gaze
     // pitch, lid). Consumed by glb_mesh.vert's rest-space deformation.
     void setFaceAnim(size_t world, glm::vec4 anim);
-    // How far she smiles (0..1): blends the model's _SMX/_SMY/_SMZ offsets in.
-    void setFaceSmile(size_t world, float smile);
+    // How far she smiles (0..1): blends the model's _SMX/_SMY/_SMZ offsets in; and how
+    // unhappy she looks (0..1, glb_mesh.vert sorrowFace).
+    void setFaceMood(size_t world, float smile, float sorrow);
     // vec4 rows per world in the face table (glb_mesh.vert)
     // (row 8: the own-shadow tile's centre and half size; row 9.x: its tile + 1, 0 = none)
     static constexpr int kFaceRows = 13;
@@ -206,6 +213,8 @@ public:
     // Lying: her hair hangs from her head (bone `head`) along `down` (its rest frame; the length is
     // how far it does, 0..1), down to the ground `floorAt` m from the head's joint.
     void setFaceHair(size_t world, int head, glm::vec3 down, float floorAt);
+    // Under water: it floats towards `up` (its rest frame), 0..1 of the way.
+    void setFaceHairAfloat(size_t world, int head, glm::vec3 up, float share);
     // row 10: her hair's momentum - xyz = tip lag in her rest frame scaled
     // per metre below the crown, w > 0 while active (glb_mesh.vert)
     void setHairSwing(size_t world, glm::vec4 swing);
@@ -263,10 +272,10 @@ public:
     // their real slot; the default keeps a caller that has no slots (or no mesh
     // world) correct rather than silently sharing one.
     void record(VkCommandBuffer cmd, const RaymarchPush& push, uint32_t frameSlot = 0);
-    // Her hair's edge blurred across and loose strands beside it (hair_edge.comp),
-    // for the hair shells record() drew. Called after the fur / foliage cards,
-    // which would cover it, and before post; a no-op when record() drew none.
-    void recordHairEdge(VkCommandBuffer cmd, const RaymarchPush& push);
+    // What the fur, grass and leaves would cover, for what record() drew: smoke, then her
+    // hair's edge blurred across and loose strands beside it (hair_edge.comp). Called after
+    // those cards and before post; a no-op when record() drew neither.
+    void recordOverCards(VkCommandBuffer cmd, const RaymarchPush& push);
 
 private:
     struct Ssbo {
@@ -315,6 +324,9 @@ private:
     VkPipeline m_glbPipeline = VK_NULL_HANDLE;
     VkPipeline m_glbDepthPipeline = VK_NULL_HANDLE;
     VkPipeline m_glbFlamePipeline = VK_NULL_HANDLE;
+    // dry hair's ribbons: their depth, only where a strand runs, and their picture (both sides)
+    VkPipeline m_glbHairPipeline = VK_NULL_HANDLE, m_glbHairShadedPipeline = VK_NULL_HANDLE;
+    static constexpr uint32_t kHairCards = 8; // the instance number they are drawn with (hair_strands.glsl)
     // A posed figure's own sun shadow (her hair on her face, her head on her
     // chest): the nearest figures drawn depth-only along the sunlight, one tile
     // each, side by side in m_ownShadow (set 2, binding 1 of the shaded pass).
@@ -340,21 +352,25 @@ private:
     // (hair_edge.comp; glb_mesh.frag marks a hair shell's pixels alpha 2).
     VkPipeline m_hairEdgePipeline = VK_NULL_HANDLE;
     bool m_hairEdgeDue = false;   // record() drew a hair shell this frame
-    int m_hairEdgeRect[4] {};     // the meshes' rectangle, for recordHairEdge
+    int m_hairEdgeWorld = -1;     // the shell among them whose wearer lies (-1: none)
+    int m_hairEdgeRect[4] {};     // the meshes' rectangle, for what is drawn over them
     Image3D m_ownShadow {};
     Ssbo m_glbVertsBuf, m_glbIndexBuf;
     struct GlbWorld {
         uint32_t world, vertexBase, indexBase, indexCount;
         uint32_t flameCount = 0; // of the indices right after those
+        bool smoke = false;      // ... and they are a plume of smoke
         uint32_t unseenCount = 0, mirrorCount = 0; // after the flame's, in this order
         int mirror = -1; // its place in m_mirrors
         bool hasShell = false;   // it has a hair shell: hair_edge.comp frays its edge
         bool unseenShell = false; // ... among what only mirrors show
+        uint32_t shellFirst = 0, shellCount = 0; // the shell's part of m_glbIndexBuf (of the run lookOf gives)
         VkDescriptorSet texSet = VK_NULL_HANDLE; // set 1: the textures it is drawn with
         VkDescriptorSet standardSet = VK_NULL_HANDLE;
         std::vector<VkDescriptorSet> variantSets; // by variant
         struct Run {
             uint32_t vertexBase = 0, indexBase = 0, indexCount = 0, unseenCount = 0;
+            uint32_t shellFirst = 0, shellCount = 0;
         };
         std::vector<Run> looks; // looks 1.. ; look 0 is the run above
         int look = 0;
@@ -368,6 +384,12 @@ private:
         bool worn() const { return wornWith.empty() || std::find(wornWith.begin(), wornWith.end(), variant) != wornWith.end(); }
     };
     std::vector<GlbWorld> m_glbWorlds;
+    void recordSmoke(VkCommandBuffer cmd, const RaymarchPush& push);
+    void recordHairEdge(VkCommandBuffer cmd, const RaymarchPush& push);
+    // A flame's or smoke's hull over the picture, tested against the meshes' depth
+    void drawFlame(VkCommandBuffer cmd, const RaymarchPush& push, const GlbWorld& fire);
+    std::vector<GlbWorld> m_smokeDue; // record() met them this frame
+    VkImageView m_smokeDepth = VK_NULL_HANDLE; // the depth of record()'s meshes
     static GlbWorld lookOf(GlbWorld g); // the run of the look it wears
     // Set 1 of the shaded GLB pipeline: the per-world material textures.
     // The depth prepass keeps the plain set-0 layout (it has no fragment
@@ -485,6 +507,8 @@ private:
     // Per-world face animation (binding 15): [anim, jaw, eyeL, eyeR] vec4s.
     FrameTable m_faceTable;
     size_t m_worldCount = 0;
+    std::vector<uint8_t> m_waits; // setWorldWaits: 1 = waits when unmoved, 2 = is waiting now
+    bool waiting(size_t i) const { return i < m_waits.size() && m_waits[i] == 2; } // (not drawn at all)
 
     VkImageView m_heightView = VK_NULL_HANDLE;
     VkImageView m_objVolView = VK_NULL_HANDLE;

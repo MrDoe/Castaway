@@ -578,11 +578,14 @@ float worldShadow(vec3 ro, vec3 rd)
 {
     if ((gRenderFlags & 2) == 0)
         return 1.0;
-    // BINARY, like the SVO reference backend's exact hits and like the micro
-    // worlds' own microVisibility. NOT the 0.5-per-unoccluded-tap placeholder
-    // that softShadowSplat carries for the water: that returns 0.5 for a fully
-    // LIT point, which would halve the sun on every micro surface (measured:
-    // the vase's mean luma 109 -> 84 with no occluder anywhere near it).
+    // SOFT: how near the way to the sun passes the coarse world, measured against
+    // an edge that widens with the distance, so a palm a few metres off shades a
+    // face in a run of light and not in a patch. The edge lies outside the coarse
+    // surface: a thin wall or roof is hardly deeper than its skin in 0.4 m cells,
+    // and with half of the edge inside it the sun shone into the house. (It was lit
+    // or dark and nothing between: the cells drew ragged, knife-sharp patches on
+    // Sophia's cheeks.) A fully LIT point must return 1: softShadowSplat's
+    // 0.5 for one would halve the sun on every micro surface.
     // 40 taps with a HARD 0.35 m step cap. The cap is the point: stepping by
     // the distance to the heightfield is cheap, but beyond ~2 m the far-field
     // distance saturates at the object volume's 1.26 m range and the step
@@ -595,20 +598,23 @@ float worldShadow(vec3 ro, vec3 rd)
     // on: the sun comes down through the water, and the coarse height field read as a wall
     // above these objects, so the whole reef came out in the dark.
     const bool sunk = ro.y < kWaterLevel - 0.15;
-    float t = 0.05;
+    float t = 0.05, lit = 1.0;
     for (int i = 0; i < 40; ++i) {
-        vec3 sp = ro + rd * t;
-        float sHf = sp.y - heightAt(sp.xz);
-        if (!sunk && sHf < -0.03)
-            return 0.0; // below the terrain
-        float sObj = objDist(sp);
-        if (sObj < 1.2474 && sObj < -0.05)
-            return 0.0; // inside the coarse object volume
-        t += clamp(max(min(sHf, sObj), pc.b.y * 0.35) * 0.85, 0.05, 0.35);
+        const vec3 sp = ro + rd * t;
+        const float sHf = sunk ? 1e3 : sp.y - heightAt(sp.xz);
+        const float sObj = objDist(sp);
+        const float soft = min(0.03 + 0.05 * t, 0.22);
+        // (the ground's own ripple is let through: 3 cm; the volume's, 5 cm)
+        const float past = min(sHf + 0.03, sObj + 0.05);
+        // the last steps count less and less, or the end of the march draws an edge
+        lit = min(lit, mix(smoothstep(-0.03, soft, past), 1.0, smoothstep(32.0, 40.0, float(i))));
+        if (lit < 0.004)
+            return 0.0;
+        t += clamp(max(min(sHf, sObj) * 0.85, 0.5 * soft), 0.05, 0.35);
         if (t > 20.0)
             break;
     }
-    return 1.0;
+    return lit;
 }
 
 // common_base.glsl forward-declares these; the micro backend supplies its own.

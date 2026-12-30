@@ -9,6 +9,10 @@
 //   game_film.cpp    the film that opens a new game
 #include "ai/ollama_client.hpp"
 #include "audio/audio_engine.hpp"
+#include "game/water_rings.hpp"
+#include "game/dive_along.hpp"
+#include "game/dive_course.hpp"
+#include "game/dive_signs.hpp"
 #include "game/attention.hpp"
 #include "game/cuddle.hpp"
 #include "game/game_keys.hpp"
@@ -16,6 +20,7 @@
 #include "game/gamepad.hpp"
 #include "game/hand_in_hand.hpp"
 #include "game/present_watch.hpp"
+#include "game/sense.hpp"
 #include "game/settings.hpp"
 #include "game/sophia_intent.hpp"
 #include "game/timing.hpp"
@@ -87,6 +92,18 @@ struct SophiaNotice {
     int rings = 0, wood = 0;
     std::map<std::string, float> remarked; // reaction id -> when she last made it
     vf::game::GazeWatch gaze;
+};
+
+// Where vectors for texts come from, and the game's own llama.cpp for them (sophia_sense.cpp).
+struct EmbedSource {
+    std::string url, key, model;
+    bool mayStart = false; // a server of its own, where nobody answers
+};
+struct EmbedServer {
+    std::mutex mtx; // one asks at a time; all below but `over`
+    int pid = -1;
+    bool up = false, failed = false;
+    std::atomic<bool> over { false }; // the game is ending
 };
 
 struct SophiaMind {
@@ -233,6 +250,18 @@ struct SophiaMind {
     size_t chatSeen = 0;        // lines of chatLog already in GameState::sophiaUnread
     size_t reading = 0;         // of those, how many the model is making facts of
     float memoryIn = 0.f;       // s until it may be asked for that (again)
+    std::vector<std::pair<std::string, std::string>> loadedUnread; // sophiaUnread of the loaded save, taken in sophiaMindReset
+    // Embeddings for relevant-memories retrieval (sophia_mind.cpp, under
+    // mtx): fact key (kind|text) -> vector, and the latest of his lines.
+    std::map<std::string, std::vector<float>> factEmbeddings;
+    std::vector<float> topicEmbedding;
+    std::string topicText; // what topicEmbedding is the embedding of
+    std::vector<std::vector<float>> senseVecs; // of vf::game::senseExamples, once they are there
+    vf::game::SaidBefore saidBefore;           // her last sentences by their meaning (mtx)
+    std::thread embedThread;
+    bool embedBusy = false;
+    float embedIn = 0.f;   // s until it is asked again, after no answer (mtx)
+    uint64_t embedGen = 0; // bumped when the game or the embedding model changes (mtx)
     // Thinking a talk over goes on beside everything else (all but the thread: mtx).
     std::thread memoryThread;
     bool memoryBusy = false, memoryReady = false, memoryOk = false;
@@ -287,7 +316,40 @@ struct SophiaMind {
     float swimLie = 0.f;         // 0 on her feet .. 1 swimming
     float swimEyes = 1.5f;       // her eyes over the ground, standing
     bool swimDipped = false, swimBack = false, swimPull = false;
+    bool intoSea = false;   // called into the water while she is on the beach in her bikini
+    float diveAsks = 0.f;   // s it has been the right moment to ask for her course
     float dryIn = 0.f;           // seconds until her hair has dried after it
+    // She dives with him (sophia_dive.cpp); `swim` is the action it belongs to.
+    enum class DiveStage { Off, Wades, Dives, Back } diveStage = DiveStage::Off;
+    vf::game::DiveBuddy buddy;
+    float diveFloats = 0.f, diveStand = 0.9f; // 0 on her feet .. 1 carried; her middle over the ground on them (m)
+    float diveLie = 0.f, diveUp = 0.f; // 0 upright .. 1 stretched out; 0 under water .. 1 at the surface
+    float diveWaits = 0.f;             // s she has waited for him to come in
+    bool diveMoves = false, diveUnder = false, divePull = false;
+    glm::vec2 diveFrom { 0.f };        // where she went in
+    vf::game::SignTalk signs;          // their hand signs
+    vf::game::DiveSign signShown = vf::game::DiveSign::None; // the one her hand still has while it comes down
+    float signHand = 0.f, signClock = 0.f; // how far her hand is up for it; s in its clip
+    float signTurn = 0.f;              // how far she has turned to him for it
+    float signBoth = 0.f, signSince = 0.f; // s both have been under; since the last question was settled
+    bool signAnswer = false;           // he has just given his
+    // The lesson they are at (game/dive_course.hpp); "" = none.
+    std::string lessonId;
+    vf::game::Lesson lesson;
+    vf::game::LessonTurn lessonTurn;   // what it asks of her now
+    size_t lessonPoint = 0;            // of its way under water
+    float lessonClock = 0.f;           // s, for the swell
+    bool lessonSign = false;           // he has just shown her one
+    bool lessonDown = false;           // she was under a moment ago
+    vf::game::DiveSign lessonShows = vf::game::DiveSign::None; // the one she shows after him,
+    float lessonReads = 0.f;           // s for words without a voice
+    float lessonShowsFor = 0.f, lessonShaken = 0.f;           // so long yet (s); and s she still has salt in her eyes
+    // Under water (sophia_dive.cpp): held on a spot by a script; no clip, not held.
+    struct HeldDive {
+        glm::vec3 at { 0.f };
+        float yaw = 0.f, pitch = 0.f; // degrees
+        std::string clip;
+    } heldDive;
     // Changing for a swim (sophia_swim.cpp sophiaDressSteer): -1 not dressing,
     // 0 fetch the dressItem from his backpack, 1 to the spot, 2 changing
     // behind the towel he holds up, 3 changing back ashore the same way; with
@@ -320,6 +382,15 @@ struct SophiaMind {
         glm::vec3 door { 0.f };     // where her eyes rest while her hands are at it
         bool withHim = false;       // he was there, at one of them at least
     } visit;
+    // Her visit to the outhouse (outhouse_build.cpp).
+    struct House {
+        enum class Step { Going, Before, In, Turning, Within, Opening, Out, Shutting } step = Step::Going;
+        bool on = false;
+        bool shut = false;   // she is in there, the hook is on
+        bool waited = false; // he was in it: she has said so
+        float t = 0.f;       // s at this step
+        size_t answers = 0, barged = 0; // which line comes next
+    } house;
     float leftHand = 0.f, leftWant = 0.f; // how far her left hand is closed, and shall be
     // What goes on in her (sophia_heart.cpp): s until she may next say so, and
     // what she does meanwhile, standing.
@@ -549,7 +620,7 @@ struct GameRuntime {
     int choiceHover = -1; // the one the pointer is over in the ring
     bool targetWell = false; // the unfinished well is in view
     int targetBlock = 0;     // which chopping block (targetSpot 8)
-    int targetSpot = 0;      // 1 table, 2 barrel, 3 fire pit, 4 cook, 5 log pile, 6 kitchen stove, 8 a log for the block, 9 the axe back, 10 rain barrel, 11 hang the pot, 12 eat from it
+    int targetSpot = 0;      // 1 table, 2 barrel, 3 fire pit, 4 cook, 5 log pile, 6 kitchen stove, 8 a log for the block, 9 the axe back, 10 rain barrel, 11 hang the pot, 12 eat from it, 13 a bite for her, 14 a log of a felled tree, 15 a log for the outhouse, 16 hay, 17 an animal
     bool sitting = false;    // seated by the fire (spot 5); movement/jump stands
     glm::vec3 sitPos { 0.f }; // feet position while seated
     float sitYaw = 0.f;      // facing while seated (toward the fire)
@@ -579,6 +650,65 @@ struct GameRuntime {
     float roastT = -1.f;    // seconds into holding a cob into the fire on its stick; < 0 none
     float simmerT = 0.f;    // seconds the pot over the fire has simmered (flag "pot:boils")
     float splitT = -1.f;    // seconds since a round of wood fell apart
+    std::vector<vf::game::WoodTree> wood; // the trees that can be felled
+    struct Falling {
+        int tree = 0;  // WoodTree::id
+        float t = 0.f; // s since the last blow
+    };
+    std::vector<Falling> falling;
+    // the outhouse (outhouse_build.cpp): its parts among the micro objects and the log each came with,
+    std::vector<std::pair<size_t, int>> houseParts;
+    std::string houseSays, houseFeel, houseNo; // her words that wait for quiet; the place she last said no to
+    float houseNoAt = -1e9f, houseAsks = 0.f;  // when that was; s of quiet before she asks for one
+    vf::game::Nailing nailing;                 // he drives nails into the log he has just put there
+    float knocked = 0.f, houseAnswer = 0.f;    // s his knock still counts; s until she answers it
+    struct Care { // his hand on an animal (animals_care.cpp)
+        enum class Kind { Stroke, Feed, Milk } kind = Kind::Stroke;
+        float t = -1.f, seconds = 0.f; // -1: not now
+        int animal = -1;               // its micro world
+        glm::vec3 at { 0.f };          // the place on its coat, in its own frame
+        glm::vec3 hand { 0.f };        // where the hand is
+        bool walk = false;             // still a step away from it
+    } care, careWants;                 // (what the one looked at wants: targetSpot 17)
+    struct Milking { // Sophia at one of them (milking.cpp)
+        int animal = -1;          // its micro world; without an order: the one she would go to
+        float side = 0.f;         // -1, 1: the flank she comes to; 0: not chosen
+        bool round = false;       // she has tried the other one
+        bool stands = false;      // it waits for her
+        float at = 0.f;           // s she has been at it
+        int pulls = 0;            // so far
+        glm::vec3 udder { 0.f };  // where her hands go
+        float left = 0.f;         // s until she gets up
+        float turn = 0.f;         // of the pulling, in circles
+        float rate = 0.f, flank = 0.f, off = 0.f, squeeze = 0.f; // how fast she pulls; how far a hand lies on its flank, or both are away; and how far they work
+        glm::vec3 coat { 0.f };   // the place on its flank
+        float woo = 0.f;          // s she has been winning it over
+        float offer = 0.f;        // how far she holds the carrot out to it
+        glm::vec3 carrot { 0.f }, mouth { 0.f }; // where, and what it is held towards
+        bool offersLeft = false;  // in her left hand
+        float lean = 0.f;         // radians she leans back, or her head would be in its flank
+        bool looksUp = false;     // at him, not at her hands
+        bool teaches = false;     // he has not had the lesson yet
+        vf::game::MilkLesson lesson;
+    } milking;
+    vf::game::WaterRings rings; // on the water, from whoever moves in it (swim_rings.cpp)
+    float ringIn[2] {};         // s until the next: hers, his
+    glm::vec3 ringAt { 0.f };   // where her chest was a frame ago
+    std::map<std::string, vf::game::Young> young; // by layer
+    struct Building { // Sophia at the outhouse (sophia_build.cpp)
+        int tree = -1, log = -1; // the one she goes for
+        int laid = 0;            // since she set out
+        int struck = 0;          // blows of her hammer
+        bool put = false;        // the one she nails now is in its place
+        float told = -100.f;     // when he was told that he is in her way
+    } building;
+    uint32_t youngSeed = 77u;
+    enum class StrayAt { Unknown, Home, Out } strayAt = StrayAt::Unknown; // the sheep that strays: where it was put
+    std::vector<glm::vec2> strayTrail;      // the way he went ahead of it: it comes after on that
+    float strayAsks = 0.f, strayHint = 0.f; // s of quiet before she misses it; until he says again that it wants hay
+    int targetTree = 0, targetLog = 0; // the log looked at (targetSpot 14)
+    std::set<int> dressed; // trees whose cards are not as the tool made them
+    float sprouted = -1e6f; // hours lived when the stumps' shoots were last drawn
     int splitBlock = 0;     // ... and on which chopping block
     vf::game::GoalWatch goalWatch; // how long he has looked for the next step
     float openingTalkIn = -1.f; // until the first talk starts by itself; < 0 none
@@ -610,6 +740,7 @@ struct GameRuntime {
     }
     std::mutex chatMtx;
     int chatTtsPid = -1;          // TTS server child pid (-1 = not spawned)
+    EmbedServer embedServer;      // sophia_sense.cpp
     // Embedding-model guard (game_chat.cpp): while the game runs, embedding
     // models reloaded by other clients are unloaded again; on exit the ones
     // loaded at start are restored. Empty/zero = guard not running.
@@ -618,6 +749,7 @@ struct GameRuntime {
     std::vector<std::string> embedModels;    // every embedding id (guard set)
     std::vector<std::string> embedWasLoaded; // loaded at start (restore set)
     std::string embedSupervisorUrl, embedSupervisorKey;
+    std::string embedKeep; // the memory embeddings' model: the guard leaves it loaded
     bool embedGuardOn = false;
     SophiaMind mind;         // her orders and her own initiative (sophia_mind.cpp)
     std::atomic<bool> ttsStop { false }; // the game is ending: nobody waits for a server any more
@@ -740,6 +872,7 @@ struct GameRuntime {
     std::string sophiaPendingLine, sophiaPendingMsg, sophiaPendingItem;
     int sophiaPendingWood = 0;
     int sophiaPendingStones = 0;
+    bool sophiaPendingMilk = false;
     bool sophiaPendingWater = false;
     // she has something to hand over (or tell) once she is back with him
     bool sophiaBrings() const { return !sophiaPendingLine.empty() || !sophiaPendingMsg.empty(); }

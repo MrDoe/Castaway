@@ -29,10 +29,31 @@ std::vector<SophFact> parseFacts(const std::string& modelText);
 
 // All of it for a prompt, by kind ("" when she knows nothing); with `now` (hours)
 // it says how long ago. `lasting`: only what she always has in mind, not the moments.
+// For the test console: one numbered line each, a new one ("[KIND] WORDS", without a kind
+// it is a "person" one; the answer is what is wrong, or ""), and number `n` forgotten.
+std::vector<std::string> memoryLines(const std::vector<SophFact>& memory, float now);
+std::string addMemory(std::vector<SophFact>& memory, const std::string& words, float now);
+bool forgetMemory(std::vector<SophFact>& memory, int n);
+
 std::string factsInWords(const std::vector<SophFact>& memory, float now = -1.f, bool lasting = false);
 
 // The moments and quarrels that fit what is being said, at most `most`, for a prompt.
 std::string fittingMoments(const std::vector<SophFact>& memory, const std::string& said, float now, size_t most = 3);
+
+// Cosine similarity of two embedding vectors (0 when either is empty, their
+// sizes differ, or one is all zeros); the relevance score of a fact.
+float cosineSimilarity(const std::vector<float>& a, const std::vector<float>& b);
+
+// The facts a prompt needs for this talk topic: every open/promise/broken
+// fact (what is still owed), plus the `most` other facts (person, together,
+// quarrel) whose embedding scores highest against `query`, at or above
+// `minScore`. `factVecs` aligns with `memory` by index (empty = not
+// embedded = never relevant). Original order kept; an empty query selects
+// only the always-kept kinds.
+std::vector<SophFact> relevantFacts(const std::vector<SophFact>& memory,
+                                    const std::vector<float>& query,
+                                    const std::vector<std::vector<float>>& factVecs,
+                                    size_t most = 5, float minScore = 0.35f);
 
 // What she comes back to by herself: what is open or was promised, twice at most and
 // not at once; a day later a moment that has touched her, once. A promise of his that

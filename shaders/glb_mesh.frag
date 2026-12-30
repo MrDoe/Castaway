@@ -11,6 +11,8 @@
 
 #include "micro_shade.glsl"
 #include "glb_lids.glsl"
+#include "glb_eye.glsl"
+#include "hair_strands.glsl"
 
 layout(early_fragment_tests) in;
 
@@ -98,9 +100,10 @@ float skinDetail(vec3 rest, float camDist, inout vec3 n)
 // How much sun the figure's own body lets through to p: her hair on her face,
 // her head on her neck and chest. A little off the surface and a little nearer
 // the sun than the depth it is tested against, so a surface does not shade itself;
-// a soft edge of about a centimetre, as light reaching round a strand does.
-float ownShadow(vec3 p, vec3 n, int stride)
+// a soft edge, as light reaching round a strand makes it, on skin and cloth alike.
+float ownShadow(vec3 p, vec3 n)
 {
+    const int stride = 6; // texels between the samples: an edge of about 2 cm
     vec3 sr, su, sf;
     ownShadowFrame(kSunDir, sr, su, sf);
     const float he = max(vShadow.w, 1e-3);
@@ -302,6 +305,7 @@ vec3 embers(vec3 p, vec3 foot, float wide, float t)
     return mix(vec3(0.95, 0.085, 0.006), vec3(1.0, 0.40, 0.07), clamp(g * 1.1, 0.0, 1.0)) * g * 2.6;
 }
 
+#include "jelly.glsl"
 // A chimney's smoke: soft noise rising through a plume that widens and drifts
 // downwind as it climbs and thins to nothing at the hull's top. `wide` is the
 // hull's half width over 1.6, as for a flame. Returns its opacity.
@@ -381,12 +385,6 @@ vec3 lidPaint(vec3 paint, int w, float fine, bool ball)
         on = max(on, smoothstep(8.0, 11.5, i) * smoothstep(15.5, 12.0, i) * smoothstep(0.2, 0.65, shut) *
                          (1.0 - smoothstep(2.0, 4.5, line - y)) * under);
         paint = mix(paint, skin, on);
-    } else {
-        // the sky painted into the upper half of her iris: the lid is between it and the eye
-        // now, so what turns down from under there is as brown as the rest
-        const float sky = smoothstep(0.9, 1.3, paint.b / max(paint.r, 1e-4)) *
-                          (1.0 - smoothstep(0.25, 0.45, paint.r)) * smoothstep(0.1, 0.4, shut);
-        paint = mix(paint, min(dot(paint, vec3(0.3, 0.6, 0.1)), 0.05) * vec3(1.45, 0.84, 0.58), sky);
     }
     const float len = mix(0.45, 1.0, min(shut, 1.0));
     const vec3 lashes = textureLod(uAlbedo, vec2(at.x + at.y * l, at.z + at.w * (drawn + (y - line) / len)), lod).rgb;
@@ -394,6 +392,32 @@ vec3 lidPaint(vec3 paint, int w, float fine, bool ball)
     const float before = smoothstep(-16.5, -12.0, i) * smoothstep(14.0, 11.0, i) * under *
                          (1.0 - smoothstep(3.5, 6.5, (line - y) / len)) * smoothstep(0.2, 0.7, shut);
     return paint * pow(1.0 - before * (1.0 - dark), 2.2);
+}
+
+// The ledge between her lower lid's edge and the eyeball, seen from above when her head is
+// bowed, and what lies behind the ball in the corners. The file has a few stretched texels for it,
+// which showed as stripes: the lid's wet rim before, then the white, shaded, up to the ball.
+vec3 lidLedge(vec3 paint, int w)
+{
+    const vec3 eyeL = uFace[w * kFaceRows + 2].xyz, eyeR = uFace[w * kFaceRows + 3].xyz;
+    if (uFace[w * kFaceRows + 11].y == 0.0)
+        return paint;
+    const bool left = distance(vRest, eyeL) < distance(vRest, eyeR);
+    const vec3 d = (vRest - (left ? eyeL : eyeR)) / (distance(eyeL, eyeR) / 67.0);
+    const float l = dot(d, normalize(eyeR - eyeL)), i = left ? l : -l;
+    if (abs(i) > 15.0 || d.y > -0.5 || d.y < -8.0 || d.z < 0.0)
+        return paint;
+    const vec3 face = cross(dFdx(vRest), dFdy(vRest));
+    const float flat_ = abs(face.y) / max(length(face), 1e-12);
+    const vec2 edge = lidEdges(clamp(i, -12.4, 12.6));
+    const float shade = 1.0 - 0.5 * exp(-max(edge.x - d.y, 0.0) / 2.5);
+    const vec3 white = eyeWhite(i) * 0.70 * shade, wet = vec3(0.21, 0.092, 0.078) * mix(1.0, shade, 0.5);
+    // (in the corner by the nose the white goes on beside the ball to the small red flesh, and the lid
+    // rises to it; elsewhere only the lid's rim shows)
+    vec3 deep = mix(white, wet, max(smoothstep(8.6, 11.6, i), smoothstep(4.0, 2.0, i)));
+    deep = mix(deep, vec3(0.215, 0.112, 0.090) * mix(1.0, shade, 0.5), smoothstep(-2.6, -0.4, d.z - sqrt(max(12.7 * 12.7 - l * l - d.y * d.y, 0.0))) * smoothstep(2.0, 5.0, i));
+    deep *= 0.85 * (1.0 - 0.62 * clamp(1.4 * lidShut(uFace[w * kFaceRows + 0].w), 0.0, 1.0)); // (in the shade of the lid as it closes)
+    return mix(paint, deep, smoothstep(0.55, 0.8, flat_) * smoothstep(15.0, 12.0, abs(i)));
 }
 
 void main()
@@ -411,7 +435,7 @@ void main()
     const vec3 p = vWorld;
     const vec3 rd = normalize(p - ro);
     gUnderwater = ((gRenderFlags & 8) != 0) && seaAt(ro);
-    if ((gUnderwater && p.y > kWaterLevel - 0.004) || outOfCave(p, ro))
+    if ((gUnderwater && p.y > kWaterLevel - 0.004) || underFarSea(ro, p) || outOfCave(p, ro))
         discard;
 
     // nearer than the world wins; the slack keeps soles standing on the ground
@@ -437,9 +461,28 @@ void main()
 
 
     const bool glass = vSkin < -3.5; // a mirror's
+    if (!glass && vSkin < -2.5 && vFlameWide < 0.0 && vFold < 0.0) { // a jellyfish, over what lies behind
+        const vec4 there = imageLoad(uOutGPos, pix);
+        const float solid = there.w > 0.0 && there.w < 3.2 ? dot(there.xyz - ro, rd) : 1e9;
+        const float deep = max(kWaterLevel - vRefH.y, 0.0);
+        // the sun shines through it: brightest against the light
+        const vec3 sun = sunCol() * clamp(kSunDir.y * 2.0, 0.0, 1.0) * exp(-deep * vec3(0.16, 0.06, 0.05));
+        const float through = 0.10 + 0.22 * pow(max(dot(rd, kSunDir), 0.0), 3.0);
+        const vec3 light = sun * through + skyIrradiance(vec3(0.0, 1.0, 0.0)) * vec3(0.55, 0.85, 0.95) * exp(-deep * vec3(0.10, 0.04, 0.03));
+        vec4 jelly = jellyAlong(ro, rd, vRefH, -vFold, -vFlameWide, pc.misc.y, float(w) * 1.7, length(dFdx(rd)), solid, light, sun);
+        if (jelly.a <= 0.0)
+            return;
+        vec3 col = jelly.rgb / jelly.a;
+        if (gUnderwater)
+            col = underwaterFog(col, max(dot(vRefH - ro, rd), 0.0), seaLitTo(p));
+        const vec4 behind = imageLoad(uOutHdr, pix);
+        imageStore(uOutHdr, pix, vec4(mix(behind.rgb, col, jelly.a), behind.a));
+        return;
+    }
     if (!glass && vSkin < -2.5 && vFlameWide < 0.0) { // a chimney's smoke, over what lies behind
         const vec4 there = imageLoad(uOutGPos, pix);
-        const float solid = there.w > 0.0 && there.w < 2.5 ? dot(there.xyz - ro, rd) : 1e9;
+        // drawn after the grass and leaves (type 3), which hide it where they are nearer; a fire is no wall
+        const float solid = there.w > 0.0 && there.w < 3.2 ? dot(there.xyz - ro, rd) : 1e9;
         const float a = smokeAlong(ro, rd, vRefH, vFold, -vFlameWide, pc.misc.y, solid);
         // grey smoke lit by the sun and the sky (dim at night with them)
         const vec3 lit = vec3(0.16, 0.16, 0.155) *
@@ -461,7 +504,7 @@ void main()
             behind.rgb += embers(there.xyz, vRefH, vFlameWide, pc.misc.y);
         imageStore(uOutHdr, pix, vec4(behind.rgb * (1.0 - 0.75 * fire.a) + fire.rgb, behind.a));
         if (fire.a > 0.12) { // leaves and grass behind are drawn later: not over it
-            imageStore(uOutGPos, pix, vec4(p, 3.0));
+            imageStore(uOutGPos, pix, vec4(p, 3.5));
             imageStore(uOutGNorm, pix, vec4(0.0, 1.0, 0.0, 1.0));
         }
         return;
@@ -497,8 +540,17 @@ void main()
                                texture(uAlbedo, vUV + 0.375 * du - 0.125 * dv, -1.4).rgb +
                                texture(uAlbedo, vUV - 0.125 * du - 0.375 * dv, -1.4).rgb);
     const float fine = max(length(dFdx(vRest)), length(dFdy(vRest)));
+    EyeSpot eye;
+    if (vSkin < 0.0 && vSkin > -1.5 && uFace[w * kFaceRows + 11].y != 0.0) {
+        const vec3 eL = uFace[w * kFaceRows + 2].xyz, eR = uFace[w * kFaceRows + 3].xyz;
+        eye = eyeSpot(vRest, p, rd, eL, eR, uFace[w * kFaceRows + 0]);
+        paint = eyePaint(eye, fine * 67.0 / distance(eL, eR), smoothstep(0.05, 0.6, dot(sunCol(), vec3(0.30, 0.59, 0.11)))) *
+                mix(eyeShade(eye), 1.0, 0.35 * min(length(vHemi), 1.0));
+    }
     if (vSkin > 0.5 || (vSkin < 0.0 && vSkin > -1.5))
         paint = lidPaint(paint, w, fine, vSkin < 0.0);
+    if (vSkin > 0.5)
+        paint = lidLedge(paint, w);
     vec3 albedo = vColor.rgb * vColor.rgb * paint;
     // The studio's reference picture projected onto the rest surface: mix 0
     // leaves the albedo untouched. Faded where the surface turns away from
@@ -555,14 +607,47 @@ void main()
     // it, green how each strand lies (it shifts the strand's gleam, so that the
     // gleam breaks up from strand to strand instead of lying over them as a band),
     // blue how much it may gleam there at all (less at the parting's roots)
-    float hairLie = 0.0, hairGloss = 1.0;
+    float hairLie = 0.0, hairGloss = 1.0, strandAcross = 0.0;
     // wet hair (the ship's wreck look, weatherGlbVertex: its roughness has come down):
     // strands cling together, dark gaps between them, and shine
     const float wetHair = hair && vShell > 0.5 ? 1.0 - smoothstep(0.58, 0.70, vColor.a) : 0.0;
+    // dry, it is a brunette's that goes to dark blonde: her picture's own strands (nearly black,
+    // it was taken in the shade) say how light each one is. (Not on the studio stage, whose
+    // lamps were fitted to the picture as it is.)
+    if (hair && vShell > 0.5 && !(lights.lightCount > 0 && lights.lightPosRadius[0].w < 0.0)) {
+        const float lum = dot(albedo, vec3(0.30, 0.59, 0.11));
+        const float light = clamp((log2(max(lum, 1e-5)) + 10.5) / 7.0, 0.0, 1.0);
+        const vec3 tone = mix(vec3(0.019, 0.0108, 0.0062), vec3(0.150, 0.094, 0.056), pow(light, 1.6));
+        const float dry = 1.0 - wetHair;
+        // where on her head, in millimetres from between her eyes
+        const vec3 eL = uFace[w * kFaceRows + 2].xyz, eR = uFace[w * kFaceRows + 3].xyz;
+        const float mm = max(distance(eL, eR), 1e-3) / 67.0;
+        const vec3 from = (vRest - 0.5 * (eL + eR)) / mm, lat = (eL - eR) / (67.0 * mm);
+        const float side = dot(from, lat), ahead = from.z;
+        // dark at the roots, lighter down the lengths
+        const float roots = smoothstep(-95.0, 55.0, from.y) * (dot(vHemi, vHemi) > 0.0 ? 0.25 : 1.0); // (in bed her hair was matched without)
+        vec3 own = tone * mix(vec3(0.90, 0.80, 0.72), vec3(0.33, 0.345, 0.37), roots);
+        // strand by strand (hair_strands.glsl): the further out, the more light; the shell under them is the dark in their gaps
+        if (vShell > 1.5) {
+            const HairStrand one = hairStrand(vUV, length(vec2(dFdx(vUV.x), dFdy(vUV.x))));
+            own = mix(vec3(0.026, 0.0165, 0.0112), vec3(0.150, 0.100, 0.066), one.light * one.light) *
+                  mix(vec3(0.90, 0.80, 0.72), vec3(0.34, 0.36, 0.39), roots) * mix(0.50, 1.35, one.outer) * mix(0.55, 1.45, one.tone);
+            strandAcross = one.across;
+        } else
+            own *= 0.5;
+        // the parting: her scalp in a thin uneven line over the crown, the hair darkest beside it
+        const float line = abs(side - 3.0 - 2.0 * sin(ahead * 0.095) - 1.0 * sin(ahead * 0.31));
+        const float crown = smoothstep(56.0, 72.0, from.y) * smoothstep(-150.0, -105.0, ahead);
+        own *= 1.0 - 0.5 * crown * smoothstep(16.0, 2.0, line);
+        own = mix(own, vec3(0.050, 0.031, 0.022), (0.35 + 0.35 * hairHash(vec2(floor(ahead * 0.7), 3.0))) * crown * smoothstep(2.2, 0.6, line));
+        albedo = mix(albedo, own, 0.92 * dry);
+    }
     if (hair && vShell > 0.5 && dot(vTangent.xyz, vTangent.xyz) > 1e-6) {
         const vec3 relief = texture(uNormal, vUV).rgb * 2.0 - 1.0;
         const vec3 T = normalize(vTangent.xyz - n * dot(n, vTangent.xyz));
-        n = normalize(n + T * relief.x * mix(0.9, 1.15, wetHair));
+        if (vShell > 1.5 && dot(n, p - ro) > 0.0) // (a ribbon seen from its inner side)
+            n = -n;
+        n = normalize(n + T * (vShell > 1.5 ? 1.0 * strandAcross : relief.x * mix(0.9, 1.15, wetHair)));
         hairLie = relief.y;
         hairGloss = clamp(relief.z * 1.03, 0.0, 1.0);
     }
@@ -582,13 +667,12 @@ void main()
 
     gMeshSun = -1.0;
     // (grown strands take none: they lie on their own shell, and would shade it in specks)
-    // (on skin a wide soft edge and not all the way dark: light goes into skin
-    // and comes out beside the shadow; elsewhere a cloth's sharper one)
+    // (on skin not all the way dark: light goes into skin and comes out beside the shadow)
     const float skinK = clamp(vSkin, 0.0, 1.0);
     // (an eyeball takes little of it: brow and lid shading it fully left one eye
     // much darker than the other with the sun from one side)
     gOwnSun = vShadowTile > -0.5 && (!hair || vShell > 0.5)
-                  ? mix(1.0, ownShadow(p, n, skinK > 0.5 || eyeball || hair ? 6 : 2),
+                  ? mix(1.0, ownShadow(p, n),
                         eyeball ? 0.3 : hair ? 0.75 : 0.75 - 0.15 * skinK)
                   : 1.0;
     // (without a tile of its own the sun map shades it, itself included; with one
@@ -660,6 +744,35 @@ void main()
         col = mix(col, lit, soft);
     }
 
+    // The wet front of the eye mirrors what is before her: the sky between brow and
+    // horizon, and the sun as a small bright point.
+    if (eyeball && uFace[w * kFaceRows + 11].y != 0.0) {
+        const vec3 nc = normalize(n + eye.toWorld * (corneaNormal(eye) - eye.q));
+        const vec3 r = reflect(rd, nc);
+        const float facing = clamp(-dot(rd, nc), 0.0, 1.0);
+        const float mirrors = min(0.028 + 0.972 * pow(1.0 - facing, 5.0), 0.25);
+        const float up = dot(r, eye.toWorld * vec3(0.0, 1.0, 0.0)); // (steeply up are her lashes and brow)
+        const vec3 before = skyColorFast(normalize(vec3(r.x, max(r.y, 0.02), r.z)));
+        // (what stands round her is darker than the sky and hides its lower part; her lashes comb it)
+        const float comb = mix(1.0, 0.45 + 0.55 * sin(eye.i * 5.2 + 0.8 * eye.y), smoothstep(3.6, 1.6, eye.before) * smoothstep(0.35, 0.12, fine * 1000.0));
+        const float free = smoothstep(0.95, 0.70, up) * smoothstep(0.6, 1.8, eye.before) * comb;
+        const float iris = smoothstep(1.05, 0.85, length(eye.q.xy) / kIrisHalf);
+        col += before * mirrors * open * free * (0.5 + 1.5 * iris * smoothstep(0.10, 0.60, r.y));
+        // the brightest piece of sky before her, a little to the sun's side: the light in her eye
+        // (seen from above it stands lower, or her lid would hide it)
+        const float aside = 0.42 * clamp(dot(kSunDir, eye.head[0]), -1.0, 1.0);
+        const vec3 rh = transpose(eye.head) * r;
+        const float high = rh.y - 0.5 * min(dot(rd, eye.head[1]), 0.0) - 0.42;
+        const float spot = smoothstep(0.26, 0.10, abs(atan(rh.x, max(rh.z, 1e-3)) - aside)) * step(0.0, rh.z) *
+                           smoothstep(-0.34, -0.16, high) * smoothstep(0.32, 0.18, high) * mix(0.45, 1.0, smoothstep(-0.2, 0.1, high));
+        const vec3 key = eye.head * normalize(vec3(aside, 0.45, 1.0));
+        col += skyColorFast(normalize(vec3(key.x, max(key.y, 0.25), key.z))) * spot * 1.3 * open * iris * mix(0.35, 1.0, comb) * smoothstep(0.1, 0.8, eye.before);
+        col += sunCol() * gLitSun * smoothstep(0.985, 0.996, dot(r, kSunDir)) * 0.7 * free;
+        // (in bed: the roof window)
+        if (dot(vHemi, vHemi) > 1e-6)
+            col += vec3(0.30, 0.31, 0.32) * iris * smoothstep(0.972, 0.992, dot(r, normalize(vHemi))) * min(length(vHemi), 1.0) * smoothstep(0.2, 1.4, eye.before);
+    }
+
     // Hair shines along the strand, not as a surface (Kajiya and Kay): a
     // narrow pale glint and a wider one in the hair's own colour, shifted
     // against each other and broken up from strand to strand.
@@ -683,8 +796,8 @@ void main()
         const float jitter = shell ? hairLie * mix(2.2, 1.3, wetHair)
                                    : fract(sin(floor(vUV.x * 8192.0) * 12.9898) * 43758.5453) * 0.55 - 0.275;
         // (a whole surface of it would shine like silk; wet it does shine, in thin streaks)
-        float gleam = shell ? 0.13 : 1.0;
-        if (wetHair > 0.0) {
+        float gleam = 1.0;
+        if (shell) {
             // strand by strand (about half a millimetre each), each gleaming for a few
             // centimetres of its length; from afar, where they are finer than a pixel, their mean
             const vec2 q = vec2(vUV.x * 1300.0, vUV.y * 110.0);
@@ -693,7 +806,7 @@ void main()
             const float st = mix(mix(WET_HASH(i), WET_HASH(i + vec2(1.0, 0.0)), f.x),
                                  mix(WET_HASH(i + vec2(0.0, 1.0)), WET_HASH(i + vec2(1.0, 1.0)), f.x), f.y);
             const float seen = smoothstep(1.2, 0.4, fwidth(q.x));
-            gleam = mix(gleam, 1.6 * mix(0.22, smoothstep(0.52, 0.92, st), seen), wetHair);
+            gleam = mix(0.85 * mix(0.34, smoothstep(0.40, 0.95, st), 0.85 * seen), 1.6 * mix(0.22, smoothstep(0.52, 0.92, st), seen), wetHair);
         }
         gleam *= hairGloss;
         const float thin = mix(1.0, 2.4, wetHair);
@@ -740,25 +853,69 @@ void main()
         // matched hue (a/b) but left the crown and lengths near black.
         if (studioHair)
             col += hairBase * 0.42;
+        // lying: the soft light from above that her skin has too, and its gloss along the strands
+        if (dot(vHemi, vHemi) > 1e-6) {
+            const float hemi = length(vHemi);
+            const vec3 above = vHemi / hemi;
+            const vec3 Hb = normalize(above + V);
+            const float d = dot(normalize(strand + n * (-0.06 + 0.22 * jitter)), Hb);
+            const float e = dot(normalize(strand + n * (0.12 + 0.22 * jitter)), Hb);
+            const float lit = smoothstep(-0.5, 0.7, dot(n, above)) * mix(0.35, 1.0, vAo);
+            const vec3 lying = albedo * vec3(1.0, 0.97, 0.92) * mix(0.35, 1.15, lit) +
+                               lit * (vec3(0.55, 0.49, 0.40) * gleam * pow(max(1.0 - d * d, 0.0), 40.0) +
+                                      albedo * 1.5 * pow(max(1.0 - e * e, 0.0), 9.0));
+            col = mix(col, lying, 0.85 * min(hemi, 1.0));
+        }
     }
 
     // Lying down, the even close-up light of her skin loses where the light
     // comes from: the side turned up takes more of it than the side on the pillow.
-    const float kBedLight = 1.45;
+    const float kBedLight = 1.62;
     if (dot(vHemi, vHemi) > 1e-6) {
         const float hemi = length(vHemi);
         const float up = dot(n, vHemi / hemi);
         // soft light from the roof window over the bed: even, the upper side a little brighter
         // (the sun's and the lamps' own pattern on her face is mostly let go)
-        const float shape = mix(0.55, 1.50, smoothstep(-0.6, 0.7, up));
+        // (the bedding: from the window's side, so that every fold and rounding has a light and a dark flank)
+        const float shape = hemi > 1.5 ? mix(0.30, 1.42, pow(0.5 + 0.5 * dot(n, normalize(vec3(-0.75, 0.75, 0.55))), 1.8))
+                                       : mix(0.55, 1.50, smoothstep(-0.6, 0.7, up));
         const vec3 bed = albedo * vec3(1.00, 0.97, 0.92) * kBedLight * shape * mix(0.85, 1.0, vAo);
+        // what lies close keeps the light off: her head and neck off the pillow and the sheet
+        // (row 4: the middle of her head, w its radius; row 10: her shoulder)
+        float near = 1.0;
+        if (hemi > 1.5) {
+            const vec4 ball[2] = { uFace[w * kFaceRows + 4], uFace[w * kFaceRows + 10] };
+            for (int i = 0; i < 2; ++i)
+                if (ball[i].w > 0.0) {
+                    const vec3 to = ball[i].xyz - p;
+                    const float q = ball[i].w * ball[i].w / max(dot(to, to), ball[i].w * ball[i].w);
+                    near *= 1.0 - 0.62 * q * clamp(0.35 + dot(n, normalize(to)), 0.0, 1.0);
+                }
+        } else if (!hair) {
+            // she goes in under the blanket: darker the further down (her own rest measure, eyes 62 mm apart)
+            const vec3 eL = uFace[w * kFaceRows + 2].xyz, eR = uFace[w * kFaceRows + 3].xyz;
+            const float mm = distance(eL, eR) / 62.0;
+            near = mix(0.50, 1.0, smoothstep(-330.0, -150.0, (vRest.y - 0.5 * (eL.y + eR.y)) / max(mm, 1e-6)));
+        }
+        near = mix(1.0, near, min(hemi, 1.0));
         // (only her skin: hair and her top keep their own light, a little turned)
         if (hemi > 1.5) // the bedding: whiter, its own folds kept
-            col = mix(col, bed * (0.80 + 0.20 * vAo), 0.55) * mix(0.80, 1.0, vAo);
+            col = mix(col, bed, 0.80) * mix(0.30, 1.0, vAo) * mix(vec3(1.0, 0.93, 0.86), vec3(1.0), near) * near;
         else if (vSkin > 0.5)
-            col = mix(col, bed, 0.85 * min(hemi, 1.0));
-        else
-            col *= mix(1.0 - 0.2 * hemi, 1.0 + 0.3 * hemi, smoothstep(-0.6, 0.7, up));
+            col = mix(col, bed, 0.85 * min(hemi, 1.0)) * near;
+        else if (!hair) // (that has had it)
+            col *= near * mix(1.0 - 0.2 * hemi, 1.0 + 0.3 * hemi, smoothstep(-0.6, 0.7, up));
+    }
+    // One who dives: the sun comes to her through the waves as it does to the sand under
+    // her (seaBedColour), as a moving net, and the water has taken some of its red.
+    if (gUnderwater && vShadowTile > -0.5) {
+        const float deep = max(kWaterLevel - p.y, 0.0);
+        const float net = causticAt((p.xz + kSunDir.xz / max(kSunDir.y, 0.25) * deep * 0.75) * 0.62, pc.misc.y * 0.9);
+        const vec3 sunDir = normalize(vec3(kSunDir.x * 0.75, max(kSunDir.y, 0.05), kSunDir.z * 0.75)); // (bent by the water)
+        const float gets = smoothstep(-0.15, 0.75, dot(n, sunDir)) * clamp(gLitSun, 0.0, 1.0) * exp(-deep * 0.10);
+        col *= mix(1.0, 0.62 + 1.35 * net, gets) * exp(-deep * vec3(0.060, 0.018, 0.014));
+        col += albedo * vec3(0.10, 0.30, 0.36) * exp(-deep * vec3(0.20, 0.07, 0.04)) * seaDay(kSunDir.y) *
+               (0.55 + 0.45 * clamp(0.5 + 0.5 * n.y, 0.0, 1.0)) * (0.45 + 0.55 * vAo);
     }
     // the water between the eye and it, as for the bed and the stones round it
     if (gUnderwater)
@@ -766,9 +923,10 @@ void main()
     const bool pool = inPool(p, ro);
     if (pool)
         col = poolOver(col, p, ro);
-    // alpha: -1 skin (kept out of the glow, post.comp), 2 a hair shell (hair_edge.comp), 3 a wet one, else 1
+    // alpha: -1 skin (kept out of the glow, post.comp), 2..3 a wet hair shell (hair_edge.comp), 4 dry hair,
+    // 1.25 the bedding (hair lies on it with loose strands, hair_edge.comp), else 1
     // (a hair shell first: its file marks it skin too)
-    imageStore(uOutHdr, pix, vec4(col, vShell > 0.5 ? 2.0 + wetHair : vSkin > 0.5 || eyeball ? -1.0 : 1.0));
+    imageStore(uOutHdr, pix, vec4(col, vShell > 0.5 ? (wetHair > 0.0 ? 2.0 + wetHair : 4.0) : vSkin > 0.5 || eyeball ? -1.0 : dot(vHemi, vHemi) > 2.25 ? 1.25 : 1.0));
     imageStore(uOutGPos, pix, vec4(p, 2.0));
     if ((gRenderFlags & (1 << 15)) != 0)
         imageStore(uOutMotion, pix, vec4(vBefore, 1.0));

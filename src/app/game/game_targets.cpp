@@ -54,6 +54,13 @@ void App::gameFindTargets()
     }
     const glm::vec3 ro = m_camera.pos;
     const glm::vec3 rd = m_camera.forward();
+    if (milkLessonHis(g.milking.animal)) { // she sits behind it, and it is his turn
+        gameFindAnimal(ro, rd);
+        if (g.targetSpot == 17 && g.careWants.animal == g.milking.animal)
+            return;
+        g.targetSpot = 0;
+        g.prompt.clear();
+    }
     float reach = g.data.reach;
     const vf::voxel::PickHit world =
         vf::voxel::rayPickStore(m_layers.store(), ro, rd, reach + 2.0f);
@@ -110,6 +117,8 @@ void App::gameFindTargets()
         if (locked)
             if (const vf::game::DoorLockDef* lock = doorLock(g.targetDoor))
                 g.hint = g.data.lineOf(lock->missing).empty() ? lock->missing : ""; // (he says it when he tries)
+        if (!open && outhouseStands() && outhouseDoorAimed(g.targetDoor))
+            g.hint = "Left mouse button: knock.";
         return;
     }
     // The cottage stove's mouth wins over the sleeping place before it while
@@ -170,7 +179,7 @@ void App::gameFindTargets()
         const bool person = ii < g.interactLayerFile.size() && !g.interactLayerFile[ii].empty();
         float t = personT, miss = 0.f, before = 0.15f;
         if (person) {
-            if (g.interactLayerFile[ii] != personFile || personT > g.data.reach || worldT < personT)
+            if (g.interactLayerFile[ii] != personFile || personT > g.data.reach || worldT < personT || gameHeadUnder())
                 continue;
         } else {
             miss = rayToSegment(ro, rd, it.pos, it.to, t);
@@ -196,7 +205,7 @@ void App::gameFindTargets()
         g.prompt = g.data.interactable(steeredHit)->prompt;
     }
     static const bool testChatHook = std::getenv("VF_TEST_CHAT") != nullptr;
-    if ((!g.scripted || testChatHook) && !g.chatting && liveIdx >= 0 &&
+    if ((!g.scripted || testChatHook) && !g.chatting && liveIdx >= 0 && !gameHeadUnder() &&
         g.state.has("done:sophia_talk")) {
         // Free conversation is the fallback up close: with her under the
         // crosshair, the idly repeated ambient prompt steps aside for typed talk, but a
@@ -232,8 +241,12 @@ void App::gameFindTargets()
         return; // she is what he looks at, whether or not there is anything to say
     if (g.targetInteract.empty())
         gameFindWell(ro, rd);
+    if (g.prompt.empty() && g.hint.empty() && g.targetInteract.empty())
+        gameFindPit(ro, rd);
     if (g.prompt.empty() && g.targetInteract.empty())
         gameFindSpot(ro, rd);
+    if (g.prompt.empty() && g.hint.empty() && g.targetInteract.empty())
+        gameFindAnimal(ro, rd);
     if (g.prompt.empty() && g.hint.empty() && !g.player.onTrunk && !g.state.weak())
         for (const vf::game::Climbable& c : g.data.climbables) {
             const glm::vec2 to(c.base.x - g.player.pos.x, c.base.z - g.player.pos.z);
@@ -336,6 +349,8 @@ void App::gameFindSpot(glm::vec3 ro, glm::vec3 rd)
             break;
         }
     }
+    if (g.prompt.empty() && g.hint.empty())
+        gameFindTree(ro, rd);
 }
 
 // The fire's flames follow its state: lit voxels while it burns, charcoal after.
@@ -447,6 +462,18 @@ void App::gameUseSpot()
         gameMessage("The axe stands in the block.");
         gameSyncProps();
         gameSave();
+    } else if (g.targetSpot == 16) {
+        gameTakeHay();
+        return;
+    } else if (g.targetSpot == 17) {
+        gameCareFor();
+        return;
+    } else if (g.targetSpot == 15) {
+        gameLayLog();
+        return;
+    } else if (g.targetSpot == 14) {
+        gameTakeLog();
+        return;
     } else if (g.targetSpot == 5) { // logs from the pile into the bag
         const vf::game::ChopDef& chop = g.data.chop;
         for (const std::string& n : chop.pileNeeds)
@@ -737,15 +764,16 @@ void App::gameCheckWell(glm::ivec3 dug, const std::map<int, int>& removed)
                 return true;
         return false;
     };
-    if (site || (any(def.sand) && !g.state.hasWell && g.grassStrokes != -1)) {
-        gameMessage("Water from sand would be salty. Dig your well on the grass.");
-        g.grassStrokes = -1; // said once, until there is grass again
+    // What he says about it, he says once, and only while they need a well: every other hole
+    // is dug for something else.
+    const vf::game::MissionDef* need = g.data.mission(g.data.rain.mission);
+    if (g.state.hasWell || (need && !g.state.missionOpen(g.data, *need)))
         return;
-    }
-    if (!g.state.hasWell && any(def.ground)) {
-        g.grassStrokes = std::max(g.grassStrokes, 0) + 1;
-        if (g.grassStrokes == 6)
-            gameMessage("Keep digging until water shows. Lower ground is nearer the water.");
+    if (site || any(def.sand)) {
+        if (g.state.tellOnce("well_sand"))
+            gameMessage("Water from sand would be salty. Dig your well on the grass.");
+    } else if (any(def.ground) && ++g.grassStrokes >= 6 && g.state.tellOnce("well_deeper")) {
+        gameMessage("Keep digging until water shows. Lower ground is nearer the water.");
     }
 }
 
@@ -806,7 +834,7 @@ std::vector<std::string> App::gamePersonChoices(const std::string& layer) const
             continue;
         }
         if (it.id == "sophia_livechat") { // free talk, once they have met
-            if ((!g.scripted || testChat) && g.state.has("done:sophia_talk"))
+            if ((!g.scripted || testChat || online) && g.state.has("done:sophia_talk"))
                 out.push_back(it.id);
             continue;
         }
@@ -842,6 +870,8 @@ void App::gameUse()
             }
             return;
         }
+        if (gameOuthouseTaken())
+            return;
         toggleDoor(g.targetDoor);
         g.audio.play("barn_open");
         if (lock && !lock->unlock.empty() && (lock->flag.empty() || !g.state.has(lock->flag)) &&
@@ -956,6 +986,10 @@ void App::gameUse()
                 gameAskBottle();
             else
                 gameGive("bottle");
+            return;
+        }
+        if (id == "dive_yes" || id == "dive_later") { // engine-handled: her diving course
+            gameDiveAnswer(id == "dive_yes");
             return;
         }
         if (id == "sophia_livechat") { // engine-handled: live conversation

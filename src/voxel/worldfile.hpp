@@ -18,6 +18,7 @@
 // with "run 'ninja -C build world'".
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 #include <glm/glm.hpp>
@@ -95,7 +96,7 @@ std::string tempPathFor(const std::string& path);
 // regenerated whenever any layer changes.
 struct WorldLayer {
     std::string file;   // relative to the manifest directory
-    std::string role;   // "landscape" | "object" | "scatter" | "packed"
+    std::string role;   // "landscape" | "object" | "scatter" | "packed" | "ground" (gives the land's top another material)
     std::string name;   // human-readable id (e.g. "alpaca")
     // Runtime placement for object/scatter layers (see transformRecords):
     // pos is a world-space translation offset in metres; rot/rotX/rotZ are
@@ -157,6 +158,8 @@ struct WorldLayer {
     // A glTF layer one can get into (a wreck's hull): only its surfaces stop a
     // body, not the box around it.
     bool hollow = false;
+    // A glTF layer of single things that lie on the ground: each goes down where it is dug away.
+    bool settles = false;
     // How far a glowing micro object lights what is round it, against what its size and colour
     // say (1). Below that a faint thing, as glow-worms are: it is seen, and lights only its place.
     float glow = 1.f;
@@ -279,10 +282,15 @@ struct alignas(16) LightUBO {
         // the sun map (render/micro_sun_map.cpp): centre and half width of its
         // two pictures; w = 0: none, the shapes above stand in for it
         glm::vec4 sunMap[2] {};
+        // the rings of swimmers on the water (game/water_rings.hpp): a circle round them (z = 0: none), then each
+        static constexpr int kRings = 24;
+        glm::vec4 ringBound { 0.f };
+        glm::vec4 ring[kRings] {};
     } figure;
 };
 // common_base.glsl reads the lamp shadows right behind it
-static_assert(sizeof(LightUBO) == 2 * 16 * kMaxLights + 16 + 16 + 2 * 16 * LightUBO::kFigureShapes + 32);
+static_assert(sizeof(LightUBO) == 2 * 16 * kMaxLights + 16 + 16 + 2 * 16 * LightUBO::kFigureShapes + 32 +
+                                    16 * (1 + LightUBO::Figure::kRings));
 bool loadLightManifest(const std::string& path, std::vector<LightSource>& out);
 
 // Lamp tuning for a whole scenery:
@@ -309,6 +317,17 @@ struct WindTuning {
     float headingDeg = 0.0f;
 };
 WindTuning loadWindTuning(const std::string& path);
+
+// Haze under the trees of a wood, in which low sun stands as beams:
+// "haze": { "centre": [x, z], "radius": 13, "strength": 1 }. Absent = clear air (radius 0).
+struct HazeTuning {
+    float x = 0.0f, z = 0.0f;
+    float radius = 0.0f;
+    float strength = 1.0f;
+};
+HazeTuning loadHazeTuning(const std::string& path);
+// How much of the wood the sun gets to past the land round it, 0..1; `sun` points towards it.
+float sunReaches(const std::function<float(float, float)>& groundAt, const HazeTuning& wood, glm::vec3 sun);
 
 // Grass kept low: "pasture": { "flock": "sheep", "radius": 6.5, "cut": 0.4, "trodden": [[x, z, radius, cut]] }.
 // Round the place of every animal of that flock the meadow is lower by the share `cut`,

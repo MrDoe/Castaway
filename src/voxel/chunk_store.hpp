@@ -118,6 +118,13 @@ public:
     // the height texture show it. Here that top cell is air, and the one under it
     // has its look, so what is drawn anew after an edit meets the ground around it.
     StoreCell drawnAt(int x, int y, int z) const;
+    // Air where the ground was: dug, or cut out by a carve layer.
+    bool dugAt(int x, int y, int z) const;
+    int turfAt(int x, int z) const // its column's top cell as the world was made, -1 without one
+    {
+        return x >= 0 && z >= 0 && x < m_latN && z < m_latN && !m_colTop.empty()
+                   ? m_colTop[size_t(z) * size_t(m_latN) + size_t(x)] : -1;
+    }
     // The collision probe's question and nothing else: is this cell a SOLID
     // OBJECT cell? cellAt answers the same thing but also decodes the brick's
     // colour and runs paletteOf for the render path, which the probe discards.
