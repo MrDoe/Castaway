@@ -355,12 +355,47 @@ bool strands(ivec2 pix, out vec3 soft)
     return true;
 }
 
+// Where her dry hair meets her skin (the hairline, and the edge of the locks beside her face and down
+// onto her chest): a light blur over both, so that the hair does not lie on it like a sticker. The more
+// evenly the two meet round the pixel, the more of it.
+bool hairOnSkin(ivec2 pix, inout vec3 c)
+{
+    const float px = clamp(float(gExt.y) / 1000.0, 0.6, 2.0); // a pixel of a 1000 high picture
+    float hair = 0.0, skin = 0.0;
+    for (int i = 0; i < 16; ++i) {
+        const float a = float(i) * 0.3927, r = (i % 2 == 0 ? 5.0 : 10.0) * px;
+        const float m = snap(pix + ivec2(round(vec2(cos(a), sin(a)) * r))).a;
+        hair += m > 3.5 ? 1.0 : 0.0;
+        skin += m < -0.5 ? 1.0 : 0.0;
+    }
+    const float meet = clamp(min(hair, skin) / 4.0, 0.0, 1.0);
+    if (meet <= 0.0)
+        return false;
+    vec3 sum = vec3(0.0);
+    float ws = 0.0;
+    for (int y = -4; y <= 4; ++y)
+        for (int x = -4; x <= 4; ++x) {
+            const float g = exp(-float(x * x + y * y) / 9.0); // (about 4 px of a 1000 high picture)
+            sum += snapBetween(vec2(pix) + vec2(x, y) * 1.9 * px).rgb * g;
+            ws += g;
+        }
+    c = mix(c, sum / ws, 0.85 * meet);
+    return true;
+}
+
 // the picture at pix with the hair's edge blurred across and strands beside it
 vec3 edge(ivec2 pix, vec4 orig)
 {
     vec3 soft;
-    if (strands(pix, soft))
+    if (strands(pix, soft)) {
+        hairOnSkin(pix, soft);
         return soft;
+    }
+    if (orig.a < -0.5) {
+        soft = orig.rgb;
+        if (hairOnSkin(pix, soft))
+            return soft;
+    }
     const bool isHair = orig.a > 1.5;
     if (isHair)
         orig.rgb = softHair(pix, orig);
