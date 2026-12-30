@@ -34,15 +34,15 @@ HairStrand hairStrand(vec2 uv, float pixel)
     const float side = abs(x);
     // locks: the strands draw together towards the tips; and a light wave of their own
     const float lock = hairNoise(vec2(x * 2.2 + seed, s.along * 2.5));
-    x += 0.10 * (hairNoise(vec2(x * 1.5 - seed, s.along * 6.0)) - 0.5) + 0.02 * (hairNoise(vec2(x * 4.0 + seed, s.along * 14.0)) - 0.5);
-    // 36 strands side by side, from afar fewer, as wide as a pixel
-    const float n = 36.0 / exp2(clamp(ceil(log2(max(pixel * (50.0 / 0.9) * 36.0 * 1.8, 1.0))), 0.0, 3.0));
+    x += 0.10 * (hairNoise(vec2(x * 1.5 - seed, s.along * 6.0)) - 0.5) + 0.07 * (hairNoise(vec2(x * 9.0 + seed, s.along * 17.0)) - 0.5);
+    // 52 strands side by side, from afar fewer, as wide as a pixel
+    const float n = 52.0 / exp2(clamp(ceil(log2(max(pixel * (50.0 / 0.9) * 52.0 * 1.8, 1.0))), 0.0, 3.0));
     const float at = (x * 0.5 + 0.5) * n, i = floor(at);
     s.across = fract(at) - 0.5;
     s.light = hairHash(vec2(i, seed + 3.0));
     const float own = hairHash(vec2(i + 50.0, seed));
     // thinner at the ribbon's sides and tips, where each strand ends at its own length
-    float share = mix(0.95, 0.62, s.outer) * (1.0 - 0.75 * side * side) * mix(0.55, 1.25, lock);
+    float share = mix(0.95, 0.62, s.outer) * (1.0 - 0.75 * side * side) * mix(0.80, 1.15, lock);
     share *= 1.0 - smoothstep(0.60, 1.0, s.along + 0.35 * (own - 0.5)) * 0.97;
     if (card.x > 48.5) // the outermost: loose hairs
         share = 0.13 * (1.0 - smoothstep(0.7, 1.0, s.along));

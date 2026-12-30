@@ -630,8 +630,8 @@ void main()
         // strand by strand (hair_strands.glsl): the further out, the more light; the shell under them is the dark in their gaps
         if (vShell > 1.5) {
             const HairStrand one = hairStrand(vUV, length(vec2(dFdx(vUV.x), dFdy(vUV.x))));
-            own = mix(vec3(0.026, 0.0165, 0.0112), vec3(0.150, 0.100, 0.066), one.light * one.light) *
-                  mix(vec3(0.90, 0.80, 0.72), vec3(0.34, 0.36, 0.39), roots) * mix(0.50, 1.35, one.outer) * mix(0.55, 1.45, one.tone);
+            own = mix(vec3(0.033, 0.0240, 0.0175), vec3(0.165, 0.124, 0.090), one.light * one.light) *
+                  mix(vec3(0.90, 0.80, 0.72), vec3(0.34, 0.36, 0.39), roots) * mix(0.55, 1.35, one.outer) * mix(0.75, 1.28, one.tone);
             strandAcross = one.across;
         } else
             own *= 0.5;
@@ -647,7 +647,7 @@ void main()
         const vec3 T = normalize(vTangent.xyz - n * dot(n, vTangent.xyz));
         if (vShell > 1.5 && dot(n, p - ro) > 0.0) // (a ribbon seen from its inner side)
             n = -n;
-        n = normalize(n + T * (vShell > 1.5 ? 1.0 * strandAcross : relief.x * mix(0.9, 1.15, wetHair)));
+        n = normalize(n + T * (vShell > 1.5 ? 0.7 * strandAcross : relief.x * mix(0.9, 1.15, wetHair)));
         hairLie = relief.y;
         hairGloss = clamp(relief.z * 1.03, 0.0, 1.0);
     }
@@ -813,8 +813,8 @@ void main()
         const vec3 H = normalize(kSunDir + V);
         const float a = dot(normalize(strand + n * (-0.06 + 0.16 * jitter)), H);
         const float b = dot(normalize(strand + n * (0.14 + 0.16 * jitter)), H);
-        const float glint = pow(max(1.0 - a * a, 0.0), 55.0 * thin);
-        const float sheen = pow(max(1.0 - b * b, 0.0), 11.0);
+        const float glint = pow(max(1.0 - a * a, 0.0), shell ? mix(20.0, 132.0, wetHair) : 55.0) * (shell ? mix(0.45, 1.0, wetHair) : 1.0);
+        const float sheen = pow(max(1.0 - b * b, 0.0), shell ? mix(6.0, 26.0, wetHair) : 11.0);
         // (the dark shell under the strands does not gleam: it is baked shut)
         const float side = smoothstep(-0.25, 0.55, dot(n, kSunDir)) * smoothstep(0.58, 0.64, vAo);
         col += sunCol() * gLitSun * side * vAo *
