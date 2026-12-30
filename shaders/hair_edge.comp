@@ -379,7 +379,7 @@ bool hairOnSkin(ivec2 pix, inout vec3 c)
             sum += snapBetween(vec2(pix) + vec2(x, y) * 1.9 * px).rgb * g;
             ws += g;
         }
-    c = mix(c, sum / ws, 0.5 * meet);
+    c = mix(c, sum / ws, 0.85 * meet);
     return true;
 }
 
