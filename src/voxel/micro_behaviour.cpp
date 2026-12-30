@@ -34,11 +34,14 @@ constexpr float kEscapeSpeed = 1.4f;
 // full stretch has no give, and the solver's acos is all rounding there.
 constexpr float kReach = 0.995f;
 
-// A PERSON'S STEP, seen from the hip: the heel strikes a little nearer than the
-// toe leaves behind, the foot rolls off over its ball before it goes, and it is
-// highest early in its swing, not in the middle. All in metres of a leg of 0.84 m.
-constexpr float kStepBack = 0.095f;  // the whole stance lies this much behind the hip
-constexpr float kBallAhead = 0.13f;  // the ball of the foot, ahead of the ankle
+// A PERSON'S STEP, seen from the hip: the heel strikes first and a little nearer than the
+// toes leave behind, the foot rolls off over the front of its ball before it goes, and it is
+// highest early in its swing, not in the middle. All in metres of a leg of 0.78 m.
+constexpr float kStepBack = 0.085f;  // the whole stance lies this much behind the hip
+constexpr float kBallAhead = 0.16f;  // where the foot rolls over at the end, ahead of the ankle
+constexpr float kHeelBehind = 0.06f; // and at the start, behind it
+constexpr float kSwingFold = 0.11f;  // of the leg's length: how much nearer the hip the ankle swings through
+constexpr float kToeOffMost = 1.2f;  // rad: as far as her heel comes up
 constexpr float kSwingLift = 0.055f; // the ankle's lift as the foot passes the other
 constexpr float kSoftKnee = 0.006f;  // the standing leg is never quite straight
 // A person's legs as she walks. Sophia's file holds hers astride: ankles half as wide again as her hip joints,
@@ -94,25 +97,27 @@ float curveAt(const float* xs, const float* ys, int cnt, float x)
 // body goes over it, then the heel comes up and the foot leaves from its toes.
 float stancePitch(float x)
 {
-    static const float kX[] = { 0.f, 0.12f, 0.50f, 0.75f, 0.90f, 1.f };
-    static const float kP[] = { -0.10f, 0.02f, 0.f, 0.08f, 0.32f, 0.62f };
+    static const float kX[] = { 0.f, 0.15f, 0.50f, 0.70f, 0.85f, 1.f };
+    static const float kP[] = { -0.28f, 0.f, 0.f, 0.10f, 0.45f, 0.95f };
     return curveAt(kX, kP, 6, x);
 }
 
-// Where the ankle goes (forward, up) as the foot pitches toe down about its ball, which stays on the ground.
-// `high`: how far the ankle is above the sole.
+// Where the ankle goes (forward, up) as the foot pitches about what of it stays on the ground: toe down about
+// the ball, toe up about the heel. `high`: how far the ankle is above the sole.
 glm::vec2 rollOff(float pitch, float high)
 {
-    const float p = std::max(0.f, pitch);
-    return { kBallAhead * (1.f - std::cos(p)) + high * std::sin(p), kBallAhead * std::sin(p) - high * (1.f - std::cos(p)) };
+    const float c = 1.f - std::cos(pitch), s = std::sin(pitch);
+    if (pitch >= 0.f)
+        return { kBallAhead * c + high * s, kBallAhead * s - high * c };
+    return { -kHeelBehind * c + high * s, -kHeelBehind * s - high * c };
 }
 
-// And through the swing: down from the toe-off (the ankle `off` above where it stands), clear of the ground,
-// to the heel strike.
-float swingLift(float x, float off)
+// And through the swing, `x` 0..1: the ankle comes down from where the toe-off had it (`from` above where it
+// stands), passes clear of the ground and reaches where the heel strikes (`to`). `clear`: that pass, 0..1.
+float swingLift(float x, float from, float to, float clear)
 {
-    return off * (1.f - smoothstep01(glm::clamp(x / 0.75f, 0.f, 1.f))) +
-           kSwingLift * std::sin(3.14159265f * std::pow(x, 0.8f)) * (1.f - 0.45f * x);
+    return from * (1.f - smoothstep01(x / 0.75f)) + to * smoothstep01((x - 0.5f) / 0.5f) +
+           clear * kSwingLift * std::sin(3.14159265f * std::pow(x, 0.8f)) * (1.f - 0.45f * x);
 }
 
 // A rotation about an axis (Rodrigues' formula), written out rather than
@@ -1517,9 +1522,9 @@ void MicroBehaviour::animateBones()
                 R = R * localRot[size_t(chain[ci])];
             return R;
         };
-        // The foot's pitch is a change from the flat rest pose: through the stance stancePitch() (rolling off
-        // over the ball, the ankle carried up and forward by rollOff in legIK), through the swing toe down at
-        // first, then lifted clear and settling for the heel to strike.
+        // The foot's pitch is a change from the flat rest pose. A person's is the one their leg was posed with
+        // (legIK: the ankle there was carried up and forward by rollOff to match); any other biped's goes by the
+        // beat, toe down as it leaves, then lifted clear and settling to strike.
         static const float kSwingX[] = { 0.f, 0.12f, 0.35f, 0.70f, 1.f };
         static const float kSwingP[] = { 0.62f, 0.05f, -0.30f, -0.28f, -0.10f };
         for (size_t i = 0; i < n; ++i) {
@@ -1550,7 +1555,8 @@ void MicroBehaviour::animateBones()
                                   (lb.u - lb.duty) / std::max(1e-4f, 1.f - lb.duty));
                 }
                 const float shinPitch = planarAngle(composedRot(b.parent));
-                const float local = glm::clamp(desired * stepping - shinPitch,
+                const bool posed = isPerson(rig) && legBone >= 0 && size_t(legBone) < feet.size();
+                const float local = glm::clamp((posed ? feet[size_t(legBone)].pitch : desired * stepping) - shinPitch,
                                                -1.35f, 1.35f);
                 localRot[i] = axisRotation(side, local);
                 if (isPerson(rig)) // (her shin leans in as she walks: the sole stays flat all the same)
@@ -1705,21 +1711,26 @@ void MicroBehaviour::legIK(std::vector<glm::mat3>& localRot, const std::vector<i
             const float half = 0.5f * duty * (f.cycle > 0.f ? f.cycle : sNow);
             const glm::vec3 dirL = glm::transpose(toWorldR) * f.dir;
             if (rig.legCount == 2) {
-                // A person rises over the standing leg and is lowest with both
-                // feet down: a foot in the air asks for the sink only as it
-                // comes down. (Sunk for the coming step all the way, she
-                // walked in a crouch, her knees at 45 degrees and high.)
+                // A person is highest over the standing leg and lowest with both feet down, by as much as the
+                // landing heel needs to reach the ground: a smooth rise and fall, twice in a cycle. (Sunk by what
+                // the coming foot asked for as soon as it swung forward, she stood on a bent leg half the time and
+                // went along in a crouch.)
                 const float u = beatOf(ub).x;
-                const float back = kStepBack * stepping;
-                const bool down = u < duty; // (now; f.stance is the last frame's)
-                const glm::vec2 roll = down ? rollOff(stancePitch(u / std::max(1e-4f, duty)) * stepping, high) : glm::vec2(0.f);
-                const glm::vec3 p = down ? toLocal(f.at) + fwd * roll.x : spot(F) + dirL * (half - back);
-                const float rise = roll.y;
-                const float asks = down ? 1.f : smoothstep01(glm::clamp(((u - duty) / (1.f - duty) - 0.3f) / 0.6f, 0.f, 1.f));
-                glm::vec3 o = p - H;
-                const float below = glm::dot(H - F, up) - rise; // (on the ground, wherever it is)
-                o -= up * glm::dot(o, up);
-                needDrop = std::max(needDrop, asks * (below - std::sqrt(std::max(0.f, L * L - glm::dot(o, o)))));
+                const auto need = [&](glm::vec3 p, float rise) {
+                    glm::vec3 o = p - H;
+                    o -= up * glm::dot(o, up);
+                    return glm::dot(H - F, up) - rise - std::sqrt(std::max(0.f, L * L - glm::dot(o, o)));
+                };
+                const glm::vec2 strike = rollOff(stancePitch(0.f) * stepping, high);
+                const float lead = stepping * (half - kStepBack) + strike.x;
+                const float deepest = need(spot(F) + dirL * lead, strike.y);
+                needDrop = std::max(needDrop, deepest * (0.5f + 0.5f * std::cos(4.f * 3.14159265f * u)));
+                if (u < duty) { // and a planted foot must be in reach, its heel raised as far as that goes
+                    const glm::vec3 p = toLocal(f.at);
+                    const float pitch = glm::dot(p - H, fwd) < -0.1f ? kToeOffMost : stancePitch(u / std::max(1e-4f, duty)) * stepping;
+                    const glm::vec2 roll = rollOff(pitch, high);
+                    needDrop = std::max(needDrop, need(p + fwd * roll.x, roll.y));
+                }
                 continue;
             }
             // planted: where it is and where it will be when it lifts; in the
@@ -1736,7 +1747,7 @@ void MicroBehaviour::legIK(std::vector<glm::mat3>& localRot, const std::vector<i
                 needDrop = std::max(needDrop, height - std::sqrt(std::max(0.f, L * L - hz * hz)));
             }
         }
-        footDrop = std::min(needDrop * 1.05f + (needDrop > 0.f ? 0.002f : 0.f), 1.5f * walkDrop);
+        footDrop = std::min(rig.legCount == 2 ? needDrop : needDrop * 1.05f + (needDrop > 0.f ? 0.002f : 0.f), 1.5f * walkDrop);
         if (rig.legCount == 2) {
             const float turnSink = walkDrop * 0.4f * turnStep; // (eased in and out)
             // (her rise and fall is the legs' own: no bob on top)
@@ -1775,18 +1786,30 @@ void MicroBehaviour::legIK(std::vector<glm::mat3>& localRot, const std::vector<i
         const bool stance = u < duty;
         const float sw = stance ? 0.f : (u - duty) / (1.f - duty);
         const float back = rig.legCount == 2 ? kStepBack : 0.f;
-        const float swingH = rig.legCount == 2
-                                 ? swingLift(sw, rollOff(stancePitch(1.f), high).y) + 0.06f * trot * (L1 + L2) * std::sin(3.14159265f * sw)
-                                 : (0.16f + 0.06f * trot) * (L1 + L2) * std::sin(3.14159265f * sw);
-        const float liftH = swingH * stepping;
-        // The roll off: in late stance the ankle goes up and forward as the
-        // foot turns on its ball (and the pre-swing knee folds); early in the
-        // swing it comes out of that again.
+        // The foot's pitch and the roll that goes with it: the heel strikes and the sole comes down, in late stance
+        // the ankle goes up and forward as the foot turns on its ball (and the pre-swing knee folds), and early in
+        // the swing it comes out of that again.
+        float pitch = 0.f;
+        float swingH = (0.16f + 0.06f * trot) * (L1 + L2) * std::sin(3.14159265f * sw) * stepping;
         glm::vec2 roll(0.f);
-        if (rig.legCount == 2)
-            roll = stance ? rollOff(stancePitch(u / std::max(1e-4f, duty)) * stepping, high)
-                          : glm::vec2(rollOff(stancePitch(1.f), high).x * stepping * (1.f - smoothstep01(sw / 0.5f)), 0.f);
-        const float heel = roll.y;
+        if (rig.legCount == 2) {
+            const float strikes = stancePitch(0.f) * stepping;
+            if (stance) {
+                pitch = stancePitch(u / std::max(1e-4f, duty)) * stepping;
+                roll = rollOff(pitch, high);
+            } else {
+                const float left = footLock && f.valid ? f.liftPitch : stancePitch(1.f) * stepping;
+                const float xs[] = { 0.f, 0.15f, 0.40f, 0.75f, 1.f };
+                const float ps[] = { left, 0.30f * stepping, -0.15f * stepping, -0.25f * stepping, strikes };
+                pitch = curveAt(xs, ps, 5, sw);
+                const glm::vec2 from = rollOff(left, high), to = rollOff(strikes, high);
+                swingH = swingLift(sw, from.y, to.y, stepping) +
+                         0.06f * trot * (L1 + L2) * std::sin(3.14159265f * sw) * stepping;
+                roll.x = from.x * (1.f - smoothstep01(sw / 0.5f)) + to.x * smoothstep01((sw - 0.5f) / 0.5f);
+            }
+        }
+        const float liftH = swingH;
+        float heel = roll.y;
 
         // The analytic stride, in the body's frame: what the locked foot does
         // on a straight walk. A pinned pose uses it as it is.
@@ -1818,6 +1841,35 @@ void MicroBehaviour::legIK(std::vector<glm::mat3>& localRot, const std::vector<i
                 target = toLocal(glm::vec3(f.at.x, groundY(F, f.at.x, f.at.z), f.at.z));
                 target.y += heel; // (it reaches further back on its toes)
                 target += fwd * roll.x;
+                if (rig.legCount == 2) {
+                    // THE HEEL COMES UP AS FAR AS THE TRAILING LEG NEEDS: she goes up on her toes instead of
+                    // sinking for it. And it does not come down again before the foot lifts.
+                    const float x = u / std::max(1e-4f, duty);
+                    const float was = x > 0.4f && f.valid && f.stance ? std::max(pitch, f.liftPitch) : pitch;
+                    const glm::vec3 flat = target - up * roll.y - fwd * roll.x;
+                    const auto rolled = [&](float a) {
+                        const glm::vec2 r = rollOff(a, high);
+                        return flat + up * r.y + fwd * r.x;
+                    };
+                    const auto outOfReach = [&](glm::vec3 t) {
+                        return glm::length(glm::transpose(spineR) * (t - spineJ) + spineJ - H) > kReach * (L1 + L2);
+                    };
+                    float to = was;
+                    if (x > 0.4f && glm::dot(flat - H, fwd) < 0.f && outOfReach(rolled(was))) {
+                        float lo = was, hi = kToeOffMost;
+                        for (int k = 0; k < 12; ++k) {
+                            const float mid = 0.5f * (lo + hi);
+                            (outOfReach(rolled(mid)) ? lo : hi) = mid;
+                        }
+                        to = hi;
+                    }
+                    if (to != pitch) {
+                        pitch = to;
+                        target = rolled(pitch);
+                        roll = rollOff(pitch, high);
+                        heel = roll.y;
+                    }
+                }
                 // OUT OF REACH. A few millimetres short (the body sinks for it
                 // from the next frame, footDrop): the target is drawn in towards
                 // the hip, so the hoof hovers a hair for a moment and does not
@@ -1862,6 +1914,9 @@ void MicroBehaviour::legIK(std::vector<glm::mat3>& localRot, const std::vector<i
         } else {
             f.valid = false;
         }
+        f.pitch = pitch;
+        if (stance)
+            f.liftPitch = pitch;
 
         // THE TWO-JOINT REACH, in the spine's frame. The leg turns out from the
         // body (about the forward axis) to meet the target's sideways offset,
@@ -1881,6 +1936,15 @@ void MicroBehaviour::legIK(std::vector<glm::mat3>& localRot, const std::vector<i
                     f.at = toWorld(target);
                 }
             }
+        }
+        // THE KNEE FOLDS as the foot leaves: in the air the ankle is drawn up towards the hip, most early in the
+        // swing. (Left to the foot's path alone her leg came through straight as a stick.)
+        if (rig.legCount == 2 && !stance) {
+            const glm::vec3 fromHip = glm::transpose(spineR) * (target - spineJ) + spineJ - H;
+            const float most = (kReach - kSwingFold * std::sin(3.14159265f * std::sqrt(sw)) * stepping) * (L1 + L2);
+            const float dist = glm::length(fromHip);
+            if (dist > most)
+                target -= spineR * (fromHip * (1.f - most / dist));
         }
         f.target = target;
         const glm::vec3 T = glm::transpose(spineR) * (target - spineJ) + spineJ;

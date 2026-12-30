@@ -292,6 +292,8 @@ struct MicroBehaviour {
         glm::vec3 dir { 0.f, 0.f, 1.f }; // which way that spot is travelling (world, xz)
         glm::vec3 target { 0.f }; // where the hoof was sent, in the body's frame
         float cycle = 0.f;        // m its spot travels in one gait cycle (measured)
+        float pitch = 0.f;        // a person's foot, rad toe down: what the leg was posed with
+        float liftPitch = 0.f;    // and what it had as it last stood
     };
     std::vector<Foot> feet;   // by bone index (the Leg's)
     bool footLock = true;     // off for a pinned pose: then the analytic stride
