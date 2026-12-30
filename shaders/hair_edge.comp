@@ -44,7 +44,7 @@ shared uint sNearCount;
 const float kWispLength = 0.06; // m of her height one strand spans
 const float kReach = 0.022;     // m: the longest strands stand this far off the edge
 const float kBlur = 0.005;      // m: the blur across the edge, either side
-const float kLineBlur = 0.0032; // m: the same where hair meets her own skin (the hairline)
+const float kLineBlur = 0.0018; // m: the same where hair meets her own skin (the hairline)
 
 ivec2 gExt;
 
@@ -358,7 +358,7 @@ bool strands(ivec2 pix, out vec3 soft)
 }
 
 // Where her dry hair meets her skin (the hairline, and the edge of the locks beside her face and down
-// onto her chest): a light blur over both, so that the hair does not lie on it like a sticker. The more
+// onto her chest): a light blur of the hair there, so that the hair does not lie on it like a sticker. The more
 // evenly the two meet round the pixel, the more of it.
 bool hairOnSkin(ivec2 pix, inout vec3 c)
 {
@@ -383,25 +383,24 @@ bool hairOnSkin(ivec2 pix, inout vec3 c)
     for (int y = -4; y <= 4; ++y)
         for (int x = -4; x <= 4; ++x) {
             const float g = exp(-float(x * x + y * y) / 9.0); // (about 4 px of a 1000 high picture)
-            sum += snapBetween(vec2(pix) + vec2(x, y) * 1.9 * px).rgb * g;
+            sum += snapBetween(vec2(pix) + vec2(x, y) * 1.2 * px).rgb * g;
             ws += g;
         }
-    c = mix(c, sum / ws, 0.85 * meet);
+    c = mix(c, sum / ws, 0.45 * meet);
     return true;
 }
 
 // the picture at pix with the hair's edge blurred across and strands beside it
 vec3 edge(ivec2 pix, vec4 orig)
 {
+    // her face and neck (skin, eyes: alpha -1) stay as sharp as drawn: only hair is softened
+    if (orig.a < -0.5)
+        return orig.rgb;
     vec3 soft;
     if (strands(pix, soft)) {
-        hairOnSkin(pix, soft);
+        if (orig.a > 1.5)
+            hairOnSkin(pix, soft);
         return soft;
-    }
-    if (orig.a < -0.5) {
-        soft = orig.rgb;
-        if (hairOnSkin(pix, soft))
-            return soft;
     }
     const bool isHair = orig.a > 1.5;
     if (isHair)
