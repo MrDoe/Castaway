@@ -647,7 +647,7 @@ void main()
         const vec3 T = normalize(vTangent.xyz - n * dot(n, vTangent.xyz));
         if (vShell > 1.5 && dot(n, p - ro) > 0.0) // (a ribbon seen from its inner side)
             n = -n;
-        n = normalize(n + T * (vShell > 1.5 ? 0.7 * strandAcross : relief.x * mix(0.9, 1.15, wetHair)));
+        n = normalize(n + T * (vShell > 1.5 ? 0.45 * strandAcross : relief.x * mix(0.9, 1.15, wetHair)));
         hairLie = relief.y;
         hairGloss = clamp(relief.z * 1.03, 0.0, 1.0);
     }

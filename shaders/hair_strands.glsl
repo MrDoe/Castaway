@@ -35,8 +35,8 @@ HairStrand hairStrand(vec2 uv, float pixel)
     // locks: the strands draw together towards the tips; and a light wave of their own
     const float lock = hairNoise(vec2(x * 2.2 + seed, s.along * 2.5));
     x += 0.10 * (hairNoise(vec2(x * 1.5 - seed, s.along * 6.0)) - 0.5) + 0.07 * (hairNoise(vec2(x * 9.0 + seed, s.along * 17.0)) - 0.5);
-    // 52 strands side by side, from afar fewer, as wide as a pixel
-    const float n = 52.0 / exp2(clamp(ceil(log2(max(pixel * (50.0 / 0.9) * 52.0 * 1.8, 1.0))), 0.0, 3.0));
+    // 72 strands side by side, from afar fewer, down to a pixel wide
+    const float n = 72.0 / exp2(clamp(ceil(log2(max(pixel * (50.0 / 0.9) * 72.0 * 1.05, 1.0))), 0.0, 4.0));
     const float at = (x * 0.5 + 0.5) * n, i = floor(at);
     s.across = fract(at) - 0.5;
     s.light = hairHash(vec2(i, seed + 3.0));
