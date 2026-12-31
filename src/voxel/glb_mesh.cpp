@@ -1487,6 +1487,28 @@ std::vector<GlbGpuVertex> glbGpuVertices(const GlbActor& actor, glm::vec3 offset
             for (int k = 0; k < 4; ++k)
                 if (v.weight[size_t(k)] > 0.f)
                     w[actor.boneOfJoint[v.joint[size_t(k)]]] += v.weight[size_t(k)];
+            // The hip of a person: below the joint the thigh takes over from the hips. The file leaves the hips a
+            // quarter to a half of her as far as the middle of the thigh, which with 110 degrees at the hip (a
+            // squat) stays behind and folds the thigh away to a thin sagging curve.
+            const auto& bones = actor.rig.bones;
+            if (std::any_of(bones.begin(), bones.end(), [](const MicroBone& b) { return b.role == BoneRole::Arm; }))
+                for (size_t ti = 0; ti < bones.size(); ++ti) {
+                    const MicroBone& thigh = bones[ti];
+                    if (thigh.role != BoneRole::Leg || thigh.parent < 0 || w[ti] <= 0.f)
+                        continue;
+                    const glm::vec3 axis = thigh.b - thigh.a;
+                    const float along = glm::dot(v.pos - thigh.a, axis) / glm::dot(axis, axis); // 0 hip, 1 knee
+                    const glm::vec3 side = v.pos - thigh.a - axis * along;
+                    const float off = glm::length(side);
+                    // in front (+z) it takes over sooner: that is the top of the thigh in a squat, and behind
+                    // it the crease of her hip; the seat at the back stretches over a long way
+                    const float front = glm::smoothstep(-0.02f, 0.05f, side.z);
+                    // (not what hangs beside the leg: her bag)
+                    const float take = glm::smoothstep(glm::mix(0.05f, -0.08f, front), glm::mix(0.4f, 0.2f, front), along) *
+                                       (1.f - glm::smoothstep(0.13f, 0.17f, off)) * w[size_t(thigh.parent)];
+                    w[size_t(thigh.parent)] -= take;
+                    w[ti] += take;
+                }
             // The knee: the leg's own weight goes thigh -> helper -> shin in a short band about the joint,
             // by how far down the leg the vertex lies, so that each step turns by half the bend and the leg is
             // straight above and below. The file's thigh/shin split is not used there: it runs over 30 cm with

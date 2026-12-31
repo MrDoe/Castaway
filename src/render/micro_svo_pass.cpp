@@ -959,6 +959,14 @@ void MicroSvoPass::setFaceHair(size_t world, int head, glm::vec3 down, float flo
     setFaceWind(world, glm::vec4(down, 4.f + std::max(floorAt, 0.f)));
 }
 
+void MicroSvoPass::setFaceHairHanging(size_t world, int head, glm::vec3 down, float share)
+{
+    if (!m_faceTable.mapped || world >= size_t(kMicroMaxWorlds))
+        return;
+    static_cast<glm::vec4*>(m_faceTable.mapped)[world * kFaceRows + 6].y = float(head);
+    setFaceWind(world, glm::vec4(down, 3.2f + 0.2f * share)); // (3.2..3.4: hanging, glb_mesh.vert)
+}
+
 void MicroSvoPass::setFaceHairAfloat(size_t world, int head, glm::vec3 up, float share)
 {
     if (!m_faceTable.mapped || world >= size_t(kMicroMaxWorlds))

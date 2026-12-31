@@ -213,6 +213,8 @@ public:
     // Lying: her hair hangs from her head (bone `head`) along `down` (its rest frame; the length is
     // how far it does, 0..1), down to the ground `floorAt` m from the head's joint.
     void setFaceHair(size_t world, int head, glm::vec3 down, float floorAt);
+    // Bent over: her hair falls from her head (bone `head`) along `down` (its rest frame), 0..1 of the way.
+    void setFaceHairHanging(size_t world, int head, glm::vec3 down, float share);
     // Under water: it floats towards `up` (its rest frame), 0..1 of the way.
     void setFaceHairAfloat(size_t world, int head, glm::vec3 up, float share);
     // row 10: her hair's momentum - xyz = tip lag in her rest frame scaled

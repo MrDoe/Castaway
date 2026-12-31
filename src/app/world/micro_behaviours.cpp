@@ -233,6 +233,10 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
             break;
         }
     const glm::vec3 headW = b.toWorld(headA);
+    // bent over (her head tipped more than a standing woman's), her locks fall from it: how far, which way
+    float hang = 0.f;
+    int hangHead = -1;
+    glm::vec3 hangDown(0.f, -1.f, 0.f);
     // HAIR MOMENTUM. Her hair hangs off the scalp: when the head moves, the
     // locks lag it - a spring in her rest frame whose target trails the
     // head's velocity and is thrown by its acceleration, under-damped so it
@@ -283,9 +287,17 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
             if (b.rig.bones[k].name == "head")
                 headTurn = b.boneRot[k];
         const glm::vec3 upRest = glm::transpose(b.rot * headTurn) * glm::vec3(0.f, 1.f, 0.f);
+        if (!otherPull && !sophiaInWater() && !sophiaSunning()) { // (there her hair has its own ways)
+            const float tilt = glm::degrees(std::acos(std::clamp(upRest.y, -1.f, 1.f)));
+            hang = glm::smoothstep(15.f, 35.f, tilt);
+            hangDown = -upRest;
+            for (size_t k = 0; k < b.rig.bones.size() && k < b.boneRot.size(); ++k)
+                if (b.rig.bones[k].name == "head")
+                    hangHead = int(k);
+        }
         const glm::vec3 grav = otherPull
                                    ? glm::vec3(0.f)
-                                   : 0.064f * (-upRest - glm::vec3(0.f, -1.f, 0.f));
+                                   : (1.f - hang) * 0.064f * (-upRest - glm::vec3(0.f, -1.f, 0.f));
         // world lag and rest-frame pull -> a displacement per metre below
         // the crown over her ~0.4 m of locks (same gradient form as the
         // lying pull, same cap in the shader)
@@ -464,6 +476,8 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
         const glm::vec3 down(0.f, -1.f, 0.f);
         const glm::vec3 pull = glm::transpose(head) * b.dirToLocal(down) - down;
         m_microSvoPass.setFaceWind(size_t(m_sophiaMicro), glm::vec4(pull * 0.6f, 3.f));
+    } else if (hang > 0.f && hangHead >= 0) {
+        m_microSvoPass.setFaceHairHanging(size_t(m_sophiaMicro), hangHead, hangDown, hang);
     } else if (m_windStrength > 0.f) {
         const float a = glm::radians(m_windHeadingDeg);
         const glm::vec3 windW(std::cos(a), 0.f, std::sin(a));

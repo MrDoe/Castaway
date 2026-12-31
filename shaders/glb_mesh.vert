@@ -352,6 +352,21 @@ void main()
                 hairShare = mix(hairShare, sqrt(hairShare), forward); // (a lock that falls forward lets go of her back)
                 restPos = mix(restPos, lies, hairShare);
             }
+        } else if (windV.w > 3.15) { // bent over: xyz = the way down in her head's frame
+            if (aFace.w > 0.2 && headV.w > 0.0) { // each lock hangs from where it leaves her head
+                const float R = headV.w;
+                // (from below her ears: the hair over her skull is the cap, and moved it would bare her scalp)
+                const float len = max(headV.y - 0.7 * R - restPos.y, 0.0);
+                // (what grows at the back stays lying on her back, or it would fall into her head and neck)
+                const float side = smoothstep(-0.55 * R, 0.05 * R, restPos.z - headV.z);
+                const float share = clamp((windV.w - 3.2) * 5.0, 0.0, 1.0);
+                // (over her skull it stays on her head, or the scalp shows where it was left with her back)
+                const float skull = smoothstep(headV.y - 0.9 * R, headV.y - 0.1 * R, restPos.y);
+                vec3 q = restPos + (windV.xyz - vec3(0.0, -1.0, 0.0)) * len;
+                q.z = min(q.z, max(restPos.z, headV.z + 0.2 * R)); // (behind her ears, clear of her face)
+                restPos = mix(restPos, q, share * side);
+                hairShare = share * max(side, skull);
+            }
         } else if (windV.w > 2.5) { // her head lies aside: xyz = how the way down has turned in its frame
             if (aFace.w > 0.2) // (hair only: each lock turns about where it leaves her head)
                 restPos += windV.xyz * max(headV.y - 0.2 * headV.w - restPos.y, 0.0);
