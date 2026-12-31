@@ -1288,8 +1288,8 @@ bool makeGlbActor(GlbModel model, float scale, GlbActor& out, std::string& err,
         rig.bones[size_t(bone)].radius = 0.06f * scale;
     }
     // KNEE helpers last: a short posterior segment at each knee, hanging off
-    // the thigh. Clips rotate it by half the shin bend, so the back-of-knee
-    // verts blend thigh -> helper -> shin instead of pinching between the
+    // the thigh. Clips rotate it by half the shin bend, so the skin about the
+    // knee blends thigh -> helper -> shin instead of pinching between the
     // two capsules at deep flexion. The shin joint's own mapping is
     // restored below (add() overwrote it) so appearance lanes keep the shin.
     for (size_t l = 0; l < chains.legs.size(); ++l) {
@@ -1487,11 +1487,10 @@ std::vector<GlbGpuVertex> glbGpuVertices(const GlbActor& actor, glm::vec3 offset
             for (int k = 0; k < 4; ++k)
                 if (v.weight[size_t(k)] > 0.f)
                     w[actor.boneOfJoint[v.joint[size_t(k)]]] += v.weight[size_t(k)];
-            // Knee helpers own no GLB joint, so no vertex references them:
-            // share the thigh/shin weight of verts near the helper segment
-            // to the helper (smooth falloff), so the crease blends through
-            // the helper's half-bend rotation instead of pinching between
-            // the thigh and shin capsules at deep flexion.
+            // The knee: the leg's own weight goes thigh -> helper -> shin in a short band about the joint,
+            // by how far down the leg the vertex lies, so that each step turns by half the bend and the leg is
+            // straight above and below. The file's thigh/shin split is not used there: it runs over 30 cm with
+            // its middle below the knee, which bent her leg in one long curve like a hose.
             for (size_t hi = 0; hi < actor.rig.bones.size(); ++hi) {
                 const MicroBone& hb = actor.rig.bones[hi];
                 if (hb.role != BoneRole::Knee)
@@ -1504,22 +1503,19 @@ std::vector<GlbGpuVertex> glbGpuVertices(const GlbActor& actor, glm::vec3 offset
                         shin = int(bi);
                 if (thigh < 0 || shin < 0)
                     continue;
-                const glm::vec3 ab = hb.b - hb.a;
-                // NOTE: actor.rig segments are in the model's own frame, so
-                // distance is measured against v.pos, not g.pos (+offset).
-                const float tt = glm::clamp(glm::dot(v.pos - hb.a, ab) /
-                                                std::max(glm::dot(ab, ab), 1e-12f),
-                                            0.f, 1.f);
-                const float d = glm::length(v.pos - (hb.a + ab * tt));
-                const float R = 0.18f;
-                if (d >= R)
+                const float leg = w[size_t(thigh)] + w[size_t(shin)];
+                if (leg <= 0.f)
                     continue;
-                const float u = 1.f - d / R;
-                const float alpha = 0.85f * u * u * (3.f - 2.f * u);
-                const float take = (w[size_t(thigh)] + w[size_t(shin)]) * alpha;
-                w[size_t(thigh)] *= (1.f - alpha);
-                w[size_t(shin)] *= (1.f - alpha);
-                w[hi] += take;
+                // NOTE: actor.rig segments are in the model's own frame, so
+                // this is measured against v.pos, not g.pos (+offset).
+                const glm::vec3 above = hb.a - actor.rig.bones[size_t(thigh)].a;
+                const glm::vec3 below = actor.rig.bones[size_t(shin)].b - hb.a;
+                const glm::vec3 down = glm::normalize(glm::normalize(above) + glm::normalize(below));
+                const float band = 0.22f * glm::length(above); // each way from the joint
+                const float s = glm::smoothstep(-band, band, glm::dot(v.pos - hb.a, down));
+                w[size_t(thigh)] = leg * std::max(1.f - 2.f * s, 0.f);
+                w[size_t(shin)] = leg * std::max(2.f * s - 1.f, 0.f);
+                w[hi] = leg - w[size_t(thigh)] - w[size_t(shin)];
             }
             // Top 4 BY WEIGHT (the shader renormalizes): picking by bone
             // index would drop the appended-last helpers (shin/knee) exactly
