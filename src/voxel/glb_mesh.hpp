@@ -170,6 +170,11 @@ struct GlbActor {
     glm::mat3 fileTurn { 1.f };
 };
 
+// Ambient occlusion per vertex (Vertex::ao) from the model's own triangles. It
+// takes seconds for a dense model and never changes with the same one: kept in
+// `dir` and read from there the next time. Empty `dir`: baked every time.
+void bakeOcclusionCached(GlbModel& m, const std::string& dir);
+
 // Read the joints as an animal's skeleton BY WHERE THEY ARE, not by what they
 // are called: chains that reach the ground are legs, the longest other chain
 // off the root is neck and head (and says which way is forward), the one

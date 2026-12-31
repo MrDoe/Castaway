@@ -3,6 +3,8 @@
 #include "voxel/glb_mesh.hpp"
 #include "voxel/neck.hpp"
 #include "voxel/parallel_for.hpp"
+#include "voxel/worldfile.hpp"
+#include <filesystem>
 
 #define CGLTF_IMPLEMENTATION
 #include <set>
@@ -1051,7 +1053,71 @@ void bakeOcclusion(GlbModel& m)
     });
 }
 
+// Where baked shade is kept: VF_AO_CACHE (empty: nowhere), else the user's cache.
+std::string occlusionCacheDir()
+{
+    if (const char* e = std::getenv("VF_AO_CACHE"))
+        return e;
+    if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg && *xdg)
+        return std::string(xdg) + "/voxelforge/ao";
+    if (const char* home = std::getenv("HOME"); home && *home)
+        return std::string(home) + "/.cache/voxelforge/ao";
+    return {};
+}
+
 } // namespace
+
+void bakeOcclusionCached(GlbModel& m, const std::string& dir)
+{
+    if (dir.empty()) {
+        bakeOcclusion(m);
+        return;
+    }
+    // FNV-1a over all the bake reads. Change bakeOcclusion: raise kBake.
+    constexpr uint32_t kBake = 1;
+    uint64_t key = 14695981039346656037ull;
+    const auto mix = [&](const void* data, size_t bytes) {
+        const auto* b = static_cast<const unsigned char*>(data);
+        for (size_t i = 0; i < bytes; ++i)
+            key = (key ^ b[i]) * 1099511628211ull;
+    };
+    mix(&kBake, sizeof kBake);
+    mix(&m.jawPainted, sizeof m.jawPainted);
+    mix(&m.lo, sizeof m.lo);
+    mix(&m.hi, sizeof m.hi);
+    for (const GlbModel::Vertex& v : m.verts) {
+        mix(&v.pos, sizeof v.pos);
+        mix(&v.nrm, sizeof v.nrm);
+        mix(&v.hair, sizeof v.hair);
+    }
+    mix(m.indices.data(), m.indices.size() * sizeof(uint32_t));
+    const std::string file = dir + "/" + std::to_string(key) + ".ao";
+    std::vector<float> ao(m.verts.size());
+    const std::streamsize bytes = std::streamsize(ao.size() * sizeof(float));
+    std::error_code ec;
+    if (std::filesystem::file_size(file, ec) == uintmax_t(bytes) && !ec) {
+        std::ifstream in(file, std::ios::binary);
+        if (in.read(reinterpret_cast<char*>(ao.data()), bytes)) {
+            for (size_t i = 0; i < ao.size(); ++i)
+                m.verts[i].ao = ao[i];
+            return;
+        }
+    }
+    bakeOcclusion(m);
+    for (size_t i = 0; i < ao.size(); ++i)
+        ao[i] = m.verts[i].ao;
+    std::filesystem::create_directories(dir, ec);
+    const std::string tmp = worldfile::tempPathFor(file);
+    bool written = false;
+    {
+        std::ofstream out(tmp, std::ios::binary);
+        written = bool(out.write(reinterpret_cast<const char*>(ao.data()), bytes));
+    }
+    if (written)
+        std::filesystem::rename(tmp, file, ec);
+    if (!written || ec)
+        std::filesystem::remove(tmp, ec);
+}
 
 bool makeGlbClothes(GlbModel model, float scale, const GlbActor& wearer, GlbActor& out)
 {
@@ -1091,7 +1157,7 @@ bool makeGlbClothes(GlbModel model, float scale, const GlbActor& wearer, GlbActo
     model.joints = hers; // (already put down and turned with her)
     if (wearer.rig.neck.ok)
         evenNeck(model); // (the straps lie on skin that it moved)
-    bakeOcclusion(model);
+    bakeOcclusionCached(model, occlusionCacheDir());
     out.model = std::move(model);
     out.rig = wearer.rig;
     out.boneOfJoint = wearer.boneOfJoint;
@@ -1136,7 +1202,7 @@ bool makeGlbActor(GlbModel model, float scale, GlbActor& out, std::string& err,
     model.hi = (hi - corner) * scale;
     if (chains.legs.size() == 2)
         out.rig.neck = evenNeck(model);
-    bakeOcclusion(model);
+    bakeOcclusionCached(model, occlusionCacheDir());
     out.model = std::move(model);
     const GlbModel& m = out.model;
     out.boneOfJoint.assign(m.joints.size(), 0);
