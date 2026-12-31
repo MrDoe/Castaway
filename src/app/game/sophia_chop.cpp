@@ -88,7 +88,7 @@ void App::sophiaErrandStart(const vf::game::SophActionDef& a)
     SophiaMind& m = m_game.mind;
     const bool his = a.uses.empty() ? m_game.state.hasBottle() && vf::game::sophiaNeedsBottle(a, m_game.data, m_game.state)
                                     : m.holds != a.uses && m_game.state.has("item:" + a.uses);
-    m.phase = his ? Phase::Asking : a.logs > 0 ? Phase::Fetching : Phase::Going;
+    m.phase = his ? Phase::Asking : a.logs > 0 || a.trips > 0 ? Phase::Fetching : Phase::Going;
     m.t = 0.f;
     m.best = 1e9f;
     m.lost = 0.f;
@@ -218,7 +218,9 @@ void App::sophiaCarryArm(vf::voxel::MicroBehaviour& b, float dt)
     const glm::vec3 shoulder = bones[size_t(arm.upper)].a, elbow = bones[size_t(arm.fore)].a,
                     wrist = bones[size_t(arm.hand)].a; // (the forearm's own segment ends in the hand)
     const float size = sophiaSize(b.scale);
-    const glm::vec3 to = size * glm::vec3(0.265f, -0.395f, 0.11f), log = size * kUnderArm;
+    const bool stones = a && a->trips > 0; // in her hand before her, not under her arm
+    const glm::vec3 to = size * (stones ? glm::vec3(0.02f, -0.27f, 0.23f) : glm::vec3(0.265f, -0.395f, 0.11f)),
+                    log = size * kUnderArm;
     const vf::voxel::ArmPose pose =
         vf::voxel::reachArm(shoulder, elbow, wrist, shoulder + to, glm::vec3(1.f, 0.f, -0.6f));
     // the hand: under the log, its palm against it; half of its turn is the forearm's
@@ -226,7 +228,8 @@ void App::sophiaCarryArm(vf::voxel::MicroBehaviour& b, float dt)
     const glm::vec3 knuckles = to + 0.09f * size * fingers;
     const glm::vec3 inward(log.x - knuckles.x, log.y - knuckles.y, 0.f);
     // (at rest her fingers point down and ahead, the palm to her thigh)
-    const glm::mat3 hand = frameOf(fingers, inward) *
+    const glm::mat3 hand = (stones ? frameOf({ -0.2f, 0.05f, 1.f }, { 0.f, 1.f, 0.f }) // palm up
+                                   : frameOf(fingers, inward)) *
                            glm::transpose(frameOf({ 0.119f, -0.854f, 0.505f }, { -0.97f, -0.21f, -0.13f }));
     const glm::vec3 axis = glm::normalize(wrist - elbow);
     const glm::quat turn = glm::normalize(glm::quat_cast(glm::transpose(pose.upper * pose.fore) * hand));
@@ -252,6 +255,14 @@ glm::mat4 App::sophiaLoadAt(const vf::voxel::MicroBehaviour& b) const
         return glm::mat4(1.f);
     const size_t t = size_t(arm.trunk);
     const auto at = [&](const glm::vec3& p) { return b.toWorld(b.boneRot[t] * p + b.boneXform[t]); };
+    if (const vf::game::SophActionDef* a = orderDef(m_game.data, m_game.mind.order); a && a->trips > 0) {
+        // the stones lie in the hollow of her hand, whichever way that goes
+        const size_t h = size_t(arm.hand);
+        const glm::vec3 palm = glm::mix(b.rig.bones[h].a, b.rig.bones[h].b, 0.5f);
+        glm::mat4 M(b.renderRot());
+        M[3] = glm::vec4(b.toWorld(b.boneRot[h] * palm + b.boneXform[h]) + glm::vec3(0.f, 0.012f, 0.f), 1.f);
+        return M;
+    }
     const glm::vec3 foot = b.rig.bones[size_t(arm.upper)].a + sophiaSize(b.scale) * kUnderArm;
     const glm::vec3 o = at(foot);
     glm::mat4 M(1.f);

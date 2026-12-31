@@ -1106,16 +1106,16 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
                     release();
                     if (a->builds && !sophiaLiftsLog())
                         return true;
-                    m.logsLeft = a->logs;
+                    m.logsLeft = a->trips > 0 ? 1 : a->logs;
                     m.phase = Phase::Going;
                     m.t = 0.f;
                     m.best = 1e9f;
                     m.lost = 0.f;
-                    spdlog::info("game: sophia has {} logs from the pile", m.logsLeft);
+                    spdlog::info("game: sophia has {} {}", a->trips > 0 ? 1 : m.logsLeft, a->trips > 0 ? "load of stones" : "logs from the pile");
                 }
             }
         } else if (m.phase == Phase::Going) {
-            if (a->here || walk(spot, a->logs > 0 || milks ? 0.4f : 0.9f, true)) {
+            if (a->here || walk(spot, a->logs > 0 || a->trips > 0 || milks ? 0.4f : 0.9f, true)) {
                 m.phase = Phase::Working;
                 m.t = 0.f;
                 m.best = 1e9f; // the way back is a new one
@@ -1219,6 +1219,18 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
                     if (a->builds && !sophiaNails(here)) // (he stands in the way)
                         return true;
                 }
+                if (done && a->trips > 0 && sophiaLaidStones(*a, g.state)) { // back to the heap for more
+                    release();
+                    sophiaBodyEase(*a);
+                    sophiaTires(a->tires / float(a->trips));
+                    m.logsLeft = 0;
+                    m.phase = Phase::Fetching;
+                    m.t = 0.f;
+                    m.best = 1e9f;
+                    m.lost = 0.f;
+                    gameSave();
+                    return true;
+                }
                 if (done) {
                     release();
                     if (a->water && !g.state.drawWater(g.data))
@@ -1226,8 +1238,9 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
                     if (a->water)
                         g.state.bottleFull = true;
                     sophiaBodyEase(*a);
+                    m.logsLeft = a->trips > 0 ? 0 : m.logsLeft;
                     if (!a->chops()) // (those logs tire her blow by blow)
-                        sophiaTires(a->tires);
+                        sophiaTires(a->trips > 0 ? a->tires / float(a->trips) : a->tires);
                     if (a->fuel > 0.f && g.state.fireBurns())
                         g.state.fireLeft += a->fuel * 60.f * g.data.fire.burnMinutes;
                     if (!a->sets.empty())

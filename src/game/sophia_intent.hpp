@@ -124,6 +124,8 @@ constexpr float kAskAgain = 180.f;   // and until she asks him once more
 Thirst sophiaThirst(const GameData& data, const GameState& state, float askedAgo);
 // She has the bottle and it is empty: she goes and fills it (the barrel's last she leaves to him).
 bool sophiaFillsBottle(const GameData& data, const GameState& state);
+// She has laid one load of stones (`action.trips`): marks it. True while more are to be fetched.
+bool sophiaLaidStones(const SophActionDef& action, GameState& state);
 // The action draws water and wants the bottle for it: the well is too deep for a hand.
 bool sophiaNeedsBottle(const SophActionDef& action, const GameData& data, const GameState& state);
 

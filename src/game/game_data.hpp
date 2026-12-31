@@ -505,6 +505,9 @@ struct SophActionDef {
     glm::vec2 fetchSpot { 0.f }, fetchFace { 0.f };
     float fetchSeconds = 3.f;
     std::string fetchClip, load;      // her motion at the pile; what she carries from it
+    // Loads of stones she fetches from a heap ("fetch": "trips") and lays at `spot`, one after the other;
+    // each leaves the flag `sets`.1, .2 ..., and the last of them `sets` itself.
+    int trips = 0;
     // He comes closer than this (m) while the axe flies: she stops and says so.
     float warnNear = 0.f;
     std::vector<std::string> warns;

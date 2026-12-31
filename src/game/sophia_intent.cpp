@@ -357,6 +357,14 @@ bool sophiaFillsBottle(const GameData& data, const GameState& state)
     return state.bottleHers() && !state.bottleFull && state.waterThere(data) && !state.has("rain:last");
 }
 
+bool sophiaLaidStones(const SophActionDef& action, GameState& state)
+{
+    for (int k = 1; k <= action.trips; ++k)
+        if (state.flags.insert(action.sets + "." + std::to_string(k)).second)
+            return k < action.trips;
+    return false;
+}
+
 bool sophiaNeedsBottle(const SophActionDef& action, const GameData& data, const GameState& state)
 {
     return action.water || (action.eases.count("thirsty") && !action.here && data.rain.enabled &&

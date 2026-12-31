@@ -157,7 +157,10 @@ void App::sophiaHoldTool()
                                       m.bag.clip < pouch.brushTo && a.id == pouch.brushOf;
                 // what she brings is gone from her hand once it is handed over
                 // (a tool there is one of: while she has it; logs from the pile: on the way)
-                const bool show = (load ? m.order == a.id && m.phase == SophiaMind::Phase::Going && m.logsLeft > 0
+                // (stones she has in her hand from the first she picks up until the last lies)
+                const bool show = (load ? m.order == a.id && ((m.phase == SophiaMind::Phase::Going && m.logsLeft > 0) ||
+                                          (a.trips > 0 && (m.phase == SophiaMind::Phase::Working ||
+                                                           (m.phase == SophiaMind::Phase::Fetching && m.t > 2.f))))
                                    : !back && !a.uses.empty() ? m.holds == a.uses && (m.order == a.id || m.holdsHis)
                                    : outOfBag || (m.order == a.id && m.bag.clip < 0.f &&
                                   (m.phase == SophiaMind::Phase::Returning) == back &&

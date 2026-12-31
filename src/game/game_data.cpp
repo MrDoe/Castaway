@@ -2212,15 +2212,16 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
                         out = { float(v[0].num(0)), float(v[1].num(0)) };
                     return v.size() == 2;
                 };
-                a.logs = int(number(*f, "logs", 1.f));
+                a.trips = int(number(*f, "trips", 0.f));
+                a.logs = a.trips > 0 ? 0 : int(number(*f, "logs", 1.f));
                 a.fetchSeconds = float(number(*f, "seconds", a.fetchSeconds));
                 a.fetchClip = text(*f, "clip");
                 a.load = text(*f, "load");
                 a.builds = flagOf(*f, "wood", false); // (where, is settled as she goes)
                 const bool where = at("spot", a.fetchSpot) && at("face", a.fetchFace);
-                if (!(where || a.builds) || a.logs < 1 || !a.hasSpot ||
+                if (!(where || a.builds) || (a.logs < 1 && a.trips < 1) || !a.hasSpot ||
                     a.gotoSpot || a.here) {
-                    err = "sophia action '" + a.id + "': fetch needs spot, face and logs, and the action a spot to work at";
+                    err = "sophia action '" + a.id + "': fetch needs spot, face and logs (or trips, and \"sets\"), and the action a spot to work at";
                     return false;
                 }
             }
@@ -2238,6 +2239,10 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
                 a.gripLeft = text(*grip, "left");
             }
             a.sets = text(o, "sets");
+            if (a.trips > 0 && a.sets.empty()) {
+                err = "sophia action '" + a.id + "': loads of stones (\"trips\") need \"sets\"";
+                return false;
+            }
             a.plan = text(o, "plan");
             a.withHim = flagOf(o, "withHim", false);
             a.then = text(o, "then");

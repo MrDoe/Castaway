@@ -113,7 +113,7 @@ std::string App::sophiaSteerState(bool forChoice)
             if (d.id == m.order)
                 a = &d;
         const char* ph = m.phase == SophiaMind::Phase::Asking       ? "coming to him for the tool he has"
-                         : m.phase == SophiaMind::Phase::Fetching   ? "fetching logs from the pile"
+                         : m.phase == SophiaMind::Phase::Fetching   ? (a && a->trips > 0 ? "gathering stones from the heap" : "fetching logs from the pile")
                          : m.phase == SophiaMind::Phase::Going      ? "walking there"
                          : m.phase == SophiaMind::Phase::Working
                              ? ((a && a->gotoSpot) ? "waiting there" : "working")
