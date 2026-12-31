@@ -9,6 +9,7 @@
 //   game_film.cpp    the film that opens a new game
 #include "ai/ollama_client.hpp"
 #include "audio/audio_engine.hpp"
+#include "game/memory.hpp"
 #include "game/water_rings.hpp"
 #include "game/dive_along.hpp"
 #include "game/dive_course.hpp"
@@ -264,6 +265,7 @@ struct SophiaMind {
     uint64_t embedGen = 0; // bumped when the game or the embedding model changes (mtx)
     // Thinking a talk over goes on beside everything else (all but the thread: mtx).
     std::thread memoryThread;
+    vf::game::TalkCalm calm;    // memory is written only when the talk has come to rest
     bool memoryBusy = false, memoryReady = false, memoryOk = false;
     std::string memoryText;
     uint64_t memoryGen = 0;     // bumped with another game

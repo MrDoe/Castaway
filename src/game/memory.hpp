@@ -24,6 +24,24 @@ bool factKindKnown(const std::string& kind);
 // it says that something he had promised is done.
 bool rememberFact(std::vector<SophFact>& memory, SophFact fact, size_t cap = 40);
 
+// When she may take a talk to memory: the model that does it also answers him, so
+// only once nothing has been said for a while.
+struct TalkCalm {
+    static constexpr float kRest = 15.f; // s
+    float quiet = 0.f;
+    bool wasOpen = false;
+    // True when there is talk again (she answers; the chat opens or closes): give up writing.
+    bool step(float dt, bool answering, bool open)
+    {
+        const bool talk = answering || open != wasOpen;
+        wasOpen = open;
+        quiet = talk ? 0.f : quiet + dt;
+        return talk;
+    }
+    // `full`: so many lines that an open talk cannot wait for its end
+    bool due(bool full) const { return quiet >= kRest && (!wasOpen || full); }
+};
+
 // The model's answer, "kind: sentence" on each line; anything else is dropped.
 std::vector<SophFact> parseFacts(const std::string& modelText);
 

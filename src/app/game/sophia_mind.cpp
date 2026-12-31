@@ -257,6 +257,7 @@ void App::sophiaMemoryTick(float dt)
     SophiaMind& m = g.mind;
     sophiaTakeDown();
     sophiaEmbedTick(dt);
+    const bool talk = m.calm.step(dt, g.herTurn(), g.talk.open);
     bool ready = false, ok = false;
     std::string text;
     {
@@ -264,8 +265,11 @@ void App::sophiaMemoryTick(float dt)
         ready = std::exchange(m.memoryReady, false);
         ok = m.memoryOk;
         text.swap(m.memoryText);
-        if (m.memoryBusy)
+        if (m.memoryBusy) {
+            if (talk && !g.scripted)
+                ++m.memoryGen; // the model is his again: the lines stay, for later
             return;
+        }
     }
     if (ready && ok)
         sophiaRemember(text);
@@ -273,9 +277,10 @@ void App::sophiaMemoryTick(float dt)
         m.memoryIn = kMemoryAgain;
     m.memoryIn = std::max(0.f, m.memoryIn - dt);
     const auto& unread = g.state.sophiaUnread;
-    const bool rests = !g.talk.open && !g.herTurn();
-    const bool full = unread.size() >= kUnreadLines - 4 && !g.herTurn() && g.talk.quiet > 2.f;
-    if (m.memoryIn > 0.f || !(rests || full) ||
+    const bool full = unread.size() >= kUnreadLines - 4;
+    // (a check brings its own facts and waits for nothing)
+    const bool now = g.scripted ? !g.herTurn() && (!g.talk.open || (full && g.talk.quiet > 2.f)) : m.calm.due(full);
+    if (m.memoryIn > 0.f || !now ||
         std::none_of(unread.begin(), unread.end(), [](const auto& l) { return l.first == "You"; }))
         return;
     sophiaMemorySummarise();
