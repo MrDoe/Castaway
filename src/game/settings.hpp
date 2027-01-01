@@ -104,6 +104,9 @@ struct Settings {
     // reasoning, otherwise "low"/"medium"/"high" (reasoning effort; for the
     // OpenCode provider, the model variant of that name).
     std::string llmThinking = "off";
+    // The decision model that picks what she brings up, on the server at
+    // llmUrl; "" = none (she then chooses by fixed rules).
+    std::string decisionModel = "Clef-Flash";
     // Relevant-memories-only retrieval (Options -> Chat): her lasting facts
     // are embedded with `embedModel` on the chat endpoint and a prompt gets
     // the open/promised ones plus the few that fit the talk, instead of all

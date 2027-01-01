@@ -175,6 +175,7 @@ constexpr ConsoleHelp kConsoleHelp[] = {
     { "Pictures", "stroke SHARE", "hold the tool at this share of a blow, -1 lets go" },
     { "Pictures", "lap SHARE", "hold her at this share of the way onto his lap, -1 lets go" },
     { "Pictures", "straddle SHARE", "hold her beach-towel -> mounted blend, -1 lets go" },
+    { "Pictures", "sex SHARE", "hold the Ctrl+X sex phase (naked variant), -1 lets go" },
     { "Pictures", "stage SHARE", "hold a scene with her at this share of its time, -1 lets go" },
     { "Scripts", "wait SECONDS", "before the next command" },
     { "Scripts", "settle", "until the world has loaded" },
@@ -664,6 +665,11 @@ GameKeys App::gameScriptKeys(float dt)
         done = bool(is);
         if (!done)
             failure = "straddle needs a share of the way, or -1";
+    } else if (cmd == "sex") { // pins the Ctrl+X sex phase; below 0 lets go
+        is >> g.heldSex;
+        done = bool(is);
+        if (!done)
+            failure = "sex needs a share of the phase, or -1";
     } else if (cmd == "searched") { // so long he has been at the step shown first
         is >> g.goalWatch.seconds;
         done = bool(is);
@@ -1137,6 +1143,8 @@ GameKeys App::gameScriptKeys(float dt)
                                                                : gamePersonChoices(g.targetPerson))
                 if (const vf::game::InteractDef* it = g.data.interactable(c))
                     ok = ok && it->prompt != arg;
+        } else if (what == "sex") { // the Ctrl+X phase is up (and the naked variant with it)
+            ok = g.sexPhase > 0.5f && g.sexNaked && g.state.has("bed:naked");
         } else if (what == "bedkiss" || what == "nobedkiss") {
             ok = (g.bedKiss.t >= 0.f) == (what == "bedkiss");
         } else if (what == "close") { // a moment close with her is on: kiss, hug, arm

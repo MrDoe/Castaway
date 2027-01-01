@@ -156,6 +156,11 @@ void App::gameStageStart(vf::game::StageKind kind, const std::string& layerFile,
     g.straddleFor = 0.f;
     g.straddleHold = kind == vf::game::StageKind::Straddle;
     g.heldStraddle = -1.f;
+    g.sexWanted = false;
+    g.sexPhase = 0.f;
+    g.sexTime = 0.f;
+    g.heldSex = -1.f;
+    g.sexNaked = false;
     g.shot = {};
     g.herArms = false; // (her own coming sets it, after this)
     if (kind == vf::game::StageKind::Straddle) {

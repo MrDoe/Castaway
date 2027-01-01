@@ -174,6 +174,7 @@ std::string Settings::toJson() const
     root.set("llmUrl", Json::makeString(llmUrl));
     root.set("llmKey", Json::makeString(llmKey));
     root.set("llmThinking", Json::makeString(llmThinking));
+    root.set("decisionModel", Json::makeString(decisionModel));
     root.set("memoryEmbeddings", Json::makeBool(memoryEmbeddings));
     root.set("embedModel", Json::makeString(embedModel));
     root.set("ttsProvider", Json::makeString(ttsProvider));
@@ -231,6 +232,8 @@ bool Settings::fromJson(const std::string& text)
         if (t == "auto" || t == "off" || t == "low" || t == "medium" || t == "high")
             llmThinking = t;
     }
+    if (const Json* v = root.find("decisionModel"))
+        decisionModel = v->str(); // ("" switches it off)
     if (const Json* v = root.find("memoryEmbeddings"))
         memoryEmbeddings = v->boolean(memoryEmbeddings);
     if (const Json* v = root.find("embedModel")) {

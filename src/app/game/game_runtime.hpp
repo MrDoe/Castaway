@@ -777,7 +777,7 @@ struct GameRuntime {
     // input edges
     bool prevUse = false, prevDig = false, prevTorch = false, prevPause = false;
     bool prevDrink = false, prevMeal = false, prevBag = false, prevBook = false;
-    bool prevCall = false, prevTalk = false;
+    bool prevCall = false, prevTalk = false, prevSex = false;
     vf::game::ToolButton toolButton;
     int prevSlot = 0;
     int prevPadWheel = 0; // a bumper changes the tool once per press
@@ -852,6 +852,13 @@ struct GameRuntime {
     bool straddleHold = false;       // E, movement or patience releases it
     float heldStraddle = -1.f;       // a script pins her blend for captures
     float straddleSunGoal = 0.f;     // her towel cycle to restore afterwards
+    // Ctrl+X, hidden: once mounted she goes on from the kiss. sexPhase eases
+    // 0..1 (pose rock + variant flip at 0.5); sexWanted is the chord's toggle.
+    float sexPhase = 0.f;
+    bool sexWanted = false;
+    float sexTime = 0.f;             // s spent in the phase (rock clock)
+    bool sexNaked = false;           // the bed:naked variant is on her now
+    float heldSex = -1.f;            // a script pins the phase for captures
     vf::game::BedKiss bedKiss; // K in the loft bed
     bool prevKiss = false;
     bool herArms = false; // she came for this kiss or hug: her arms go round him
@@ -891,6 +898,8 @@ struct GameRuntime {
     std::string sophiaSteerHash;
     float sophiaSteerAge = 1e9f; // seconds since the last completed query
     bool sophiaSteerBusy = false;
+    bool sophiaSteerFailed = false; // no answer last time: leave the server be for a while
+    std::string sophiaSteerServer;  // the address, model and key the client was made for
     glm::vec3 stagingFromPos { 0.f };
     float stagingFromYaw = 0.f, stagingFromPitch = 0.f;
     std::string stagingLayerFile; // her micro layer file (the face follows it)

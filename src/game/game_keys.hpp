@@ -10,6 +10,7 @@ struct GameKeys {
     bool run = false, jump = false, dive = false;
     bool use = false, dig = false, torch = false, pause = false, drink = false, meal = false;
     bool call = false; // call Sophia over (the data's come order)
+    bool sex = false;  // Ctrl+X: the hidden beach scene (see game_update.cpp)
     bool talk = false; // a line to say to her on the way
     bool arrowUp = false, arrowDown = false; // his legs while he types it
     bool kiss = false; // K: kiss her, lying beside her in the loft bed

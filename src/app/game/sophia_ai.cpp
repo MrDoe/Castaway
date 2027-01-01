@@ -233,11 +233,14 @@ void App::sophiaSteerKick()
     if (const char* e = getenv("VF_SOPHIA_AI"))
         if (e[0] == '0')
             return;
+    const std::string model = g.settings.decisionModel;
+    if (model.empty())
+        return;
     const std::string state = sophiaSteerState(true);
     const std::string hash = fnvHex(state);
     {
         std::lock_guard<std::mutex> lk(g.sophiaSteerMtx);
-        if (g.sophiaSteerBusy)
+        if (g.sophiaSteerBusy || (g.sophiaSteerFailed && g.sophiaSteerAge < 300.f))
             return;
         if (hash == g.sophiaSteerHash && g.sophiaSteerAge < 30.f)
             return;
@@ -246,15 +249,24 @@ void App::sophiaSteerKick()
     }
     if (g.sophiaSteerThread.joinable())
         g.sophiaSteerThread.join();
-    if (!g.sophiaClient) {
-        const char* url = getenv("VF_CLEF_URL");
-        g.sophiaClient = std::make_shared<vf::ai::OllamaClient>(
-            url && *url ? url : "http://127.0.0.1:8080", "Clef-Flash", 2500);
-    }
+    // the chat's own server (its address without the "/v1"), unless the environment says other
+    const char* env = getenv("VF_CLEF_URL");
+    std::string url = env && *env ? env : g.settings.llmUrl;
+    while (!url.empty() && url.back() == '/')
+        url.pop_back();
+    if (url.ends_with("/v1"))
+        url.resize(url.size() - 3);
     const char* key = getenv("VF_CLEF_KEY");
-    g.sophiaClient->setBearer(key && *key ? key : vf::ai::llmKey(g.settings.llmKey));
+    const std::string bearer = key && *key ? key : vf::ai::llmKey(g.settings.llmKey);
+    const std::string server = url + "\n" + model + "\n" + bearer;
+    if (!g.sophiaClient || g.sophiaSteerServer != server) {
+        // (a model not yet loaded takes some seconds; nobody waits on this thread)
+        g.sophiaClient = std::make_shared<vf::ai::OllamaClient>(url, model, 15000);
+        g.sophiaClient->setBearer(bearer);
+        g.sophiaSteerServer = server;
+    }
     vf::ai::OllamaClient* client = g.sophiaClient.get();
-    std::string body = "{\"model\":\"Clef-Flash\",\"state\":\"" + vf::ai::escapeJsonString(state) +
+    std::string body = "{\"model\":\"" + vf::ai::escapeJsonString(model) + "\",\"state\":\"" + vf::ai::escapeJsonString(state) +
                        "\",\"questions\":{\"topic\":{\"type\":\"choice\","
                        "\"instructions\":\"Which topic should Sophia bring up with "
                        "the player right now?\",\"criteria\":{";
@@ -318,6 +330,7 @@ void App::sophiaSteerKick()
             spdlog::warn("game: sophia steering unavailable ({}) - deterministic fallback",
                          err);
         }
+        gg.sophiaSteerFailed = !ok;
         gg.sophiaSteerBusy = false;
         gg.sophiaSteerAge = 0.f;
     });

@@ -378,6 +378,7 @@ GameKeys App::gamePollKeys()
     k.drink = down(GLFW_KEY_Q);
     k.meal = down(GLFW_KEY_F);
     k.call = down(GLFW_KEY_V); // call Sophia over
+    k.sex = (down(GLFW_KEY_LEFT_CONTROL) || down(GLFW_KEY_RIGHT_CONTROL)) && down(GLFW_KEY_X);
     k.talk = down(GLFW_KEY_T);
     k.kiss = down(GLFW_KEY_K);
     k.arrowUp = down(GLFW_KEY_UP);
@@ -1316,6 +1317,8 @@ void App::updateGame(float dt)
     if (keys.kiss && !g.prevKiss && g.staging && g.stagingKind == vf::game::StageKind::Bed && !g.console)
         g.bedKiss.ask();
     g.prevKiss = keys.kiss;
+    const bool sexEdge = keys.sex && !g.prevSex;
+    g.prevSex = keys.sex;
     g.talkKeyHeld = g.talkKeyHeld && keys.talk;
     if (g.talkLine && (g.screen != GameScreen::Playing || g.console || (g.staging && !g.armHold)))
         gameTalkLineClose();
@@ -1352,6 +1355,22 @@ void App::updateGame(float dt)
     g.prevTorch = keys.torch;
     g.prevPause = keys.pause;
     g.prevFullscreen = keys.fullscreen;
+    // Ctrl+X, hidden: on the beach towels it starts the straddle with the
+    // sex phase wanted; mounted, it toggles the phase. Nowhere else (and
+    // never while typing: whileTyping dropped the chord) does anything.
+    if (sexEdge && g.screen == GameScreen::Playing && !g.chatting && !g.talkLine && !g.console) {
+        if (!g.staging && gameLies() && g.lieAt >= vf::game::LieAt::kBack - 0.01f &&
+            sophiaSunning() && sophiaNear(3.f) && g.state.has("sophia:bikini") &&
+            g.state.has("love:inlove")) {
+            gameStageStart(vf::game::StageKind::Straddle, m_sophiaFile, m_sophiaMicro);
+            if (g.staging)
+                g.sexWanted = true;
+        } else if (g.staging && g.stagingKind == vf::game::StageKind::Straddle &&
+                   g.straddle > 0.99f) {
+            g.sexWanted = !g.sexWanted;
+            spdlog::info("game: sex phase {}", g.sexWanted ? "wanted" : "let go");
+        }
+    }
     // During the kiss staging the player stands still and the camera is
     // scripted: no walking, no stick look (the mouse look is gated below).
     // The beach straddle is released the same way: E, setting off, or jumping.
@@ -1564,7 +1583,17 @@ void App::updateGame(float dt)
                     g.straddle = std::clamp(g.heldStraddle, 0.f, 1.f);
                 else
                     g.straddle = std::clamp(g.straddle + (g.straddleHold ? dt / 2.2f : -dt / 2.0f), 0.f, 1.f);
-                if (g.straddleHold && g.heldStraddle < 0.f && g.straddleFor > 14.f) {
+                // The sex phase eases in once mounted and out with the mount;
+                // a script pins it (heldSex). She keeps her bikini.
+                if (g.heldSex >= 0.f)
+                    g.sexPhase = std::clamp(g.heldSex, 0.f, 1.f);
+                else
+                    g.sexPhase = std::clamp(g.sexPhase + ((g.sexWanted && g.straddle > 0.99f) ? dt / 3.f : -dt / 2.f),
+                                            0.f, 1.f);
+                if (g.sexPhase > 0.01f)
+                    g.sexTime += dt;
+                if (g.straddleHold && g.heldStraddle < 0.f &&
+                    g.straddleFor > (g.sexPhase > 0.5f ? 45.f : 14.f)) {
                     g.straddleHold = false;
                     gameMessage("She climbs off you again.");
                 }
@@ -1685,11 +1714,23 @@ void App::updateGame(float dt)
                     gameBedAfter();
                 }
                 if (straddling) {
+                    const bool hadSex = g.sexNaked || g.sexPhase > 0.5f;
                     g.mind.sunGoal = g.straddleSunGoal;
                     g.straddleHold = false;
                     g.straddle = 0.f;
                     g.straddleFor = 0.f;
                     g.heldStraddle = -1.f;
+                    g.sexWanted = false;
+                    g.sexPhase = 0.f;
+                    g.sexTime = 0.f;
+                    g.heldSex = -1.f;
+                    if (g.sexNaked) { // the phase may have been pinned up at the end
+                        g.sexNaked = false;
+                        g.state.flags.erase("bed:naked");
+                        g.state.flags.insert("sophia:bikini");
+                    }
+                    if (hadSex)
+                        g.state.flags.insert("done:sophia_sex");
                     if (found)
                         m_microBehaviours[k].followGround = false; // still on her towel; stage 7 resumes walking
                 }

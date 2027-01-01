@@ -658,6 +658,15 @@ void App::sophiaStraddle(Behaviour& b, float dt)
     const glm::vec3 baseHips = b.toWorld(hipsOf(b));
     const glm::mat3 baseRot = b.rot;
     const float lean = std::clamp(g.shot.lean, 0.f, 1.f);
+    // The sex phase: a rock on top of the mount (2.4 s period), eased by
+    // sexPhase so it grows out of the kiss and dies back into it. The chest
+    // counter-rocks with a lag, so the upper body jiggles after the hips;
+    // a slow breath sway rides on top, always on, deeper in the phase.
+    const float sex = std::clamp(g.sexPhase, 0.f, 1.f) * share;
+    const float rockT = g.sexTime * 6.28318531f / 2.4f;
+    const float rock = std::sin(rockT) * sex;
+    const float jiggle = std::sin(rockT - 0.7f) * sex; // lagged behind the hips
+    const float breath = std::sin(g.sexTime * 6.28318531f / 4.6f) * (0.4f + 0.6f * sex) * share;
     std::vector<glm::mat3> from(n), to(n), local(n), rot;
     std::vector<glm::vec3> xform;
     for (size_t k = 0; k < n; ++k) {
@@ -671,17 +680,17 @@ void App::sophiaStraddle(Behaviour& b, float dt)
         const bool left = nm.ends_with("_l");
         const float side = left ? 1.f : -1.f;
         if (nm == "spine")
-            set(k, { 10.f + 30.f * lean, 0.f, 0.f });
+            set(k, { 10.f + 30.f * lean + 2.f * jiggle, 0.f, 0.f });
         else if (nm == "chest")
-            set(k, { 8.f + 24.f * lean, 0.f, 0.f });
+            set(k, { 8.f + 24.f * lean - 7.f * jiggle + 1.5f * breath, 0.f, 0.f });
         else if (nm == "neck")
-            set(k, { 2.f - 12.f * lean, 0.f, 0.f });
+            set(k, { 2.f - 12.f * lean + 3.f * jiggle, 0.f, 0.f });
         else if (nm == "head")
-            set(k, { -14.f * lean, 0.f, 0.f });
+            set(k, { -14.f * lean + 2.f * jiggle, 0.f, 0.f });
         else if (nm.starts_with("thigh"))
-            set(k, { -105.f - 10.f * lean, 0.f, side * 16.f });
+            set(k, { -105.f - 10.f * lean + 6.f * rock, 0.f, side * (16.f + 5.f * sex) });
         else if (nm.starts_with("shin"))
-            set(k, { (115.f + 10.f * lean) *
+            set(k, { (115.f + 10.f * lean - 6.f * rock) *
                       (b.rig.bones[k].role == vf::voxel::BoneRole::Knee ? 0.5f : 1.f), 0.f, 0.f });
         else if (nm.starts_with("foot"))
             set(k, { 15.f, 0.f, 0.f });
@@ -698,7 +707,12 @@ void App::sophiaStraddle(Behaviour& b, float dt)
     b.boneXform = xform;
 
     const glm::vec3 towardHead(-place.feet.x, 0.f, -place.feet.y);
-    const glm::vec3 targetHips = h.hips + glm::vec3(0.f, 0.22f, 0.f) + 0.04f * towardHead;
+    // In the sex phase she settles 6 cm closer over him, and the rock moves
+    // her hips along his body instead of through the towel, with a small
+    // vertical ride on top of it.
+    glm::vec3 targetHips = h.hips + glm::vec3(0.f, 0.22f - 0.06f * sex, 0.f) + 0.04f * towardHead;
+    targetHips += towardHead * (0.05f * rock);
+    targetHips.y += 0.02f * rock + 0.004f * breath;
     const float targetYaw = yawOf(-place.feet);
     const glm::mat3 targetRot(
         glm::vec3(std::cos(targetYaw), 0.f, -std::sin(targetYaw)),
@@ -718,8 +732,8 @@ void App::sophiaStraddle(Behaviour& b, float dt)
     static const bool trace = std::getenv("VF_TRACE_STRADDLE") != nullptr;
     if (trace && m_frameIdx % 20 == 0) {
         const glm::vec3 at = b.toWorld(hipsOf(b));
-        spdlog::info("straddle: share {:.2f} lean {:.2f} hips {:.3f} {:.3f} {:.3f} target {:.3f} {:.3f} {:.3f}",
-                     double(share), double(lean), double(at.x), double(at.y), double(at.z),
+        spdlog::info("straddle: share {:.2f} lean {:.2f} sex {:.2f} hips {:.3f} {:.3f} {:.3f} target {:.3f} {:.3f} {:.3f}",
+                     double(share), double(lean), double(sex), double(at.x), double(at.y), double(at.z),
                      double(targetHips.x), double(targetHips.y), double(targetHips.z));
     }
 }

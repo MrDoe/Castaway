@@ -1550,6 +1550,25 @@ void App::drawGameOptions()
         if (llmModels.empty())
             ImGui::TextWrapped("No models found: %s.",
                                llmModelsErr.empty() ? "the server offers none" : llmModelsErr.c_str());
+        if (!useOpencode) { // (it is asked on the endpoint above)
+            ImGui::TextUnformatted("Decision model");
+            ImGui::SetNextItemWidth(-1.f);
+            if (ImGui::BeginCombo("##decision-model", g.settings.decisionModel.empty()
+                                                          ? "Off"
+                                                          : g.settings.decisionModel.c_str())) {
+                const auto choose = [&](const std::string& id, const char* label) {
+                    if (ImGui::Selectable(label, id == g.settings.decisionModel)) {
+                        g.settings.decisionModel = id;
+                        vf::game::saveSettings(g.settingsFile, g.settings);
+                        g.audio.play("click");
+                    }
+                };
+                choose("", "Off");
+                for (const std::string& m : llmModels)
+                    choose(m, m.c_str());
+                ImGui::EndCombo();
+            }
+        }
         ImGui::TextUnformatted("Thinking");
         ImGui::SetNextItemWidth(-1.f);
         {
