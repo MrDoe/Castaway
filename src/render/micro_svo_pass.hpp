@@ -364,6 +364,9 @@ private:
     bool m_hairEdgeDue = false;   // record() drew a hair shell this frame
     int m_hairEdgeWorld = -1;     // the shell among them whose wearer lies (-1: none)
     int m_hairEdgeRect[4] {};     // the meshes' rectangle, for what is drawn over them
+    int m_hairRect[4] {};         // ... of it, round the figures with a hair shell only
+    static constexpr uint32_t kHairTiles = 1u << 18; // hair_edge.comp's: which blocks hold hair
+    Ssbo m_hairTiles;
     Image3D m_ownShadow {};
     Ssbo m_glbVertsBuf, m_glbIndexBuf;
     struct GlbWorld {

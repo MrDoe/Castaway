@@ -27,6 +27,12 @@ layout(set = 0, binding = 41, rgba16f) uniform readonly highp image2D uSnap;
 layout(std430, set = 0, binding = 15) readonly buffer FaceTable { vec4 uFace[]; };
 const int kFaceRows = 16; // MicroSvoPass::kFaceRows
 
+// one word a workgroup: does its 8x8 pixels hold any hair (written by the first run, pc.b.w = 1)
+layout(std430, set = 0, binding = 43) buffer HairTiles { uint uHairTile[]; };
+const uint kHairTiles = 1u << 18; // MicroSvoPass::kHairTiles
+const int kHairNear = 6; // tiles: babyHairs looks 48 px far, further than anything else here
+shared uint sAny;
+
 layout(local_size_x = 8, local_size_y = 8) in;
 
 // THE FREE HAIRS of one who lies (pc.b.z = her world, -1: nobody does). Curves in her head's
@@ -272,13 +278,38 @@ void main()
 {
     gExt = imageSize(uOutHdr);
     const ivec2 pix = ivec2(gl_GlobalInvocationID.xy) + ivec2(pc.b.xy);
+    const uvec2 tiles = gl_NumWorkGroups.xy;
+    const bool fits = tiles.x * tiles.y <= kHairTiles;
+    const uint tile = gl_WorkGroupID.y * tiles.x + gl_WorkGroupID.x;
+    if (gl_LocalInvocationIndex == 0u)
+        sAny = 0u;
+    barrier();
+    if (pc.b.w > 0.5) { // the first run: only note the hair
+        if (all(lessThan(pix, gExt)) && snap(pix).a > 1.5)
+            atomicOr(sAny, 1u);
+        barrier();
+        if (gl_LocalInvocationIndex == 0u && fits)
+            uHairTile[tile] = sAny;
+        return;
+    }
+    // Only hair, and what has hair within reach, is changed below: everywhere else the search
+    // for an edge found nothing, at most of the price of finding one.
+    const int span = 2 * kHairNear + 1;
+    for (int k = int(gl_LocalInvocationIndex); k < span * span; k += 64) {
+        const ivec2 t = ivec2(gl_WorkGroupID.xy) + ivec2(k % span, k / span) - kHairNear;
+        if (!fits)
+            atomicOr(sAny, 1u);
+        else if (all(greaterThanEqual(t, ivec2(0))) && all(lessThan(t, ivec2(tiles))))
+            atomicOr(sAny, uHairTile[uint(t.y) * tiles.x + uint(t.x)]);
+    }
+    barrier();
     const int lying = int(pc.b.z);
     if (lying >= 0)
         poseFreeHairs(lying);
     if (any(greaterThanEqual(pix, gExt)))
         return;
     const vec4 orig = snap(pix);
-    vec3 col = edge(pix, orig);
+    vec3 col = sAny != 0u ? edge(pix, orig) : orig.rgb;
     if (lying >= 0) {
         if (sNearCount > 0u)
             // (these loose hairs go down with the light as she does: glb_mesh.frag's lieLight)

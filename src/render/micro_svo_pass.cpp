@@ -1124,7 +1124,7 @@ bool MicroSvoPass::init(const Context& ctx)
     const VkShaderStageFlags gfx = VkShaderStageFlags(
         VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT |
         VK_SHADER_STAGE_FRAGMENT_BIT);
-    VkDescriptorSetLayoutBinding b[27] = {};
+    VkDescriptorSetLayoutBinding b[28] = {};
     int n = 0;
     // 1-6: the micro worlds' own six pools (separate from the world's SVO set).
     for (uint32_t i = 1; i < 7; ++i)
@@ -1172,6 +1172,8 @@ bool MicroSvoPass::init(const Context& ctx)
     b[n++] = { 42, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, gfx, nullptr };
     // 46: the sun map (sun_map.glsl)
     b[n++] = { 46, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, gfx, nullptr };
+    // 43: the blocks of the picture that hold hair (hair_edge.comp)
+    b[n++] = { 43, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, gfx, nullptr };
 
     VkDescriptorSetLayoutCreateInfo li { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     li.bindingCount = n;
@@ -1557,7 +1559,7 @@ bool MicroSvoPass::init(const Context& ctx)
     // STORAGE_BUFFER 1-7 + 10 + 11 + 25 (10), UNIFORM_BUFFER 23 (2 sized),
     // COMBINED_IMAGE_SAMPLER 22/26 (2).
     VkDescriptorPoolSize sizes[4] = { { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 7 },
-                                       { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 14 },
+                                       { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 15 },
                                        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 },
                                        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 } };
     VkDescriptorPoolCreateInfo pi { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
@@ -1635,6 +1637,16 @@ bool MicroSvoPass::init(const Context& ctx)
                                1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &htInfo,
                                nullptr };
     vkUpdateDescriptorSets(dev, 1, &wht, 0, nullptr);
+
+    {
+        const std::vector<uint32_t> zero(kHairTiles, 0u);
+        if (!uploadSsbo(m_hairTiles, zero.data(), zero.size() * sizeof(uint32_t)))
+            return false;
+    }
+    VkDescriptorBufferInfo tileInfo { m_hairTiles.buf, 0, VK_WHOLE_SIZE };
+    VkWriteDescriptorSet wtile { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 43, 0,
+                                 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &tileInfo, nullptr };
+    vkUpdateDescriptorSets(dev, 1, &wtile, 0, nullptr);
 
     // Binding 11 must be WRITTEN even when no layer uses a mesh: an unwritten
     // binding in a declared layout is what silently invalidates the whole set
@@ -2096,6 +2108,9 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
     // dispatch wastes ~95% of its threads on empty sky for a small vase).
     int rectMinX = (int)push.a.z, rectMinY = (int)push.a.w;
     int rectMaxX = 0, rectMaxY = 0;
+    // The same round the figures with a hair shell alone: the edge pass searches every
+    // pixel of its rectangle, and a goat across the picture made that nearly all of it.
+    int hairBox[4] = { int(push.a.z), int(push.a.w), 0, 0 };
     bool anyVisible = false;
     // the mesh worlds in view, each with the level it is drawn at
     struct MeshDraw {
@@ -2182,9 +2197,11 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
             // decided below: the pass runs only if some micro world is within
             // the horizon below, and draws inside the rectangle of those worlds.
             const bool inView = ballInView(c, radius);
+            bool hasHair = false;
             for (const GlbWorld& g : m_glbWorlds)
                 if (inView && g.world == uint32_t(i) && g.worn()) {
                     glbDraws.push_back(lookOf(g));
+                    hasHair = hasHair || glbDraws.back().hasShell || (mirrored && glbDraws.back().unseenShell);
                     glbSpheres.push_back({ c, radius, r.bones[0] > 0.5f });
                 }
             if (inView && size_t(i) < m_meshWorlds.size() &&
@@ -2226,6 +2243,12 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
                 rectMinY = std::min(rectMinY, sy - 16);
                 rectMaxX = std::max(rectMaxX, sx + 16);
                 rectMaxY = std::max(rectMaxY, sy + 16);
+                if (hasHair) {
+                    hairBox[0] = std::min(hairBox[0], sx - 16);
+                    hairBox[1] = std::min(hairBox[1], sy - 16);
+                    hairBox[2] = std::max(hairBox[2], sx + 16);
+                    hairBox[3] = std::max(hairBox[3], sy + 16);
+                }
             }
         }
         if (!anyVisible)
@@ -2645,6 +2668,10 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
         m_hairEdgeRect[1] = rectMinY;
         m_hairEdgeRect[2] = rectMaxX;
         m_hairEdgeRect[3] = rectMaxY;
+        m_hairRect[0] = std::max(hairBox[0], rectMinX);
+        m_hairRect[1] = std::max(hairBox[1], rectMinY);
+        m_hairRect[2] = std::min(hairBox[2], rectMaxX);
+        m_hairRect[3] = std::min(hairBox[3], rectMaxY);
         m_smokeDue.clear();
         m_smokeDepth = meshDepth.view;
         for (const GlbWorld& fire : glbDraws)
@@ -2764,11 +2791,11 @@ void MicroSvoPass::recordHairEdge(VkCommandBuffer cmd, const RaymarchPush& push)
     // picture, made here into the snapshot image (binding 41), which the
     // meshes no longer need by now.
     static const bool hairEdgeOff = std::getenv("VF_NO_HAIR_EDGE") != nullptr;
-    const int rectMinX = m_hairEdgeRect[0], rectMinY = m_hairEdgeRect[1];
-    const int rectMaxX = m_hairEdgeRect[2], rectMaxY = m_hairEdgeRect[3];
+    const int rectMinX = m_hairRect[0], rectMinY = m_hairRect[1];
+    const int rectMaxX = m_hairRect[2], rectMaxY = m_hairRect[3];
     if (m_hairEdgePipeline && !hairEdgeOff && m_hdrImage != VK_NULL_HANDLE &&
         m_meshScene.img && m_meshSceneExtent.width == uint32_t(push.a.z) &&
-        m_meshSceneExtent.height == uint32_t(push.a.w) && rectMaxX > rectMinX) {
+        m_meshSceneExtent.height == uint32_t(push.a.w) && rectMaxX > rectMinX && rectMaxY > rectMinY) {
         const int reach = 40; // hair_edge.comp: the strands' reach and the blur, in pixels
         const int x0 = std::max(rectMinX - reach, 0), y0 = std::max(rectMinY - reach, 0);
         const int x1 = std::min(rectMaxX + reach, int(push.a.z));
@@ -2805,17 +2832,17 @@ void MicroSvoPass::recordHairEdge(VkCommandBuffer cmd, const RaymarchPush& push)
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_hairEdgePipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_layout, 0, 1, &m_set,
                                 0, nullptr);
-        // two runs, both from the copy: across rows (upright edges, strands),
-        // then down columns (level edges); each takes the slants nearer its way
-        for (int run = 0; run < 1; ++run) { // (one run: each pixel looks both ways)
+        // two runs from the copy: one notes which blocks hold hair, the other draws
+        RaymarchPush hp = push;
+        hp.b.x = float(x0);
+        hp.b.y = float(y0);
+        hp.b.z = float(m_hairEdgeWorld);
+        for (int run = 0; run < 2; ++run) {
             if (run > 0)
                 barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                         VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-            RaymarchPush hp = push;
-            hp.b.x = float(x0);
-            hp.b.y = float(y0);
-            hp.b.z = float(m_hairEdgeWorld);
+            hp.b.w = run == 0 ? 1.f : 0.f;
             vkCmdPushConstants(cmd, m_layout, kSharedPushStages, 0, sizeof(hp), &hp);
             vkCmdDispatch(cmd, uint32_t(x1 - x0 + 7) / 8, uint32_t(y1 - y0 + 7) / 8, 1);
         }
@@ -2845,6 +2872,7 @@ void MicroSvoPass::destroy()
     destroySsbo(m_chunkInfo);
     destroySsbo(m_field);
     destroySsbo(m_meshVertsBuf);
+    destroySsbo(m_hairTiles);
     destroySsbo(m_meshIndexBuf);
     destroySsbo(m_glbVertsBuf);
     destroySsbo(m_glbIndexBuf);
