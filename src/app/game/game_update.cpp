@@ -379,6 +379,7 @@ GameKeys App::gamePollKeys()
     k.meal = down(GLFW_KEY_F);
     k.call = down(GLFW_KEY_V); // call Sophia over
     k.talk = down(GLFW_KEY_T);
+    k.kiss = down(GLFW_KEY_K);
     k.arrowUp = down(GLFW_KEY_UP);
     k.arrowDown = down(GLFW_KEY_DOWN);
     k.pause = down(GLFW_KEY_ESCAPE);
@@ -1165,6 +1166,7 @@ void App::gameUseBed()
         g.stagingKind = vf::game::StageKind::Bed;
         g.stagingLen = vf::game::stageSeconds(g.stagingKind);
         g.stagingT = g.stagingLen;
+        g.bedKiss = {};
         g.stagingFromPos = m_camera.pos;
         g.stagingFromYaw = m_camera.yaw;
         g.stagingFromPitch = m_camera.pitch;
@@ -1311,6 +1313,9 @@ void App::updateGame(float dt)
         keys = vf::game::whileTyping(keys);
     const bool talkEdge = keys.talk && !g.prevTalk;
     g.prevTalk = keys.talk;
+    if (keys.kiss && !g.prevKiss && g.staging && g.stagingKind == vf::game::StageKind::Bed && !g.console)
+        g.bedKiss.ask();
+    g.prevKiss = keys.kiss;
     g.talkKeyHeld = g.talkKeyHeld && keys.talk;
     if (g.talkLine && (g.screen != GameScreen::Playing || g.console || (g.staging && !g.armHold)))
         gameTalkLineClose();
@@ -1548,7 +1553,10 @@ void App::updateGame(float dt)
             // The kiss shot: her eyes measured every frame (she turns), the
             // camera eased to them and back by the pure pose helper. She is
             // spoken to each frame, so she turns this way and holds still.
-            g.stagingT -= dt;
+            // (kissing in bed, the scene stands still)
+            g.stagingT -= g.stagingKind == vf::game::StageKind::Bed
+                              ? g.bedKiss.step(dt, 1.f - g.stagingT / g.stagingLen)
+                              : dt;
             const bool straddling = g.stagingKind == vf::game::StageKind::Straddle;
             if (straddling) {
                 g.straddleFor += dt;
@@ -1657,6 +1665,8 @@ void App::updateGame(float dt)
                 g.shot = vf::game::kissShotPose(u, g.stagingFromPos, g.stagingFromYaw, g.stagingFromPitch, eyes,
                                                 sideBySide ? herWay : facing, g.stagingKind, up, sideBySide,
                                                 g.armHers, g.lap);
+                if (g.stagingKind == vf::game::StageKind::Bed && g.bedKiss.t >= 0.f)
+                    vf::game::bedKissShot(g.shot, g.bedKiss.t, eyes, up);
                 m_camera.pos = g.shot.pos;
                 m_camera.yaw = g.shot.yaw;
                 m_camera.pitch = g.shot.pitch;

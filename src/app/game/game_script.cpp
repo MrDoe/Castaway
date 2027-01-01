@@ -136,6 +136,7 @@ constexpr ConsoleHelp kConsoleHelp[] = {
     { "Things", "dig N", "N strokes of the tool" },
     { "Things", "tunnel X Y Z [SECONDS]", "he goes there and digs away what bars his way" },
     { "Things", "use", "the E key" },
+    { "Things", "kiss", "the K key (lying beside her in the loft bed)" },
     { "Things", "drink", "the drink key" },
     { "Things", "meal", "the eat key" },
     { "Things", "roast", "the cob over the fire is brown at once" },
@@ -512,6 +513,9 @@ GameKeys App::gameScriptKeys(float dt)
         } else {
             failure = "no such choice: " + arg;
         }
+    } else if (cmd == "kiss") {
+        keys.kiss = s.tick == 1;
+        done = s.tick >= 2;
     } else if (cmd == "use") {
         keys.use = s.tick == 1;
         done = s.tick >= 2;
@@ -1133,6 +1137,8 @@ GameKeys App::gameScriptKeys(float dt)
                                                                : gamePersonChoices(g.targetPerson))
                 if (const vf::game::InteractDef* it = g.data.interactable(c))
                     ok = ok && it->prompt != arg;
+        } else if (what == "bedkiss" || what == "nobedkiss") {
+            ok = (g.bedKiss.t >= 0.f) == (what == "bedkiss");
         } else if (what == "close") { // a moment close with her is on: kiss, hug, arm
             is >> arg;
             ok = g.staging && g.stagingKind == vf::game::stageKindOf(arg);

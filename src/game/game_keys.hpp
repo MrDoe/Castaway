@@ -12,6 +12,7 @@ struct GameKeys {
     bool call = false; // call Sophia over (the data's come order)
     bool talk = false; // a line to say to her on the way
     bool arrowUp = false, arrowDown = false; // his legs while he types it
+    bool kiss = false; // K: kiss her, lying beside her in the loft bed
     bool fullscreen = false;
     bool book = false;  // the mission book opens or closes
     bool console = false; // the test console (F1, ^) opens or closes

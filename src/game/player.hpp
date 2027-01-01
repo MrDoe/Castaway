@@ -411,7 +411,10 @@ inline void bedKissShot(KissShot& s, float t, const glm::vec3& eyes, const glm::
     if (k <= 0.f || dist < 1e-4f)
         return;
     const glm::vec3 mouth = eyes - glm::normalize(herUp + glm::vec3(0.f, 1e-4f, 0.f)) * 0.04f;
-    s.pos = glm::mix(s.pos, mouth + off / dist * 0.21f, k);
+    // (a little from above, over the pillow between them; nearer than this her
+    // nose filled the close lens)
+    const glm::vec3 from = glm::normalize(off / dist + glm::vec3(0.f, 0.3f, 0.f));
+    s.pos = glm::mix(s.pos, mouth + from * 0.305f, k);
     const glm::vec3 look = glm::normalize(glm::mix(eyes, mouth, k) - s.pos);
     s.yaw += std::remainder(std::atan2(look.z, look.x) - s.yaw, 6.28318531f) * k;
     s.pitch = glm::mix(s.pitch, std::asin(std::clamp(look.y, -1.f, 1.f)), k);
