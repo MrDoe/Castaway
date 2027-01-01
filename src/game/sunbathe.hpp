@@ -40,10 +40,10 @@ inline const std::array<LiePose, 5>& lieStances()
         s[2] = { .hips = 0.13f, .ahead = 0.f, .pitch = -14.f, .spine = 12.f, .chest = 8.f, .neck = 2.f, .head = 0.f,
                  .thighL = -112.f, .thighR = -96.f, .shinL = 92.f, .shinR = 58.f, .footL = 30.f, .footR = 14.f,
                  .splay = 5.f, .armX = 26.f, .armZ = 2.f, .foreX = -12.f };
-        s[3] = { .hips = 0.12f, .ahead = 0.f, .pitch = -74.f, .spine = 16.f, .chest = 12.f, .neck = 24.f, .head = 18.f,
+        s[3] = { .hips = 0.12f, .ahead = 0.f, .pitch = -74.f, .spine = 16.f, .chest = 12.f, .neck = 12.f, .head = 12.f,
                  .thighL = -59.f, .thighR = -15.f, .shinL = 86.f, .shinR = 4.f, .footL = 43.f, .footR = 28.f,
                  .splay = 3.f, .armX = 35.5f, .armZ = 6.f, .foreX = -40.f };
-        s[4] = { .hips = 0.115f, .ahead = 0.f, .pitch = -90.f, .spine = 0.f, .chest = 0.f, .neck = 16.f, .head = 12.f,
+        s[4] = { .hips = 0.115f, .ahead = 0.f, .pitch = -90.f, .spine = 0.f, .chest = 0.f, .neck = 4.f, .head = 4.f,
                  .thighL = -43.f, .thighR = 1.f, .shinL = 86.f, .shinR = 4.f, .footL = 43.f, .footR = 30.f,
                  .splay = 2.f, .armX = 10.f, .armZ = 2.f, .foreX = 27.f };
         return s;
