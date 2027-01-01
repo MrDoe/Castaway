@@ -264,8 +264,8 @@
     // the loft bedroom (tools/player_hands/bedroom_props.py): a double bed over the old one, the blanket
     // once it is made, the blanket over two lying in it, and the cupboard (cupboard.py) with the blanket inside
     { "id": "bed", "file": "micro/isle_bed.glb", "pos": [-6.66,  10.05,  -3.95] },
-    { "id": "bed_blanket", "file": "micro/isle_bed_blanket.glb", "pos": [-6.97,  10.41,  -3.95], "showWhen": "done:bed_made" },
-    { "id": "bed_cover", "file": "micro/isle_bed_cover.glb", "pos": [-6.94,  10.41,  -3.95], "showWhen": "bed:together" },
+    { "id": "bed_blanket", "file": "micro/isle_bed_blanket.glb", "pos": [-6.929, 10.337, -3.95], "showWhen": "done:bed_made", "hideWhen": "bed:together" },
+    { "id": "bed_cover", "file": "micro/isle_bed_cover.glb", "pos": [-6.926, 10.370, -3.956], "showWhen": "bed:together" },
     { "id": "cupboard", "file": "micro/isle_cupboard.glb", "pos": [-6.40, 10.05, -0.74] },
     { "id": "cupboard_door", "file": "micro/isle_cupboard_door.glb", "pos": [-6.40, 10.07, -0.985],
       "swing": -105, "hinge": [-6.13, 0.0, -0.96], "slideWhen": "done:cupboard" },
@@ -361,6 +361,7 @@
     // the fire pit's boulders, logs and spit, over the voxels of isle_campfire
     { "id": "campfire", "file": "micro/isle_campfire.glb", "pos": [-6.49, 0.567, -16.01] }
   ],
+  // Sophia's other textures: "bed:together" holds while she lies in the loft bed (in her underwear), under the cover.
   "variants": [
     { "layer": "sophia", "variant": "underwear", "when": "bed:together" },
     { "layer": "sophia", "variant": "bikini", "when": "sophia:bikini" }
