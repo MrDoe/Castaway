@@ -70,7 +70,6 @@ void HairSim::step(const std::vector<glm::vec3>& target, const HairForces& force
 
 void HairSim::substep(const std::vector<glm::vec3>& target, const HairForces& forces, const HairBody& body, float h)
 {
-    const glm::vec3 push = forces.gravityChange + forces.wind;
     const float kept = std::exp(-forces.friction * h);
     m_bend = 0.f;
     for (size_t k = 0; k + kHairPoints <= m_x.size(); k += kHairPoints) {
@@ -80,6 +79,9 @@ void HairSim::substep(const std::vector<glm::vec3>& target, const HairForces& fo
         glm::vec3 p[kHairPoints];
         p[0] = t[0]; // the root rides her head
         const glm::vec3 carried = (t[0] - x[0]) / h; // her head's own speed: the air drag is felt against it
+        // (the wind takes one lock a little before and more than the next)
+        const float flutter = 1.f + 0.5f * std::sin(5.3f * forces.time + 1.7f * float(k / kHairPoints));
+        const glm::vec3 push = forces.gravityChange + forces.wind * flutter;
         for (int i = 1; i < kHairPoints; ++i) {
             const glm::vec3 astray = t[i] - x[i]; // from where it was styled
             m_bend += 0.5f * forces.hold * glm::dot(astray, astray);
@@ -196,6 +198,34 @@ glm::uvec2 linked(std::vector<std::pair<float, int>>& near, float along)
 
 } // namespace
 
+static std::vector<glm::uvec2> linkHair(const HairBinding& bind, const std::vector<GlbGpuVertex>& verts)
+{
+    std::vector<glm::uvec2> links(verts.size(), glm::uvec2(0));
+    std::vector<std::pair<float, int>> near;
+    for (size_t i = 0; i < verts.size(); ++i) { // the nearest points of the nearest guides
+        if (!isHair(verts[i]))
+            continue;
+        near.clear();
+        float best = 1e30f, along = 0.f;
+        for (int g = 0; g < bind.guides(); ++g) {
+            float mine = 1e30f;
+            int at = 0;
+            for (int p = 0; p < kHairPoints; ++p) {
+                const glm::vec3 x = verts[i].pos - bind.rest[size_t(g * kHairPoints + p)];
+                const float d = glm::dot(x, x);
+                if (d < mine)
+                    mine = d, at = p;
+            }
+            near.emplace_back(mine, g);
+            if (mine < best)
+                best = mine, along = float(at) / float(kHairPoints - 1);
+        }
+        if (!near.empty())
+            links[i] = linked(near, along);
+    }
+    return links;
+}
+
 HairBinding bindHair(const std::vector<GlbGpuVertex>& verts, const std::vector<uint32_t>& indices, int maxGuides)
 {
     HairBinding out;
@@ -289,27 +319,18 @@ HairBinding bindHair(const std::vector<GlbGpuVertex>& verts, const std::vector<u
         for (uint32_t i : *st.verts)
             out.links[i] = { link.x | (uint32_t(std::lround(stripAlong(verts[i]) * 255.f)) << 24), link.y };
     }
-    for (uint32_t i = 0; i < verts.size(); ++i) { // the layer under them: the nearest points
-        if (!isHair(verts[i]) || isStrip(verts[i]))
-            continue;
-        near.clear();
-        float best = 1e30f, along = 0.f;
-        for (size_t g = 0; g < chosen.size(); ++g) {
-            float mine = 1e30f;
-            int at = 0;
-            for (int p = 0; p < kHairPoints; ++p) {
-                const glm::vec3 x = verts[i].pos - out.rest[g * kHairPoints + size_t(p)];
-                const float d = glm::dot(x, x);
-                if (d < mine)
-                    mine = d, at = p;
-            }
-            near.emplace_back(mine, int(g));
-            if (mine < best)
-                best = mine, along = float(at) / float(kHairPoints - 1);
-        }
-        out.links[i] = linked(near, along);
-    }
+    const std::vector<glm::uvec2> under = linkHair(out, verts); // the layer under them
+    for (size_t i = 0; i < verts.size(); ++i)
+        if (!isStrip(verts[i]))
+            out.links[i] = under[i];
     return out;
+}
+
+glm::vec3 hairWind(float headingDeg, float strength, float seconds)
+{
+    const float a = glm::radians(headingDeg);
+    const float gust = 0.9f + 0.4f * std::sin(0.9f * seconds) + 0.3f * std::sin(2.7f * seconds + 1.f);
+    return glm::vec3(std::cos(a), 0.f, std::sin(a)) * (6.f * strength * gust);
 }
 
 } // namespace vf::voxel

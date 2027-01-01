@@ -1,6 +1,6 @@
-// Her dry hair moved by simulated guide strands (voxel/hair_sim.hpp). An
-// experiment behind VF_HAIR_SIM=1; without it nothing here runs and the hair
-// is moved by the shader's own rules (micro_behaviours.cpp, glb_mesh.vert).
+// Her dry hair moved by simulated guide strands (voxel/hair_sim.hpp). On unless
+// the player switches "Moving hair" off (VF_HAIR_SIM=0/1 overrides); off, the
+// hair is moved by the shader's own rules (micro_behaviours.cpp, glb_mesh.vert).
 // The guides' groomed places ride her pose; the card is given only how far the
 // simulation has left them, so standing still she looks as she was made.
 #include "app/app.hpp"
@@ -18,10 +18,10 @@ namespace {
 
 constexpr int kGuides = 96;
 
-bool wanted()
+bool wanted(bool setting)
 {
-    const char* e = std::getenv("VF_HAIR_SIM");
-    return e && *e && *e != '0';
+    static const char* const e = std::getenv("VF_HAIR_SIM");
+    return e && *e ? *e != '0' : setting;
 }
 
 } // namespace
@@ -29,8 +29,6 @@ bool wanted()
 bool App::hairStrandsBind(size_t world, int look, const std::vector<vf::voxel::GlbGpuVertex>& verts,
                           const std::vector<uint32_t>& indices)
 {
-    if (!wanted())
-        return false;
     const auto start = std::chrono::steady_clock::now();
     vf::voxel::HairBinding bind = vf::voxel::bindHair(verts, indices, kGuides);
     if (!bind.guides())
@@ -53,7 +51,9 @@ void App::hairStrandsStep(vf::voxel::MicroBehaviour& b, float dt)
 {
     HairStrands& h = m_strands;
     const size_t world = size_t(h.world);
-    const bool on = m_microSvoPass.glbLook(world) == h.look;
+    // (only the dried look has strips; under water she is wet, and floats by
+    // the shader's own rule)
+    const bool on = wanted(m_game.settings.hairSim) && m_microSvoPass.glbLook(world) == h.look;
     m_microSvoPass.setHairFollowing(on);
     if (!on) {
         h.running = false;
@@ -93,11 +93,10 @@ void App::hairStrandsStep(vf::voxel::MicroBehaviour& b, float dt)
     const glm::vec3 groomed = head >= 0 ? b.toWorld(b.boneRot[size_t(head)] * down) - b.toWorld(glm::vec3(0.f)) : down;
     forces.gravityChange = vf::voxel::hairPush(glm::normalize(groomed));
     forces.hold = vf::voxel::hairHold(glm::normalize(groomed));
-    if (m_windStrength > 0.f) {
-        const float a = glm::radians(m_windHeadingDeg);
-        const float gust = 0.6f + 0.4f * std::sin(float(h.steps) * 0.05f);
-        forces.wind = glm::vec3(std::cos(a), 0.f, std::sin(a)) * (m_windStrength * 3.f * gust);
-    }
+    h.seconds += std::min(dt, 0.1f);
+    forces.time = h.seconds;
+    if (m_windStrength > 0.f)
+        forces.wind = vf::voxel::hairWind(m_windHeadingDeg, m_windStrength, h.seconds);
 
     // what the hair may not go into: rough capsules on her own bones (the
     // groom itself stays allowed wherever it already lies, hair_sim.cpp)

@@ -31,6 +31,7 @@ constexpr Switch kSwitches[] = {
     { "grass", &Settings::grass, 1 << 13 },
     { "grassShadows", &Settings::grassShadows, 1 << 14 },
     { "animalFur", &Settings::animalFur, 0 },
+    { "hairSim", &Settings::hairSim, 0 },
     { "motionBlur", &Settings::motionBlur, 0 },
     { "depthOfField", &Settings::depthOfField, 0 },
     { "temporalAA", &Settings::temporalAA, 0 },

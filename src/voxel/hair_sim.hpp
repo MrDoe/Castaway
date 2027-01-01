@@ -36,6 +36,7 @@ struct HairForces {
     glm::vec3 wind { 0.f };          // m/s^2
     float friction = 5.f;            // 1/s, the equation's R
     float hold = 0.f; // 1/s^2: pull back to the styled place (hairHold)
+    float time = 0.f;    // s, for the wind's flutter from lock to lock
 };
 
 // HairForces::gravityChange for hair whose groom was styled hanging along
@@ -75,4 +76,6 @@ struct HairBinding {
 };
 HairBinding bindHair(const std::vector<GlbGpuVertex>& verts, const std::vector<uint32_t>& indices, int maxGuides);
 
+// A gusting wind's push on the hair (a scenery's heading and strength).
+glm::vec3 hairWind(float headingDeg, float strength, float seconds);
 } // namespace vf::voxel

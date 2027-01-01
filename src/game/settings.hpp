@@ -74,6 +74,7 @@ struct Settings {
     bool grass = true;       // grass and leaf cards
     bool grassShadows = true;
     bool animalFur = true;   // the fur coats of the animals
+    bool hairSim = true;     // her dry hair moved by simulated strands (micro_hair.cpp)
     bool motionBlur = false;
     bool depthOfField = false;
     // Temporal anti-aliasing: sub-pixel jitter + history blend. Cleanest on

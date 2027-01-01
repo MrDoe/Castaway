@@ -1318,7 +1318,8 @@ void App::drawGameOptions()
                      Row { "temporalAA", "Smooth edges (TAA)" },
                      Row { "motionBlur", "Motion blur" },
                      Row { "depthOfField", "Depth of field" },
-                     Row { "animalFur", "Animal fur" } }) {
+                     Row { "animalFur", "Animal fur" },
+                     Row { "hairSim", "Moving hair" } }) {
                 ImGui::TableNextColumn();
                 check(row);
             }

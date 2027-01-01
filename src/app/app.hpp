@@ -505,8 +505,8 @@ private:
     glm::vec3 m_sophiaHairAcc { 0.f }, m_sophiaHairLag { 0.f }, m_sophiaHairVel { 0.f };
     float m_sophiaAfloat = 0.f; // under water: how far her hair floats, 0..1
     bool m_sophiaHeadSeen = false;
-    // Simulated guide strands for her dry hair (voxel/hair_sim.hpp), off unless
-    // VF_HAIR_SIM=1 (app/world/micro_hair.cpp).
+    // Simulated guide strands for her dry hair (voxel/hair_sim.hpp,
+    // app/world/micro_hair.cpp).
     struct HairStrands {
         int world = -1, look = 0; // the figure and the look that has strips
         vf::voxel::HairBinding bind;
@@ -517,6 +517,7 @@ private:
         bool running = false;
         double ms = 0.0, worstMs = 0.0;
         int steps = 0;
+        float seconds = 0.f;
     } m_strands;
     bool hairStrandsBind(size_t world, int look, const std::vector<vf::voxel::GlbGpuVertex>& verts,
                          const std::vector<uint32_t>& indices);
