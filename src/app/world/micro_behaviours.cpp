@@ -2484,6 +2484,8 @@ void App::updateMicroBehaviours(float dt)
             clearArms(0, int(i), b.boneRot, b.boneXform, m_game.bodyWorld, dt);
             if (m_game.active)
                 sophiaCobShow(b);
+            if (m_game.active && m_game.staging && m_game.herArms && int(i) == m_game.stagingBehaviour)
+                sophiaEmbrace(b);
             sophiaTraceTwitch(b, true, dt);
             sophiaFace(b, dt);
         }

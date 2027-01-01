@@ -340,6 +340,7 @@ private:
     void sophiaOnLap(vf::voxel::MicroBehaviour& b, float share, const glm::vec3& toHim, const glm::vec3& fwd);
     void sophiaStraddle(vf::voxel::MicroBehaviour& b, float dt); // beach towel -> over him -> back
     void sophiaHandsOnLap(vf::voxel::MicroBehaviour& b, float dt);
+    void sophiaEmbrace(vf::voxel::MicroBehaviour& b); // her arms round him, in a moment she came for
     // No arm goes through a body, one's own or the other's: the last word on every pose of
     // these two (who: 0 = Sophia, 1 = the player's body), `other` the world of the other or -1.
     void clearArms(int who, int world, std::vector<glm::mat3>& rot, std::vector<glm::vec3>& xform, int other, float dt);

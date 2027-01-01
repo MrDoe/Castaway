@@ -851,9 +851,9 @@
       "overChat": true,
       "repeat": true,
       "offer": ["done:sophia_talk"],
-      "needs": ["love:hug", "sophia:desperate"], // (love:hug: a heart, or her first despair after the wreck)
+      "needs": ["love:hug", "love:embrace"], // (a heart, or her first despair after the wreck; and despair or love)
       "missing": "She puts a hand on your chest, kindly, and keeps you there. 'Let's get to know each other first.'",
-      "missingEach": { "sophia:desperate": "'That's kind of you,' she says. 'But I'm all right just now.'" },
+      "missingEach": { "love:embrace": "'That's kind of you,' she says. 'But I'm all right just now.'" },
       "missingVoice": "sophia_know_first",
       "effects": [ { "stage": "hug" } ]
     },
@@ -1492,10 +1492,12 @@
       "inlove": {
         "moods": ["you are in love with him and it is easier to show it than to say it",
                   "what you want your life to look like afterwards, and whether he is in it",
-                  "how safe you feel with him on this island of all places"],
+                  "how safe you feel with him on this island of all places",
+                  "you want to be close to him: go to him and kiss him or hug him (action kiss or hug), if the moment feels right"],
         "seated": { "moods": ["you want to tell him you love him before the lamp is lit",
                               "how you want him to hold you tonight by the fire",
-                              "a future you have dared to picture with him"] }
+                              "a future you have dared to picture with him",
+                              "you would like to kiss him or be held by him now (action kiss or hug)"] }
       }
     } },
     // Her handbag went overboard with her. It lies at the east end of the north beach until she
@@ -1803,7 +1805,7 @@
       // her towel without the swim: only when he asks, at any hour; the same place, the same changing
       { "id": "lie_towel",
         "saidAs": ["Lie down on your towel.", "Get some sun on the beach.", "Leg dich auf dein Handtuch.", "Sonn dich ein bisschen am Strand."],
-        "needs": ["done:sophia_talk", "done:sophia_bag"], "hint": "lie down on your towel on the north beach, in your bikini, without a swim, when he asks you to",
+        "needs": ["done:sophia_talk", "done:sophia_bag"], "hint": "lie down on your towel on the north beach in your bikini, without a swim: when he asks you to, or when you want to lie in the sun (then do it, no swim first)",
         "phrases": ["on the towel", "on your towel", "on our towel", "sunbath", "lie in the sun", "auf das handtuch", "auf dein handtuch", "auf dem handtuch", "aufs handtuch", "auf die handt", "auf den handt", "auf unsere handt", "handtücher hin", "handtuch hin", "legen uns hier hin", "uns hier hinlegen", "sonnenbad"],
         "spot": [-12.9, -25.8], "face": [-13.6, -28.4],
         "dressItem": "towel", "dressShow": "towel_open",
@@ -1974,10 +1976,10 @@
         "why": ["'I want to look at the sea for a while. The jetty, if you need me.'"],
         "message": "@she_sits_jetty" },
       // moments close together: each has its hearts, the hug and the arm their moment as well
-      { "id": "kiss", "stage": "kiss", "hint": "kiss him, only when you truly love him and the moment is right; on the beach towel she climbs over him", "phrases": ["kiss", "küss"], "needs": ["done:sophia_talk", "love:inlove"],
+      { "id": "kiss", "stage": "kiss", "hint": "kiss him, only when you truly love him and the moment is right, when he asks or because you want to: you go to him and put your arms round his neck", "phrases": ["kiss", "küss"], "needs": ["done:sophia_talk", "love:inlove"],
         "refuse": { "love:inlove": "Not yet. You'll know when.", "hurt": "Not now. Not after what you said." }, "accept": "Come here, then." },
-      { "id": "hug", "stage": "hug", "hint": "let him hold you in his arms, only when you are desperate and need it", "phrases": ["hug you", "a hug", "hug me", "hug her", "hugs her", "hug sophia", "hold you", "hold her", "holds her", "embrace", "in my arms", "umarm", "in den arm nehmen", "nimmt sie in den arm"], "needs": ["done:sophia_talk", "love:hug", "sophia:desperate"],
-        "refuse": { "love:hug": "Let's get to know each other first.", "sophia:desperate": "That's kind of you. But I'm all right just now." }, "accept": "Yes. Just for a moment. Hold on to me." },
+      { "id": "hug", "stage": "hug", "hint": "hold each other: when you are desperate and need it, or, once you love him, whenever you feel like it, also of your own accord", "phrases": ["hug you", "a hug", "hug me", "hug her", "hugs her", "hug sophia", "hold you", "hold her", "holds her", "embrace", "in my arms", "umarm", "in den arm nehmen", "nimmt sie in den arm"], "needs": ["done:sophia_talk", "love:hug", "love:embrace"],
+        "refuse": { "love:hug": "Let's get to know each other first.", "love:embrace": "That's kind of you. But I'm all right just now." }, "accept": "Yes. Just for a moment. Hold on to me." },
       { "id": "lean_on_him",
         "saidAs": ["Lean on my shoulder.", "Lehn dich an mich."],
         "stage": "lean", "hint": "lean on his shoulder as you sit side by side on the log by the burning fire, when you feel close to him; his arm goes round you", "phrases": ["lean on me", "lean against me", "head on my shoulder", "lehn dich an", "kopf auf meine schulter"], "needs": ["done:sophia_talk", "love:close", "trust:high", "together:fire"],

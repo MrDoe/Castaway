@@ -652,8 +652,11 @@ void App::sophiaOrder(const std::string& id)
     if (isJob(a) && g.sophiaBrings())
         return;
     if (!a->stage.empty()) { // (he is with her: here and now, and she keeps her seat)
-        if (sophiaStageNow(*a, 1.8f))
+        const bool already = g.staging;
+        if (sophiaStageNow(*a, 1.8f)) {
+            g.herArms = g.herArms || (!already && (a->stage == "kiss" || a->stage == "hug"));
             return;
+        }
     }
     if (const std::string no = sophiaRefusal(*a); !no.empty() && m.swim != id) {
         spdlog::info("game: sophia would rather not '{}'", id);
@@ -1006,7 +1009,9 @@ bool App::sophiaMindSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt, bool
             rest(true);
         } else if (toHim < 1.8f || walk({ place.x, place.z }, 0.45f, false, place.y)) {
             face(him, true);
-            sophiaStageNow(*close, 3.f);
+            const bool already = g.staging;
+            if (sophiaStageNow(*close, 3.f) && !already)
+                g.herArms = close->stage == "kiss" || close->stage == "hug";
             rest(true);
         }
     } else if (const vf::game::SophActionDef* a = actionDef(g.data, m.order); isJob(a)) {
@@ -1839,8 +1844,9 @@ void App::sophiaMindTick(float dt)
     } else if (g.state.has("done:sophia_talk") && !moods.empty())
         system += " On your mind this time: " + moods[(m.seed >> 4) % moods.size()] + ".";
     if (together)
-        system += " You two are sitting side by side and have time: talk, start no work, "
-                  "stay where you are (action none).";
+        system += std::string(" You two are sitting side by side and have time: talk, start no work, "
+                              "stay where you are (action none") +
+                  (g.state.has("love:inlove") && !sophiaSore() ? ", or kiss or hug if you feel like it)." : ").");
     if (!m.said.empty()) {
         system += " Do not repeat what you already said:";
         for (const std::string& s : m.said)

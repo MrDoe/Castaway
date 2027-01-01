@@ -854,6 +854,7 @@ struct GameRuntime {
     float straddleSunGoal = 0.f;     // her towel cycle to restore afterwards
     vf::game::BedKiss bedKiss; // K in the loft bed
     bool prevKiss = false;
+    bool herArms = false; // she came for this kiss or hug: her arms go round him
     // A script's own camera (`camera`): pictures from a place and with a lens the
     // player does not have, to compare with a reference picture; no HUD in them.
     struct ShotCam {

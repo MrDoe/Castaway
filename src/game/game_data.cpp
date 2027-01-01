@@ -987,7 +987,7 @@ bool crossCheck(const GameData& d, std::string& err)
         flags.insert({ "love:warm", "love:close", "love:inlove",
                        "sophia_evening_ready", "care:firesit", "care:shared_meal" });
     if (!d.sophiaActions.empty()) // (kept up to date by the app every frame)
-        flags.insert({ "sophia:desperate", "love:hug", "together:fire", "trust:high",
+        flags.insert({ "sophia:desperate", "love:hug", "love:embrace", "together:fire", "trust:high",
                        "bed:together", // set by the app while she lies in the loft bed
                        "bed:naked", // ... and with him, while the two are in love
                        "bottle:hers", "sophia:asks_bottle", // who has the one bottle, and does she want it

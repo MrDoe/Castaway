@@ -100,6 +100,8 @@ void App::sophiaCloseTick()
     if (!desperate && g.state.has("done:sophia_talk"))
         g.state.flags.insert("sophia:calmed");
     hold("love:hug", g.state.has("love:warm") || !g.state.has("sophia:calmed"));
+    // (held when she is in despair, and any time once she loves him)
+    hold("love:embrace", desperate || g.state.has("love:inlove"));
 }
 
 float App::sophiaChatty() const
@@ -155,6 +157,7 @@ void App::gameStageStart(vf::game::StageKind kind, const std::string& layerFile,
     g.straddleHold = kind == vf::game::StageKind::Straddle;
     g.heldStraddle = -1.f;
     g.shot = {};
+    g.herArms = false; // (her own coming sets it, after this)
     if (kind == vf::game::StageKind::Straddle) {
         g.straddleSunGoal = g.mind.sunGoal;
         g.mind.sunGoal = 0.f; // freeze her towel cycle; the blend owns her pose
