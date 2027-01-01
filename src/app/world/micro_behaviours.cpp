@@ -445,15 +445,9 @@ void App::sophiaFace(vf::voxel::MicroBehaviour& b, float dt)
                                                  glm::transpose(b.boneRot[k]) * b.dirToLocal(glm::vec3(0.f, 1.f, 0.f)),
                                                  m_sophiaAfloat * m_sophiaAfloat * (3.f - 2.f * m_sophiaAfloat));
     } else if (sophiaSunning() && (m_game.mind.sunAt > 2.f || !m_game.active)) { // (in the sun itself, no lamp's soft light)
-        for (size_t k = 0; k < b.rig.bones.size() && k < b.boneRot.size() && k < b.boneXform.size(); ++k)
-            if (b.rig.bones[k].name == "head") {
-                const float share = std::clamp(m_game.mind.sunAt - 2.f, 0.f, 1.f);
-                const glm::vec3 joint = b.toWorld(b.boneRot[k] * b.rig.bones[k].a + b.boneXform[k]);
-                m_microSvoPass.setFaceHair(size_t(m_sophiaMicro), int(k),
-                                           glm::transpose(b.boneRot[k]) * b.dirToLocal(glm::vec3(0.f, -1.f, 0.f)) *
-                                               (m_game.active ? share * share * (3.f - 2.f * share) : 1.f),
-                                           joint.y - m_game.mind.sunFloor);
-            }
+        // On her back her hair stays as it was groomed, over her ears: spread out
+        // round her head it left them bare and broke into pieces on the towel.
+        m_microSvoPass.setFaceWind(size_t(m_sophiaMicro), glm::vec4(0.f));
     } else if (sophiaLying()) {
         // lying, her hair falls on to the pillow, as on to her towel in the sun
         constexpr float kPillow = 0.03f; // m from the middle of her head, on its side, down to it
