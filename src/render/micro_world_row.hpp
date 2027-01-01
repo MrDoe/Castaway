@@ -1,6 +1,8 @@
 #pragma once
 // One row of the micro worlds' table, as the shaders read it (micro_svo_pass.cpp
 // fills it, micro_sun_map.cpp reads it too).
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <glm/glm.hpp>
 #include "voxel/micro_rig.hpp"
@@ -104,6 +106,37 @@ inline glm::vec3 posedCentre(const MicroWorldRow& r)
     if (r.preview[3] > 0.5f)
         c += glm::vec3(r.preview[0], r.preview[1], r.preview[2]);
     return c;
+}
+
+
+using WorldBits = std::array<uint32_t, (kMicroMaxWorlds + 31) / 32>; // one bit a world
+
+// The worlds a short ray from anywhere on world `self` can meet.
+inline WorldBits worldsNear(const MicroWorldRow* rows, size_t count, size_t self, float reach)
+{
+    WorldBits bits {};
+    const auto half = [](const MicroWorldRow& r) {
+        return 0.5f * glm::length(glm::vec3(r.hi[0] - r.lo[0], r.hi[1] - r.lo[1], r.hi[2] - r.lo[2]));
+    };
+    // (the whole diagonal and a limb's swing: a posed figure leaves its rest box)
+    const glm::vec3 from = posedCentre(rows[self]);
+    const float far = 2.f * half(rows[self]) + 0.45f + reach;
+    for (size_t j = 0; j < count && j < size_t(kMicroMaxWorlds); ++j) {
+        const MicroWorldRow& r = rows[j];
+        if (r.arot0[3] > 0.5f)
+            continue; // static and baked: microSelectRay skips it too
+        const float grow = (r.bones[0] > 0.5f ? 0.45f : 0.f) + 2.f * r.geo[0]; // as there
+        bool near;
+        if (r.hi[3] > 0.5f) { // a mesh is tested against its box as it lies
+            const glm::vec3 lo = glm::vec3(r.lo[0], r.lo[1], r.lo[2]) - grow;
+            const glm::vec3 hi = glm::vec3(r.hi[0], r.hi[1], r.hi[2]) + grow;
+            near = glm::distance(from, glm::clamp(from, lo, hi)) <= far;
+        } else
+            near = glm::distance(from, posedCentre(r)) <= far + half(r) + grow * 1.733f;
+        if (near || j == self)
+            bits[j / 32] |= 1u << (j % 32);
+    }
+    return bits;
 }
 
 } // namespace vf

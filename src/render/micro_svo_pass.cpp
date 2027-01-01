@@ -871,6 +871,8 @@ void MicroSvoPass::setGlbMeshes(const std::vector<GlbUpload>& meshes)
             face[g.world * kFaceRows + 10] = glm::vec4(0.f); // no hair swing
             face[g.world * kFaceRows + 11] = g.faceLids[0];
             face[g.world * kFaceRows + 12] = g.faceLids[1];
+            // (rows 13..15: the worlds its sky test looks through, worldsNear; all until drawn)
+            std::memset(&face[g.world * kFaceRows + 13], 0xff, 3 * sizeof(glm::vec4));
         }
     }
 }
@@ -2432,6 +2434,19 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
                 face[g.world * kFaceRows + 8] = glm::vec4(b.c, b.r);
                 face[g.world * kFaceRows + 9] = glm::vec4(float(t + 1), 0.f, 0.f, 0.f);
             }
+            // what each figure's sky test has to look through, so that no pixel walks the whole table
+            const auto* rows = reinterpret_cast<const MicroWorldRow*>(m_worldTable.mapped);
+            float finest = 0.f; // the voxel size behind the table (micro_rig.glsl uWorldInfo.y)
+            std::memcpy(&finest, static_cast<const uint8_t*>(m_worldTable.mapped) +
+                                     sizeof(MicroWorldRow) * kMicroMaxWorlds + sizeof(int32_t), sizeof(finest));
+            if (finest > 1e29f || finest <= 0.f)
+                finest = 0.005f;
+            for (size_t k = 0; k < glbDraws.size(); ++k)
+                if (k == 0 || glbDraws[k - 1].world != glbDraws[k].world) {
+                    // (skyVisibilitySvo: 64 cells from 3 cells off the surface)
+                    const WorldBits near = worldsNear(rows, m_worldCount, glbDraws[k].world, 67.f * finest);
+                    std::memcpy(&face[glbDraws[k].world * kFaceRows + 13], near.data(), sizeof(near));
+                }
             m_faceTable.upload(*m_ctx, cmd, meshSlot);
             m_hairTable.upload(*m_ctx, cmd, meshSlot);
             if (!near.empty() && !(m_ownShadowDrawn && !mirrored)) {

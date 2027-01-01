@@ -41,7 +41,7 @@ vec3 hairMoved(int i, int before)
     }
     return sum;
 }
-const int kFaceRows = 13; // MicroSvoPass::kFaceRows
+const int kFaceRows = 16; // MicroSvoPass::kFaceRows
 // 1: this draw is the figure's own shadow (MicroSvoPass, m_glbShadowPipeline):
 // only depth, seen along the sunlight in the tile row 9 names
 // 2: every mesh's shadow on the world, in the picture pc.camPos names (micro_sun_map.cpp)

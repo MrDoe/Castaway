@@ -204,7 +204,7 @@ public:
     void setFaceMood(size_t world, float smile, float sorrow);
     // vec4 rows per world in the face table (glb_mesh.vert)
     // (row 8: the own-shadow tile's centre and half size; row 9.x: its tile + 1, 0 = none)
-    static constexpr int kFaceRows = 13;
+    static constexpr int kFaceRows = 16;
     // Per-frame hair wind for one GLB world: (rest-space displacement
     // vector at strength 1, gate) - consumed by glb_mesh.vert.
     // light from above for one lying down (0: none), in face row 7.y

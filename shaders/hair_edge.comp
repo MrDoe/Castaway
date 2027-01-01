@@ -25,7 +25,7 @@ layout(set = 0, binding = 13, rgba16f) uniform readonly highp image2D uOutGPos;
 layout(set = 0, binding = 41, rgba16f) uniform readonly highp image2D uSnap;
 
 layout(std430, set = 0, binding = 15) readonly buffer FaceTable { vec4 uFace[]; };
-const int kFaceRows = 13; // MicroSvoPass::kFaceRows
+const int kFaceRows = 16; // MicroSvoPass::kFaceRows
 
 layout(local_size_x = 8, local_size_y = 8) in;
 

@@ -35,7 +35,8 @@ layout(set = 2, binding = 1) uniform sampler2D uOwnShadow;
 layout(set = 2, binding = 2) uniform sampler2D uMirror;
 // Her face's table (glb_mesh.vert)
 layout(std430, set = 0, binding = 15) readonly buffer FaceTable { vec4 uFace[]; };
-const int kFaceRows = 13; // MicroSvoPass::kFaceRows
+layout(std430, set = 0, binding = 15) readonly buffer FaceBits { uvec4 uFaceBits[]; }; // the same, as bits
+const int kFaceRows = 16; // MicroSvoPass::kFaceRows
 
 layout(location = 0) in vec3 vWorld;
 layout(location = 1) in vec3 vNormal;
@@ -426,6 +427,8 @@ void main()
     kSunDir = normalize(pc.sunDir.xyz);
     gRenderFlags = int(pc.misc.x + 0.5);
     gTexOv = 0.0;
+    for (int i = 0; i < 10; ++i)
+        gSkyOnly[i] = uFaceBits[w * kFaceRows + 13 + i / 4][i % 4];
 #ifdef VF_MICRO_CHEAP_LIGHT
     gMicroBakedAo = vAo;
 #endif

@@ -154,6 +154,11 @@ float microVoxelSize()
 // 320 worlds = ten words (MAX_MICRO_WORLDS, micro_rig.glsl)
 uint gMicroMask[10] = uint[10](0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
 void microClearMask() { for (int k = 0; k < 10; ++k) gMicroMask[k] = 0u; }
+// Which worlds a ray query looks at at all, and which the sky test of this surface has to
+// (glb_mesh.frag: worked out for each figure on the CPU, worldsNear). Both: all, unless told.
+const uint kAll = 0xFFFFFFFFu;
+uint gRayOnly[10] = uint[10](kAll, kAll, kAll, kAll, kAll, kAll, kAll, kAll, kAll, kAll);
+uint gSkyOnly[10] = uint[10](kAll, kAll, kAll, kAll, kAll, kAll, kAll, kAll, kAll, kAll);
 
 // The frame and the box a world is sampled in (see microMapWorld).
 bool microNearWorld(int w, vec3 p, float margin)
@@ -178,7 +183,11 @@ void microSelectNear(vec3 p, float margin)
 void microSelectRay(vec3 ro, vec3 rd, float maxDist)
 {
     microClearMask();
-    for (int w = 0; w < wt.uWorldInfo.x && w < MAX_MICRO_WORLDS; ++w) {
+    for (int k = 0; k < 10; ++k)
+    for (uint left = gRayOnly[k]; left != 0u; left &= left - 1u) {
+        const int w = k * 32 + findLSB(left);
+        if (w >= wt.uWorldInfo.x || w >= MAX_MICRO_WORLDS)
+            break;
         if (wt.uWorlds[w].arot0.w > 0.5)
             continue; // static and baked: no live shadow or AO from it
         vec3 o = ro, d = rd;
@@ -653,8 +662,10 @@ float skyVisibilitySvo(vec3 p, vec3 bent)
     gSkyFrom = p;
     gSkyBent = bent;
     vec3 dir = normalize(mix(bent, vec3(0.0, 1.0, 0.0), 0.65));
+    gRayOnly = gSkyOnly;
     gSkySeen = microVisibility(p + dir * (3.0 * microVoxelSize()), dir,
                            64.0 * microVoxelSize()) > 0.5 ? 1.0 : 0.05;
+    gRayOnly = uint[10](kAll, kAll, kAll, kAll, kAll, kAll, kAll, kAll, kAll, kAll);
     return gSkySeen;
 }
 // applyFlora is already defined by common_base.glsl (it only dispatches to the
