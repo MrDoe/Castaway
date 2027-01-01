@@ -16,6 +16,31 @@
 // anchor+radius, eyeL anchor+radius, eyeR anchor+radius] per world. Rest
 // space centres from the model's own jaw/eye joints (zero radius = off).
 layout(std430, set = 0, binding = 15) readonly buffer FaceTable { vec4 uFace[]; };
+// Simulated hair (src/voxel/hair_sim.hpp): per vertex of one look three guides
+// and how far along it is; uHairHead: x = that look's first vertex, y = how many
+// (0: none); uHairOffset: how far the guides are from the groom, now and before.
+layout(std430, set = 0, binding = 17) readonly buffer HairLinks { uvec2 uHairLink[]; };
+layout(std430, set = 0, binding = 18) readonly buffer HairOffsets {
+    uvec4 uHairHead;
+    vec4 uHairOffset[];
+};
+const int kHairGuides = 128, kHairPoints = 16; // MicroSvoPass::kHairGuides, voxel::kHairPoints
+
+vec3 hairMoved(int i, int before)
+{
+    const uvec2 l = uHairLink[i];
+    const float at = float(l.x >> 24) / 255.0 * float(kHairPoints - 1);
+    const int lo = min(int(at), kHairPoints - 2);
+    vec3 sum = vec3(0.0);
+    for (int k = 0; k < 3; ++k) {
+        const float w = float((l.y >> (8 * k)) & 255u) / 255.0;
+        if (w <= 0.0)
+            continue;
+        const int row = (before * kHairGuides + int((l.x >> (8 * k)) & 255u)) * kHairPoints + lo;
+        sum += w * mix(uHairOffset[row].xyz, uHairOffset[row + 1].xyz, at - float(lo));
+    }
+    return sum;
+}
 const int kFaceRows = 13; // MicroSvoPass::kFaceRows
 // 1: this draw is the figure's own shadow (MicroSvoPass, m_glbShadowPipeline):
 // only depth, seen along the sunlight in the tile row 9 names
@@ -424,6 +449,10 @@ void main()
         if (dot(tan3, tan3) < 1e-8)
             tan3 = aTangent.xyz;
     }
+    const int strand = gl_VertexIndex - int(uHairHead.x);
+    const bool follows = strand >= 0 && strand < int(uHairHead.y);
+    if (follows)
+        p += hairMoved(strand, 0);
     vWorld = microShadeFromBaked(w, p);
     vBefore = vec3(0.0);
     if (kShadowPass == 0 && motionWanted()) {
@@ -436,6 +465,8 @@ void main()
             if (hairShare > 0.0)
                 q = mix(q, reboneBefore(w, restPos, headBone), hairShare);
         }
+        if (follows)
+            q += hairMoved(strand, 1);
         vBefore = shadeFromBakedBefore(w, q) - vWorld;
     }
     vNormal = microDirFromBaked(w, n);

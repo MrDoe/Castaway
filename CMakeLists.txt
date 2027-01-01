@@ -142,7 +142,7 @@ add_library(vf_core STATIC src/core/camera.cpp
                           src/voxel/micro_mesh.cpp
                           src/voxel/mesh_lod.cpp src/voxel/sea_world.cpp
                           src/voxel/glb_mesh.cpp src/voxel/loose_pieces.cpp src/voxel/prop_track.cpp
-                          src/voxel/fur_cards.cpp
+                          src/voxel/fur_cards.cpp src/voxel/hair_sim.cpp
                           src/voxel/grass_cards.cpp
                           src/voxel/heightmap.cpp src/voxel/worldfile.cpp
                           src/voxel/scenery.cpp
@@ -290,7 +290,7 @@ add_executable(voxelforge
     src/app/world/surfel_stream.cpp
     src/app/frame/relight.cpp
     src/app/world/micro_load.cpp src/app/world/micro_pick.cpp
-    src/app/world/micro_fur.cpp src/app/world/micro_behaviours.cpp
+    src/app/world/micro_fur.cpp src/app/world/micro_behaviours.cpp src/app/world/micro_hair.cpp
     src/app/world/micro_studio.cpp
     src/app/world/sea.cpp
     src/app/world/studio_lamps.cpp

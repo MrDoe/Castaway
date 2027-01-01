@@ -1202,6 +1202,12 @@ void App::loadMicroObjects()
     m_microSourceFromRest = std::move(sourceFromRest);
     m_microSvoPass.setMicroWorlds(worlds);
     m_microSvoPass.setGlbMeshes(pendingGlb);
+    m_strands = {};
+    for (const auto& g : pendingGlb) // (the last look that has strips: the dried one)
+        for (size_t k = g.looks.size() + 1; k-- > 0;)
+            if (hairStrandsBind(size_t(g.world), int(k), k ? g.looks[k - 1].verts : g.verts,
+                                k ? g.looks[k - 1].indices : g.indices))
+                break;
     settleLoose(glm::vec2(-1e9f), glm::vec2(1e9f)); // (holes from before)
     // Static objects lit from what is baked per vertex; nothing writes their
     // row again, so once is enough. ("baked" or "baked indoors" in world.json.)

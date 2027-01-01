@@ -2493,6 +2493,8 @@ void App::updateMicroBehaviours(float dt)
             sophiaTraceTwitch(b, true, dt);
             sophiaFace(b, dt);
         }
+        if (int(i) == m_strands.world)
+            hairStrandsStep(b, dt); // (her pose is final here)
         m_microSvoPass.setBoneRotations(i, b.boneRot, b.boneXform);
         // The COAT follows the walk: the behaviour moves the animal, and a
         // coat left in the rest pose would hang in the air where the animal

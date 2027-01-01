@@ -220,6 +220,14 @@ public:
     // row 10: her hair's momentum - xyz = tip lag in her rest frame scaled
     // per metre below the crown, w > 0 while active (glb_mesh.vert)
     void setHairSwing(size_t world, glm::vec4 swing);
+    // Simulated hair (voxel/hair_sim.hpp): what each vertex of one look of one
+    // figure follows (once), and how far the guides have moved from the groom,
+    // now and a frame ago, in her model's frame (guides * kHairPoints each).
+    void setHairLinks(size_t world, int look, const std::vector<glm::uvec2>& links, int guides);
+    void setHairOffsets(const std::vector<glm::vec4>& now, const std::vector<glm::vec4>& before);
+    void setHairFollowing(bool on); // off while she shows another look
+    int glbLook(size_t world) const;
+    static constexpr int kHairGuides = 128; // the most there are room for
     // False when the driver refused the mesh pipelines: every world then stays
     // on the traced field.
     bool meshAvailable() const
@@ -508,6 +516,12 @@ private:
     bool m_motionOn = false;
     // Per-world face animation (binding 15): [anim, jaw, eyeL, eyeR] vec4s.
     FrameTable m_faceTable;
+    // bindings 17 and 18: the hair's links, and uvec4(first vertex, count, guides,
+    // 0) + the guides' offsets (now, then a frame ago)
+    Ssbo m_hairLinks;
+    FrameTable m_hairTable;
+    glm::uvec4 m_hairHead { 0u };
+    void writeHairLinks();
     size_t m_worldCount = 0;
     std::vector<uint8_t> m_waits; // setWorldWaits: 1 = waits when unmoved, 2 = is waiting now
     bool waiting(size_t i) const { return i < m_waits.size() && m_waits[i] == 2; } // (not drawn at all)

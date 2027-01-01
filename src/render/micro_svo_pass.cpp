@@ -1,5 +1,6 @@
 // micro_svo_pass.cpp - upload and draw the SEPARATE micro-voxel SVO worlds.
 #include "render/micro_svo_pass.hpp"
+#include "voxel/hair_sim.hpp"
 #include "render/micro_world_row.hpp"
 #include <bit>
 #include <core/paths.hpp>
@@ -660,6 +661,8 @@ size_t MicroSvoPass::gpuBytes() const
 
 void MicroSvoPass::setGlbMeshes(const std::vector<GlbUpload>& meshes)
 {
+    m_hairHead = glm::uvec4(0u); // (other vertices: nothing follows until bound anew)
+    setHairFollowing(false);
     m_glbWorlds.clear();
     m_mirrors.clear();
     m_mirrorNow = -1;
@@ -983,6 +986,56 @@ void MicroSvoPass::setHairSwing(size_t world, glm::vec4 swing)
     face[world * kFaceRows + 10] = swing;
 }
 
+void MicroSvoPass::writeHairLinks()
+{
+    VkDescriptorBufferInfo info { m_hairLinks.buf, 0, VK_WHOLE_SIZE };
+    VkWriteDescriptorSet w { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 17, 0,
+                             1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &info, nullptr };
+    vkUpdateDescriptorSets(m_ctx->device(), 1, &w, 0, nullptr);
+}
+
+void MicroSvoPass::setHairLinks(size_t world, int look, const std::vector<glm::uvec2>& links, int guides)
+{
+    m_hairHead = glm::uvec4(0u);
+    for (const GlbWorld& g : m_glbWorlds) {
+        if (g.world != world || look < 0 || size_t(look) > g.looks.size() || links.empty())
+            continue;
+        vkDeviceWaitIdle(m_ctx->device());
+        if (!uploadSsbo(m_hairLinks, links.data(), links.size() * sizeof(glm::uvec2)))
+            return;
+        writeHairLinks();
+        m_hairHead = { look == 0 ? g.vertexBase : g.looks[size_t(look - 1)].vertexBase,
+                       uint32_t(links.size()), uint32_t(std::min(guides, kHairGuides)), 0u };
+        return;
+    }
+}
+
+void MicroSvoPass::setHairFollowing(bool on)
+{
+    if (!m_hairTable.mapped)
+        return;
+    const glm::uvec4 head = on ? m_hairHead : glm::uvec4(0u);
+    std::memcpy(m_hairTable.mapped, &head, sizeof(head));
+}
+
+void MicroSvoPass::setHairOffsets(const std::vector<glm::vec4>& now, const std::vector<glm::vec4>& before)
+{
+    const size_t most = size_t(kHairGuides) * voxel::kHairPoints;
+    if (!m_hairTable.mapped || now.size() > most || before.size() != now.size())
+        return;
+    auto* rows = static_cast<glm::vec4*>(m_hairTable.mapped) + 1;
+    std::memcpy(rows, now.data(), now.size() * sizeof(glm::vec4));
+    std::memcpy(rows + most, before.data(), before.size() * sizeof(glm::vec4));
+}
+
+int MicroSvoPass::glbLook(size_t world) const
+{
+    for (const GlbWorld& g : m_glbWorlds)
+        if (g.world == world)
+            return g.look;
+    return 0;
+}
+
 void MicroSvoPass::setMeshes(
     const std::vector<std::pair<size_t, std::vector<glm::vec4>>>& meshes)
 {
@@ -1069,7 +1122,7 @@ bool MicroSvoPass::init(const Context& ctx)
     const VkShaderStageFlags gfx = VkShaderStageFlags(
         VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT |
         VK_SHADER_STAGE_FRAGMENT_BIT);
-    VkDescriptorSetLayoutBinding b[25] = {};
+    VkDescriptorSetLayoutBinding b[27] = {};
     int n = 0;
     // 1-6: the micro worlds' own six pools (separate from the world's SVO set).
     for (uint32_t i = 1; i < 7; ++i)
@@ -1086,6 +1139,9 @@ bool MicroSvoPass::init(const Context& ctx)
     b[n++] = { 11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, gfx, nullptr };
     // 15: per-world face animation anchors + params (glb_mesh.vert).
     b[n++] = { 15, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, gfx, nullptr };
+    // 17/18: simulated hair (glb_mesh.vert).
+    b[n++] = { 17, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, gfx, nullptr };
+    b[n++] = { 18, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, gfx, nullptr };
     // 8/9: terrain height texture + coarse object volume (declared by the
     // fragment/compute shaders themselves, NOT by the vertex stage - see
     // micro_rig.glsl; shared_model includes reference them by name).
@@ -1499,7 +1555,7 @@ bool MicroSvoPass::init(const Context& ctx)
     // STORAGE_BUFFER 1-7 + 10 + 11 + 25 (10), UNIFORM_BUFFER 23 (2 sized),
     // COMBINED_IMAGE_SAMPLER 22/26 (2).
     VkDescriptorPoolSize sizes[4] = { { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 7 },
-                                       { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 12 },
+                                       { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 14 },
                                        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 },
                                        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 } };
     VkDescriptorPoolCreateInfo pi { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
@@ -1561,6 +1617,22 @@ bool MicroSvoPass::init(const Context& ctx)
                                1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &ftInfo,
                                nullptr };
     vkUpdateDescriptorSets(dev, 1, &wft, 0, nullptr);
+
+    // the simulated hair's tables: empty (nothing follows) until a figure has some
+    if (!m_hairTable.create(ctx, sizeof(glm::vec4) * (1 + 2 * kHairGuides * voxel::kHairPoints)))
+        return false;
+    std::memset(m_hairTable.mapped, 0, sizeof(glm::vec4) * (1 + 2 * kHairGuides * voxel::kHairPoints));
+    {
+        const uint32_t zero[4] = { 0, 0, 0, 0 };
+        if (!uploadSsbo(m_hairLinks, zero, sizeof(zero)))
+            return false;
+    }
+    writeHairLinks();
+    VkDescriptorBufferInfo htInfo { m_hairTable.gpu.buf, 0, VK_WHOLE_SIZE };
+    VkWriteDescriptorSet wht { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_set, 18, 0,
+                               1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &htInfo,
+                               nullptr };
+    vkUpdateDescriptorSets(dev, 1, &wht, 0, nullptr);
 
     // Binding 11 must be WRITTEN even when no layer uses a mesh: an unwritten
     // binding in a declared layout is what silently invalidates the whole set
@@ -2361,6 +2433,7 @@ void MicroSvoPass::record(VkCommandBuffer cmd, const RaymarchPush& push,
                 face[g.world * kFaceRows + 9] = glm::vec4(float(t + 1), 0.f, 0.f, 0.f);
             }
             m_faceTable.upload(*m_ctx, cmd, meshSlot);
+            m_hairTable.upload(*m_ctx, cmd, meshSlot);
             if (!near.empty() && !(m_ownShadowDrawn && !mirrored)) {
                 m_ownShadowDrawn = mirrored;
                 auto barrier = [&](VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 ss,
@@ -2844,6 +2917,8 @@ void MicroSvoPass::destroy()
         destroyBuffer(*m_ctx, m_worldsBefore);
     destroyImage3D(*m_ctx, m_motion);
     m_faceTable.destroy(*m_ctx);
+    m_hairTable.destroy(*m_ctx);
+    destroySsbo(m_hairLinks);
     destroyBuffer(*m_ctx, m_lightsBuf);
     m_lightsBoundSet = VK_NULL_HANDLE;
     m_pipeline = VK_NULL_HANDLE;

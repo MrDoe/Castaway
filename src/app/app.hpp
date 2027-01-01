@@ -42,6 +42,7 @@
 #include "voxel/occluder_bits.hpp"
 #include "voxel/lamp_shadow.hpp"
 #include "voxel/grass_cards.hpp"
+#include "voxel/hair_sim.hpp"
 #include "render/dof_pass.hpp"
 #include "render/exposure_pass.hpp"
 #include "render/oit_composite_pass.hpp"
@@ -504,6 +505,22 @@ private:
     glm::vec3 m_sophiaHairAcc { 0.f }, m_sophiaHairLag { 0.f }, m_sophiaHairVel { 0.f };
     float m_sophiaAfloat = 0.f; // under water: how far her hair floats, 0..1
     bool m_sophiaHeadSeen = false;
+    // Simulated guide strands for her dry hair (voxel/hair_sim.hpp), off unless
+    // VF_HAIR_SIM=1 (app/world/micro_hair.cpp).
+    struct HairStrands {
+        int world = -1, look = 0; // the figure and the look that has strips
+        vf::voxel::HairBinding bind;
+        std::vector<std::array<uint8_t, 4>> bone, weight; // per guide point
+        vf::voxel::HairSim sim;
+        std::vector<glm::vec3> target;
+        std::vector<glm::vec4> now, before;
+        bool running = false;
+        double ms = 0.0, worstMs = 0.0;
+        int steps = 0;
+    } m_strands;
+    bool hairStrandsBind(size_t world, int look, const std::vector<vf::voxel::GlbGpuVertex>& verts,
+                         const std::vector<uint32_t>& indices);
+    void hairStrandsStep(vf::voxel::MicroBehaviour& b, float dt);
     vf::game::BodyLanguage m_sophiaBody { 0x50F1Au }; // in a talk: her eyes, her head, how she flirts
     vf::game::BodyTalk m_sophiaTalks;
     glm::vec2 m_sophiaFaces { 0.f };           // rad her head goes round and up to him in a talk
