@@ -54,8 +54,9 @@ void HairSim::step(const std::vector<glm::vec3>& target, const HairForces& force
             reset(target);
             return;
         }
-    // fixed steps (a stalled frame is not made up), the roots moving evenly through them
-    m_owed = std::min(m_owed + dt, 12.f * kStep);
+    // fixed steps, the roots moving evenly through them; the whole of a slow frame (else her head
+    // outruns the hair), up to the 0.1 s the game itself counts for one
+    m_owed = std::min(m_owed + dt, 0.1f);
     const int steps = int(m_owed / kStep + 0.5f);
     const std::vector<glm::vec3> from = m_target;
     std::vector<glm::vec3> at(target.size());
