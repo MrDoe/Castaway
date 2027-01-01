@@ -20,6 +20,8 @@
 
 layout(set = 0, binding = 1, rg32f) uniform readonly highp image2D uHeight;
 layout(set = 0, binding = 2, r8_snorm) uniform readonly highp image3D uObjVol;
+layout(set = 0, binding = 47) uniform highp sampler3D uObjSampled; // the same volume (objDist)
+#define VF_OBJ_SAMPLED
 
 layout(push_constant) uniform PC {
     vec4 camPos;

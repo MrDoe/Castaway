@@ -484,6 +484,7 @@ private:
     VkImageView m_backdropView = VK_NULL_HANDLE;
     VkImageView m_heightView = VK_NULL_HANDLE;
     VkImageView m_objVolView = VK_NULL_HANDLE;
+    VkSampler m_objVolSampler = VK_NULL_HANDLE; // binding 47: splat.frag blends the volume in hardware
 };
 
 } // namespace vf

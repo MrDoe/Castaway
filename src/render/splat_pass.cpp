@@ -74,7 +74,7 @@ bool SplatPass::init(const Context& ctx)
         return false;
     }
 
-    VkDescriptorSetLayoutBinding b[19] = {};
+    VkDescriptorSetLayoutBinding b[20] = {};
     b[0] = { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
     b[1] = { 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
@@ -134,7 +134,14 @@ bool SplatPass::init(const Context& ctx)
     VkDescriptorSetLayoutCreateInfo li { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     b[18] = { 46, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
               VK_SHADER_STAGE_FRAGMENT_BIT, nullptr }; // the sun map (sun_map.glsl)
-    li.bindingCount = 19;
+    b[19] = { 47, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+              VK_SHADER_STAGE_FRAGMENT_BIT, nullptr }; // the object volume, filtered
+    VkSamplerCreateInfo osi { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+    osi.magFilter = osi.minFilter = VK_FILTER_LINEAR;
+    osi.addressModeU = osi.addressModeV = osi.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    if (vkCreateSampler(dev, &osi, nullptr, &m_objVolSampler) != VK_SUCCESS)
+        return false;
+    li.bindingCount = 20;
     li.pBindings = b;
     if (vkCreateDescriptorSetLayout(dev, &li, nullptr, &m_setLayout) != VK_SUCCESS)
         return false;
@@ -162,7 +169,7 @@ bool SplatPass::init(const Context& ctx)
                                           // (environment) + 22 (atlas) +
                                           // 26 (irradiance volume)
                                           // + 46 (sun map)
-                                          { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6 * kSlots } };
+                                          { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 7 * kSlots } };
     VkDescriptorPoolCreateInfo pi { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     pi.maxSets = kSlots;
     pi.poolSizeCount = 4;
@@ -1963,7 +1970,10 @@ void SplatPass::updateDescriptors(VkImageView hdrView, VkImageView gposView,
     m_objVolView = objVolView;
     VkDescriptorImageInfo hi { VK_NULL_HANDLE, heightView, VK_IMAGE_LAYOUT_GENERAL };
     VkDescriptorImageInfo oi { VK_NULL_HANDLE, objVolView, VK_IMAGE_LAYOUT_GENERAL };
-    VkWriteDescriptorSet w[2] = {};
+    VkDescriptorImageInfo os { m_objVolSampler, objVolView, VK_IMAGE_LAYOUT_GENERAL };
+    VkWriteDescriptorSet w[3] = {};
+    w[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 47, 0, 1,
+             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &os, nullptr, nullptr };
     w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1,
              VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &hi, nullptr, nullptr };
     w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1,
@@ -1971,7 +1981,8 @@ void SplatPass::updateDescriptors(VkImageView hdrView, VkImageView gposView,
     for (VkDescriptorSet s : m_sets) {
         w[0].dstSet = s;
         w[1].dstSet = s;
-        vkUpdateDescriptorSets(m_ctx->device(), 2, w, 0, nullptr);
+        w[2].dstSet = s;
+        vkUpdateDescriptorSets(m_ctx->device(), 3, w, 0, nullptr);
     }
     if (m_tileReady) {
         // tile set mirrors the field images + the HDR/G-buffer targets
@@ -3062,6 +3073,9 @@ void SplatPass::destroy()
         vkDestroyImageView(dev, m_hizSampledView, nullptr);
     if (m_hizSampler)
         vkDestroySampler(dev, m_hizSampler, nullptr);
+    if (m_objVolSampler)
+        vkDestroySampler(dev, m_objVolSampler, nullptr);
+    m_objVolSampler = VK_NULL_HANDLE;
     if (m_irrSampler)
         vkDestroySampler(dev, m_irrSampler, nullptr);
     if (m_depthSampler)

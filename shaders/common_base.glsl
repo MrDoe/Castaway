@@ -180,6 +180,10 @@ float objDist(vec3 p)
 {
     ivec3 sz = imageSize(uObjVol);
     vec3 tc = clamp(p / pc.b.x + 0.5, vec3(0.0), vec3(1.0)) * vec3(sz - 1);
+#ifdef VF_OBJ_SAMPLED
+    // the same eight values and weights, fetched and blended by the hardware in one go
+    return textureLod(uObjSampled, (tc + 0.5) / vec3(sz), 0.0).r * kObjVolMax;
+#else
     ivec3 i0 = ivec3(floor(tc));
     vec3 f = tc - vec3(i0);
     ivec3 i1 = min(i0 + 1, sz - 1);
@@ -188,6 +192,7 @@ float objDist(vec3 p)
     float c01 = mix(objVolAt(ivec3(i0.x, i0.y, i1.z)), objVolAt(ivec3(i1.x, i0.y, i1.z)), f.x);
     float c11 = mix(objVolAt(ivec3(i0.x, i1.y, i1.z)), objVolAt(ivec3(i1.x, i1.y, i1.z)), f.x);
     return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) * kObjVolMax;
+#endif
 }
 
 // deterministic value noise (bank foam pattern)
