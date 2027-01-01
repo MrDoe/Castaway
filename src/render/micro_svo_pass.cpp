@@ -2822,8 +2822,15 @@ void MicroSvoPass::recordHairEdge(VkCommandBuffer cmd, const RaymarchPush& push)
         VkImageCopy cp {};
         cp.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
         cp.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-        cp.srcOffset = cp.dstOffset = { x0, y0, 0 };
-        cp.extent = { uint32_t(x1 - x0), uint32_t(y1 - y0), 1 };
+        // (all the shader can read, not only what it writes: it looks up to 48 px about
+        // and works in blocks of 8. Past the copy lie older frames, and they showed as a
+        // dark frame round her as she moved)
+        const int reads = 64;
+        const int cx0 = std::max(x0 - reads, 0), cy0 = std::max(y0 - reads, 0);
+        const int cx1 = std::min(x0 + ((x1 - x0 + 7) / 8) * 8 + reads, int(push.a.z));
+        const int cy1 = std::min(y0 + ((y1 - y0 + 7) / 8) * 8 + reads, int(push.a.w));
+        cp.srcOffset = cp.dstOffset = { cx0, cy0, 0 };
+        cp.extent = { uint32_t(cx1 - cx0), uint32_t(cy1 - cy0), 1 };
         vkCmdCopyImage(cmd, m_hdrImage, VK_IMAGE_LAYOUT_GENERAL, m_meshScene.img,
                        VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
         barrier(VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
