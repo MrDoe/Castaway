@@ -256,7 +256,7 @@ void App::gameUnloadEmbeddingModels()
 {
     // The embedding group is persistent in llama-swap (never TTL-unloaded)
     // and holds VRAM the game wants for itself — early contention also
-    // trips the auto-resolution downstep for the whole run. Unload every
+    // costs frame rate for the whole run. Unload every
     // embedding model, then guard them: a watchdog re-unloads any embedding
     // model other clients reload during play (llama-swap has no per-model
     // disable; the global /api/models/pause would reject the game's own

@@ -154,11 +154,6 @@ private:
     std::string m_loadingStep;
     float m_resolutionScale = vf::game::kDefaultResolutionScale;
     float m_appliedResolutionScale = vf::game::kDefaultResolutionScale;
-    // Game-mode auto resolution: multiplier on m_resolutionScale, eased by
-    // applyResolutionScale() toward the frame budget (editor untouched,
-    // VF_RENDER_SCALE forced value wins over both).
-    float m_autoResScale = 1.0f;
-    int m_autoResFrames = 0;
     void drawHud();
     // The single editor panel: one docked left sidebar (icon rail + content
     // pane + status footer). Each section is its own method so the sidebar
@@ -198,7 +193,7 @@ private:
     void recordScreenshotCopy(VkCommandBuffer cmd, VkImage image);
     void saveScreenshot();
     // A screenshot is always taken at full resolution, whatever the frame rate
-    // (auto resolution and the chosen scale do not apply to it): the view is
+    // (the chosen scale does not apply to it): the view is
     // drawn at 1.0 for a few frames, so the image and TAA settle, then copied.
     void requestScreenshot();
     bool m_shotFullRes = false; // drawing at full resolution for a screenshot

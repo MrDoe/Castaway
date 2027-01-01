@@ -46,7 +46,7 @@ VkExtent2D App::offscreenExtent() const
     const float forced = forcedResolutionScale();
     const vf::game::RenderSize size = vf::game::renderSize(
         m_swapchain.extent().width, m_swapchain.extent().height,
-        m_shotFullRes ? 1.0f : forced > 0.0f ? forced : m_resolutionScale * m_autoResScale);
+        m_shotFullRes ? 1.0f : forced > 0.0f ? forced : m_resolutionScale);
     return { size.width, size.height };
 }
 
@@ -54,25 +54,6 @@ void App::applyResolutionScale()
 {
     if (!m_swapchain.handle())
         return;
-    // Game-mode auto resolution: every ~120 frames, step the multiplier
-    // toward the frame budget (down when consistently >19 ms, back up when
-    // <9 ms). Steps are small and rare — each step recreates the offscreen
-    // targets below, a brief hitch — so the controller must stay slow. The
-    // editor and scripted playthroughs never auto-scale; a forced VF_RENDER_SCALE wins over both.
-    // (nor does it learn anything from a film, which draws none of the world)
-    if (m_game.active && !m_game.scripted && m_game.screen != GameScreen::Film && !m_shotFullRes && forcedResolutionScale() <= 0.0f &&
-        ++m_autoResFrames >= 120) {
-        m_autoResFrames = 0;
-        if (m_avgMs > 19.0f && m_autoResScale > 0.55f) {
-            m_autoResScale = std::max(0.55f, m_autoResScale * 0.92f);
-            spdlog::info("game: auto resolution down to {:.3f} (frame avg {:.2f} ms)",
-                         m_autoResScale, m_avgMs);
-        } else if (m_avgMs < 9.0f && m_autoResScale < 1.0f) {
-            m_autoResScale = std::min(1.0f, m_autoResScale * 1.03f);
-            spdlog::info("game: auto resolution up to {:.3f} (frame avg {:.2f} ms)",
-                         m_autoResScale, m_avgMs);
-        }
-    }
     const VkExtent2D want = offscreenExtent();
     const VkExtent2D have { m_offscreen.extent.width, m_offscreen.extent.height };
     if (want.width == have.width && want.height == have.height) {

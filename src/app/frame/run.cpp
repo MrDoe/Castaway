@@ -284,8 +284,8 @@ int App::run(const Args& args)
         dt = std::clamp(dt, 1e-5f, 0.1f);
         m_lastFrameMs = dt * 1000.0f;
         m_avgMs += (m_lastFrameMs - m_avgMs) * 0.05;
-        // VF_TRACE_SLOW: name the stalls that trip the game's auto-resolution
-        // downstep (>19 ms) so a slow first seconds is a number, not a mystery.
+        // VF_TRACE_SLOW: name the stalls, so a slow first seconds is a number,
+        // not a mystery.
         static const bool traceSlow = std::getenv("VF_TRACE_SLOW") != nullptr;
         if (traceSlow && m_lastFrameMs > 25.0f)
             spdlog::info("slow frame {}: {:.1f} ms (avg {:.2f})", m_frameIdx,
