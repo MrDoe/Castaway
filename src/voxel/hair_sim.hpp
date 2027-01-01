@@ -46,6 +46,9 @@ glm::vec3 hairPush(const glm::vec3& groomDown);
 // HairForces::hold for the same: how strongly the style keeps its place.
 float hairHold(const glm::vec3& groomDown);
 
+// HairForces::friction in air.
+float hairFriction();
+
 class HairSim {
 public:
     // target: the groomed guides as her pose carries them, kHairPoints each

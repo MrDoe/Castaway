@@ -159,10 +159,12 @@ glm::vec3 hairPush(const glm::vec3& groomDown)
     return kGravity * (down - groomDown * (held * held * held * held));
 }
 
+float hairFriction() { return 16.f; } // well damped: more looks like low gravity
+
 float hairHold(const glm::vec3& groomDown)
 {
     const float held = std::max(0.f, glm::dot(groomDown, glm::vec3(0.f, -1.f, 0.f)));
-    return glm::mix(20.f, 80.f, held * held * held * held);
+    return glm::mix(20.f, 350.f, held * held * held * held);
 }
 
 namespace {

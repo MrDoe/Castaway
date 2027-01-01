@@ -93,6 +93,7 @@ void App::hairStrandsStep(vf::voxel::MicroBehaviour& b, float dt)
     const glm::vec3 groomed = head >= 0 ? b.toWorld(b.boneRot[size_t(head)] * down) - b.toWorld(glm::vec3(0.f)) : down;
     forces.gravityChange = vf::voxel::hairPush(glm::normalize(groomed));
     forces.hold = vf::voxel::hairHold(glm::normalize(groomed));
+    forces.friction = vf::voxel::hairFriction();
     h.seconds += std::min(dt, 0.1f);
     forces.time = h.seconds;
     if (m_windStrength > 0.f)
