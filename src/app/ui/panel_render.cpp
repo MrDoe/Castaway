@@ -21,7 +21,7 @@ namespace app {
 
 void App::drawPanelRender()
 {
-    sectionHeader("F switches renderer");
+    sectionHeader("Renderer");
 
     if (groupHeader("render.backend", "BACKEND")) {
         if (ImGui::BeginTable("RendererButtons", 2, ImGuiTableFlags_SizingStretchSame)) {
@@ -241,12 +241,12 @@ void App::drawPanelRender()
             flagToggle("Water", 1 << 3);
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
-            flagToggle("Reflections (G)", 1 << 5);
+            flagToggle("Reflections", 1 << 5);
             ImGui::TableNextColumn();
-            flagToggle("SSAO (H)", 1 << 6);
+            flagToggle("SSAO", 1 << 6);
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
-            flagToggle("Detail normals (B)", 1 << 7);
+            flagToggle("Detail normals", 1 << 7);
             ImGui::EndTable();
         }
         // Backlit transmission through foliage/fleece (render-flag bit 11).
@@ -285,14 +285,14 @@ void App::drawPanelRender()
                  "1 = the authored look, 0 = none.");
         // Motion blur / DoF are separate opt-in members, not render-flag
         // bits (bit 4 is the unused outline flag and stays unexposed).
-        ImGui::Checkbox("Motion blur (K)", &m_motionBlurEnabled);
-        ImGui::Checkbox("Depth of field (L)", &m_dofEnabled);
+        ImGui::Checkbox("Motion blur", &m_motionBlurEnabled);
+        ImGui::Checkbox("Depth of field", &m_dofEnabled);
         // Temporal AA: sub-pixel jitter + history blend. The toggle defers to
         // the top of the next handleHotkeys because it drains the queue to
         // create/destroy the history images — unsafe with a live command buffer.
         {
             bool taa = m_taaEnabled;
-            if (ImGui::Checkbox("Temporal AA (N)", &taa) && taa != m_taaEnabled)
+            if (ImGui::Checkbox("Temporal AA", &taa) && taa != m_taaEnabled)
                 requestTaaEnabled(taa);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Jitters the camera sub-pixel and blends 8 "

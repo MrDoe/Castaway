@@ -13,7 +13,7 @@
 //    manifest edit (the same lesson the session-only sun toggle learned);
 //  * the seen-value snapshot (m_seenUi / m_seenSun*) distinguishes "the file
 //    changed" from "the file exists" - an unchanged file never re-applies,
-//    so Day/Night (P) and every other session-only toggle stay put until an
+//    so Day/Night and every other session-only toggle stay put until an
 //    author actually writes a new value.
 //
 // Startup applies the block BEFORE the env overrides (applyStartupEnvOverrides

@@ -1,11 +1,10 @@
-// The keyboard: render-flag bits, the browser-style tool shortcuts, the edit
+// The keyboard: the browser-style tool shortcuts, the edit
 // hotkeys, and the sidebar chrome (Tab collapse, Ctrl+1..7 section jumps).
 //
 // THE RULE: a text field owns the keyboard, so nothing here fires. That is
 // broader than "don't echo a character". While the user types a layer filter,
 // a mesh path or a sun time, every key below is a character or a chord the
-// field wants: WASD/QE, the bare 1..5/0/G/H/B/J/K/L render-flag toggles, T/F/N,
-// P, Exposure `+`/`-`, the brush size keys, Ctrl+1..7 section jumps, Ctrl+B
+// field wants: WASD/QE, the brush size keys, Ctrl+1..7 section jumps, Ctrl+B
 // collapse, Ctrl+Z undo, and Tab - which is a REAL CHARACTER in an InputText.
 //
 // The gate is textFieldOwnsKeyboard() (see frame.hpp), read once per frame
@@ -18,12 +17,11 @@
 //
 // Chat used to be the only gate here, and it did not even cover its own menu:
 // clicking Chat with the composer focused left the camera frozen but every
-// render-flag key live, so typing "hat" in the composer toggled SSR and set
-// exposure to 1.10.
+// render-flag key live (there were such keys then), so typing "hat" in the
+// composer toggled SSR and set exposure to 1.10.
 #include "app/app.hpp"
 
 #include "app/frame/frame.hpp"
-#include "app/sun_angles.hpp"
 #include "app/ui/ui_primitives.hpp"
 
 #include <algorithm>
@@ -40,9 +38,7 @@ namespace vf {
 namespace app {
 
 // Edge-triggered, and interactive only: a headless run must stay deterministic,
-// because key state on a hidden window can phantom-trigger toggles. The bare
-// 1..5 render-flag keys and the Ctrl path share a latch, so Ctrl gives the edge
-// on exactly the frames the bare loop must ignore.
+// because key state on a hidden window can phantom-trigger toggles.
 namespace {
 
 // Does this physical key show `want` on the CURRENT layout?
@@ -111,7 +107,7 @@ void App::handleHotkeys(bool textCaptures, bool headlessRun)
             (void)keyEdge(k, w0);
         return;
     }
-    // ---- render-option hotkeys (edge-triggered, interactive only:
+    // ---- hotkeys (edge-triggered, interactive only:
     // headless runs must stay deterministic - key state on a hidden
     // window can phantom-trigger toggles) ----
     if (!headlessRun) {
@@ -127,49 +123,9 @@ void App::handleHotkeys(bool textCaptures, bool headlessRun)
         // but only when the chat input does not capture the keyboard)
         if (ctrl && edge(GLFW_KEY_Z, hw))
             undoEdit();
-        if (edge(GLFW_KEY_T, hw)) {
-            m_tonemapLook = (m_tonemapLook + 1) % 3;
-            spdlog::info("tonemap look -> {}", m_tonemapLook);
-        }
         // O: open or close the door the camera looks at (the game uses E)
         if (edge(GLFW_KEY_O, hw) && !m_game.active)
             toggleDoor(aimedDoor(m_camera.pos, m_camera.forward(), 6.0f));
-        if (edge(GLFW_KEY_F, hw)) {
-            // Splats -> SVO -> 3DGS -> hybrid -> Splats. The OIT targets are
-            // created on first use, so the default path pays nothing for them.
-            RenderMode next =
-                m_renderMode == RenderMode::Splats ? RenderMode::Svo
-                : m_renderMode == RenderMode::Svo  ? RenderMode::Dgs
-                : m_renderMode == RenderMode::Dgs  ? RenderMode::Hybrid
-                                                   : RenderMode::Splats;
-            if (softRimMode(next) && !ensureOitTargets()) {
-                spdlog::error("3dgs: OIT target creation failed - staying on splats");
-                next = RenderMode::Splats;
-            }
-            setRenderMode(next);
-            spdlog::info("render mode -> {}",
-                         next == RenderMode::Splats ? "splats"
-                         : next == RenderMode::Svo  ? "svo"
-                         : next == RenderMode::Dgs  ? "3dgs"
-                                                    : "hybrid");
-        }
-        // splat disk size ([ shrink / ] grow), live for the splat backend.
-        // On a German layout the '+' keycap sits at the AD12 position, which
-        // GLFW reports as RIGHT_BRACKET - so while editing, a '+' press must
-        // NOT also grow the disks, or one press would change brush size and
-        // splat size together. Suppressed only while editing and only when the
-        // layout really puts '+' on that key, so US ']' keeps working.
-        const bool leftBracketEdge = edge(GLFW_KEY_LEFT_BRACKET, hw);
-        const bool rightBracketEdge = edge(GLFW_KEY_RIGHT_BRACKET, hw);
-        const bool rightBracketIsPlus = keyShowsChar(GLFW_KEY_RIGHT_BRACKET, '+');
-        if (leftBracketEdge) {
-            m_splatPass.setRadiusScale(m_splatPass.radiusScale() / 1.12f);
-            spdlog::info("splat radius -> {:.2f}", m_splatPass.radiusScale());
-        }
-        if (rightBracketEdge && !(m_editActive && rightBracketIsPlus)) {
-            m_splatPass.setRadiusScale(m_splatPass.radiusScale() * 1.12f);
-            spdlog::info("splat radius -> {:.2f}", m_splatPass.radiusScale());
-        }
         // Edit brush modes are selected in the sidebar only (no hotkeys):
         // the C/A/D/S/M keys are movement keys (A/D/S strafe/fly) and binding
         // them to mode switching interfered with flying.
@@ -201,11 +157,7 @@ void App::handleHotkeys(bool textCaptures, bool headlessRun)
             }
             // Sidebar collapse moved off Tab to make room for the edit toggle.
             // Ctrl+B, which is free and the conventional "toggle the panel"
-            // chord. Note B is NOT unbound - bare B toggles detail normals
-            // below - so this relies on the same latch discipline as
-            // Ctrl+1..7 vs bare 1..5: this block runs FIRST, so while Ctrl is
-            // held it takes B's edge and the bare toggle below sees none. That
-            // is the intended reading of the latch, not an accident.
+            // chord.
             if (ctrl && edge(GLFW_KEY_B, hw)) {
                 m_sidebarCollapsed = !m_sidebarCollapsed;
                 spdlog::info("sidebar -> {}",
@@ -286,64 +238,8 @@ void App::handleHotkeys(bool textCaptures, bool headlessRun)
                     spdlog::info("brush size -> {} vox", brushVoxels());
                 }
             }
-        } else {
-            if (edge(GLFW_KEY_EQUAL, hw) || edge(GLFW_KEY_KP_ADD, hw)) {
-                m_exposure = m_exposure * 1.1f < 4.0f ? m_exposure * 1.1f : 4.0f;
-                spdlog::info("exposure -> {:.2f}", m_exposure);
-            }
-            if (edge(GLFW_KEY_MINUS, hw) || edge(GLFW_KEY_KP_SUBTRACT, hw)) {
-                m_exposure = m_exposure / 1.1f > 0.1f ? m_exposure / 1.1f : 0.1f;
-                spdlog::info("exposure -> {:.2f}", m_exposure);
-            }
         }
-        // Bare 1..5 toggle render flags. edge() is a per-key-code latch,
-        // not a consume: the Ctrl+1..7 sidebar switch above polls these
-        // same codes first, but only while Ctrl is held, so it takes the
-        // edge on exactly the frames this loop must not act on.
-        for (int i = 0; i < 5; ++i) {
-            if (edge(GLFW_KEY_1 + i, hw)) {
-                m_renderFlags ^= (1 << i);
-                spdlog::info("render flag {} -> {}", i, (m_renderFlags >> i) & 1);
-            }
-        }
-        if (edge(GLFW_KEY_0, hw)) {
-            // Reset to the default look, which includes photo foliage cards.
-            m_renderFlags = 31 | (1 << 13) | (1 << 14);
-            spdlog::info("render flags reset -> default");
-        }
-        // photorealism feature toggles
-        if (edge(GLFW_KEY_G, hw)) {
-            m_renderFlags ^= (1 << 5); // SSR
-            spdlog::info("SSR -> {}", (m_renderFlags >> 5) & 1);
-        }
-        if (edge(GLFW_KEY_H, hw)) {
-            m_renderFlags ^= (1 << 6); // SSAO
-            spdlog::info("SSAO -> {}", (m_renderFlags >> 6) & 1);
-        }
-        if (edge(GLFW_KEY_B, hw)) {
-            m_renderFlags ^= (1 << 7); // texture detail normals
-            spdlog::info("detail normals -> {}", (m_renderFlags >> 7) & 1);
-        }
-        if (edge(GLFW_KEY_K, hw)) {
-            m_motionBlurEnabled = !m_motionBlurEnabled;
-            spdlog::info("motion blur -> {}", m_motionBlurEnabled);
-        }
-        if (edge(GLFW_KEY_L, hw)) {
-            m_dofEnabled = !m_dofEnabled;
-            spdlog::info("depth of field -> {}", m_dofEnabled);
-        }
-        if (edge(GLFW_KEY_N, hw))
-            requestTaaEnabled(!m_taaEnabled);
-        // P toggles the coarse day/night switch (Render panel Sun section).
-        // Same sunIsNight() the Night button's highlight uses, read back off
-            // m_sunDir rather than a parallel bool, so it agrees with whatever
-            // the sliders last set. It rebuilds: the per-surfel sun
-            // shadow is CPU-baked.
-        if (edge(GLFW_KEY_P, hw)) {
-            const float curElev =
-                glm::degrees(std::asin(glm::clamp(m_sunDir.y, -1.0f, 1.0f)));
-            setSunPhase(!sunIsNight(curElev)); // was day -> go night, else -> go day
-        }
+        // (the picture's options have no keys: they are set in the menus)
     }
 }
 

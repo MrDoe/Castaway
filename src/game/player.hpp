@@ -373,4 +373,52 @@ inline KissShot kissShotPose(float u, const glm::vec3& fromPos, float fromYaw, f
     return s;
 }
 
+// The kiss in the loft bed (K): asked for, it begins once he lies beside her,
+// and the scene stands still until it is over.
+inline constexpr float kBedKissSeconds = 5.f;
+struct BedKiss {
+    float t = -1.f;      // seconds since it began; below 0: none
+    bool wanted = false; // asked for, and he is not lying yet
+    void ask() { wanted = t < 0.f; }
+    // `u`: how far the bed scene is (kissShotPose). Returns how much of `dt` the scene goes on.
+    float step(float dt, float u)
+    {
+        if (wanted && u >= 0.33f && u <= 0.80f) {
+            t = 0.f;
+            wanted = false;
+        }
+        if (u > 0.80f) // he is getting up
+            wanted = false;
+        if (t < 0.f)
+            return dt;
+        t += dt;
+        if (t >= kBedKissSeconds)
+            t = -1.f;
+        return 0.f;
+    }
+};
+
+// His eyes go over to hers and back, `t` seconds into the kiss (on the shot as he lies).
+inline void bedKissShot(KissShot& s, float t, const glm::vec3& eyes, const glm::vec3& herUp)
+{
+    const auto smoother = [](float x) {
+        x = std::clamp(x, 0.f, 1.f);
+        return x * x * x * (x * (x * 6.f - 15.f) + 10.f);
+    };
+    const float k = smoother(t / 1.6f) * (1.f - smoother((t - (kBedKissSeconds - 1.6f)) / 1.6f));
+    const glm::vec3 off = s.pos - eyes;
+    const float dist = glm::length(off);
+    if (k <= 0.f || dist < 1e-4f)
+        return;
+    const glm::vec3 mouth = eyes - glm::normalize(herUp + glm::vec3(0.f, 1e-4f, 0.f)) * 0.04f;
+    s.pos = glm::mix(s.pos, mouth + off / dist * 0.21f, k);
+    const glm::vec3 look = glm::normalize(glm::mix(eyes, mouth, k) - s.pos);
+    s.yaw += std::remainder(std::atan2(look.z, look.x) - s.yaw, 6.28318531f) * k;
+    s.pitch = glm::mix(s.pitch, std::asin(std::clamp(look.y, -1.f, 1.f)), k);
+    s.roll += 0.18f * k; // (the head leans to one side)
+    s.close = std::max(s.close, k);
+    s.smile = std::max(s.smile, 0.8f * k);
+    s.lids = std::max(s.lids, smoother((t - 1.3f) / 0.4f) * (1.f - smoother((t - (kBedKissSeconds - 1.7f)) / 0.5f)));
+}
+
 } // namespace vf::game
