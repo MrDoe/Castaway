@@ -122,6 +122,9 @@ private:
     // full-res RGBA16F images are ~16 MiB at 960x540 and ~46 MiB at 1600x900.
     // Called at startup for --mode 3dgs, on F-cycle into Dgs, and on resize.
     bool ensureOitTargets();
+    // Linear-HDR FX scratch, created on first linear use instead of every run
+    // (full-res RGBA16F the shipped LDR path never touches).
+    bool ensureFxScratch();
     void ensureTaaTargets();
     // Immediate form: only safe BEFORE the frame's command buffer is open
     // (hotkeys, startup). It drains the queue to free/allocate full-res images.

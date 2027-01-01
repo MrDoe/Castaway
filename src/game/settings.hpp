@@ -95,14 +95,14 @@ struct Settings {
     // local OpenCode service (model is "provider/id"). Env VF_LLM_URL /
     // VF_LLM_MODEL still override the OpenAI endpoint when set.
     std::string llmProvider = "openai";
-    std::string llmModel = "gemma-4-12b-uncensored";
+    std::string llmModel = "qwen3-4b-instruct-2507";
     std::string llmUrl = "http://127.0.0.1:8080/v1";
     std::string llmKey; // the server's API key; "" = the local setup's own (VF_LLM_KEY wins)
     // How hard Sophia's model thinks before it answers (Options -> Chat):
     // "auto" sends nothing (the server's own default), "off" asks for no
     // reasoning, otherwise "low"/"medium"/"high" (reasoning effort; for the
     // OpenCode provider, the model variant of that name).
-    std::string llmThinking = "auto";
+    std::string llmThinking = "off";
     // Relevant-memories-only retrieval (Options -> Chat): her lasting facts
     // are embedded with `embedModel` on the chat endpoint and a prompt gets
     // the open/promised ones plus the few that fit the talk, instead of all

@@ -218,16 +218,15 @@ bool App::createOffscreen(uint32_t w, uint32_t h)
             VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     // FX scratch for the linear-HDR path (VF_LINEAR_FX): the gathering passes'
     // destination and copy-back source, rgba16f to match their declared format.
+    // LAZY like the OIT targets: the shipped LDR path never touches it, so it
+    // is created by ensureFxScratch() on first linear use (startup with
+    // linearFx on, runtime toggle-on, or the SSR guard in record_fx.cpp).
+    // A resize invalidates the old view, so drop it here.
     vf::destroyImage3D(m_ctx, m_fxScratch);
-    m_fxScratch = vf::makeImage2D(
-        m_ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
-        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-            VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     if (!m_splatPass.recreateDepth(w, h))
         return false;
     if (!m_offscreen.img || !m_hdr.img || !m_gpos.img || !m_gnorm.img ||
-        !m_galb.img || !m_gmat.img || !m_ssaoAo.img || !m_ssrOut.img ||
-        !m_fxScratch.img)
+        !m_galb.img || !m_gmat.img || !m_ssaoAo.img || !m_ssrOut.img)
         return false;
     m_svoPass.updateDescriptors(m_hdr, m_gpos, m_gnorm);
     // The micro overlay composites into the SAME three images, so it must be
@@ -259,6 +258,9 @@ bool App::createOffscreen(uint32_t w, uint32_t h)
     // A resize during an active 3DGS session must bring the lazy targets back
     // at the new extent before the next frame renders.
     if (softRimMode(m_renderMode) && !ensureOitTargets())
+        return false;
+    // Same for the linear scratch when the linear path is the active one.
+    if (m_linearFx && !ensureFxScratch())
         return false;
     return true;
 }
@@ -296,6 +298,31 @@ bool App::ensureOitTargets()
                                 m_gpos.view);
     spdlog::info("3dgs: created OIT targets {}x{} ({} MiB)", w, h,
                  double(w) * h * 8.0 * 4.0 / (1024.0 * 1024.0));
+    return true;
+}
+
+bool App::ensureFxScratch()
+{
+    if (m_fxScratch.img != VK_NULL_HANDLE)
+        return true;
+    const uint32_t w = m_offscreen.extent.width;
+    const uint32_t h = m_offscreen.extent.height;
+    if (!w || !h)
+        return false;
+    // No immediateSubmit pre-transition: every consumer transitions the
+    // scratch from UNDEFINED itself (the gather ping-pong and the SSR
+    // ping-pong in record_fx.cpp), so this is a plain host allocation and
+    // is safe to call while a frame's command buffer is being recorded.
+    m_fxScratch = vf::makeImage2D(
+        m_ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
+        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    if (!m_fxScratch.img) {
+        spdlog::critical("fx: scratch allocation failed");
+        return false;
+    }
+    spdlog::info("fx: created linear scratch {}x{} ({} MiB)", w, h,
+                 double(w) * h * 8.0 / (1024.0 * 1024.0));
     return true;
 }
 

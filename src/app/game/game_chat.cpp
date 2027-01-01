@@ -7,7 +7,7 @@
 // thread takes what they have ready and never waits for them.
 //
 // Env: VF_LIVE_CHAT=0 disables; VF_LLM_URL/VF_LLM_MODEL/VF_LLM_KEY override
-// the LLM endpoint (defaults: llama-swap on 8080, gemma-4-12b-uncensored,
+// the LLM endpoint (defaults: llama-swap on 8080, qwen3-4b-instruct-2507,
 // sk-llama-local). Scripted runs talk only with VF_TEST_CHAT: with a text the
 // panel opens with it (and VF_TEST_CHAT_REPLY answers, else the model), empty
 // the script gives both sides (`say`, `reply`).

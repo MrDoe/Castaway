@@ -124,7 +124,7 @@ void App::recordPhotorealism(VkCommandBuffer cmd, const vf::RaymarchPush& push,
     // path use main's dedicated m_ssrOut (RGBA8, bit-exact shipped look); on
     // the linear path use m_fxScratch (RGBA16F, matching the shaders' declared
     // format). `tgt` is whichever image the chain runs on this frame.
-    if ((m_renderFlags & (1 << 5)) != 0) {
+    if ((m_renderFlags & (1 << 5)) != 0 && (!linearHdr || ensureFxScratch())) {
         Image3D& ssrScratch = linearHdr ? m_fxScratch : m_ssrOut;
         barrier();
         vf::transitionImage(cmd, ssrScratch.img, VK_IMAGE_ASPECT_COLOR_BIT,

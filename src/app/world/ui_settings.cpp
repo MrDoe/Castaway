@@ -146,7 +146,16 @@ void App::applyUiSettingsFromManifest(bool heavy)
     }
     boolean(u.motionBlur, m_motionBlurEnabled);
     boolean(u.dof, m_dofEnabled);
-    boolean(u.linearFx, m_linearFx);
+    {
+        const bool wasLinearFx = m_linearFx;
+        boolean(u.linearFx, m_linearFx);
+        // The linear scratch is lazy (ensureFxScratch): allocate it at
+        // toggle-on time, outside frame recording. Toggle-off keeps it
+        // until the next resize destroys it (in-flight frames may still
+        // reference it).
+        if (!wasLinearFx && m_linearFx)
+            ensureFxScratch();
+    }
     if (present(u.autoExposure)) {
         const bool v = toBool(u.autoExposure);
         if (v != m_autoExposure) {

@@ -138,7 +138,7 @@ ChatLlmResult chatStream(const LlmChoice& choice, const std::vector<std::pair<st
         return out;
     }
     OllamaClient client(url.empty() ? envOr("VF_LLM_URL", "http://127.0.0.1:8080/v1") : url,
-                        model.empty() ? std::string("gemma-4-12b-uncensored") : model, 60000);
+                        model.empty() ? std::string("qwen3-4b-instruct-2507") : model, 60000);
     client.setBearer(llmKey(key));
     client.setReasoningEffort(envOr("VF_LLM_THINKING", thinking));
     std::vector<ChatMessage> msgs;
