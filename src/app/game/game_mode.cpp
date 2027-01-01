@@ -291,8 +291,11 @@ bool App::gameRefreshProps()
         l.scale = playerSize(g.data.player.eye);
         l.behaviour = "grazer 2.2 1.2 1.0";
         // player_work.cpp, HandsLook
-        l.looks = { "left_open+right_open", "left_grip+right_grip", "left_open+right_grip",
-                    "left_hold+right_hold", "left_lace+right_open", "left_lace+right_grip" };
+        // dressed, then the same six in his swim shorts
+        for (const char* body : { "player_body", "player_swim" })
+            for (const char* hands : { "left_open+right_open", "left_grip+right_grip", "left_open+right_grip",
+                                       "left_hold+right_hold", "left_lace+right_open", "left_lace+right_grip" })
+                l.looks.push_back(std::string(body) + "+" + hands);
         l.enabled = true;
         layers.push_back(std::move(l));
     }

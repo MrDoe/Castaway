@@ -2012,6 +2012,7 @@ public:
     BeachPlace beachPlace(const std::string& prop, glm::vec2 sea);
     const vf::game::SophActionDef* sunAction() const; // the swim that dries in the sun
     bool sophiaSunning() const;   // on her towel, or on the way down to it or up
+    bool m_heSwimClothes = false; // the player is in his swim shorts (game/sunbathe.hpp heWearsSwim)
     bool sophiaMindsHim() const;  // she cares for his company (else she talks with her eyes shut)
     bool sophiaSunSteer(size_t i, vf::voxel::MicroBehaviour& b, float dt); // dress stages 4 to 7
     void sophiaBeachCleared();    // nothing of hers lies there any more

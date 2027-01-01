@@ -101,4 +101,11 @@ inline glm::vec2 lieEyes(const LiePose& p, float at, float standing, float eye, 
     return { p.ahead + up * std::sin(a) + front * std::cos(a), p.hips + up * std::cos(a) - front * std::sin(a) };
 }
 
+// Is he in his swim shorts? In the water, lying on his towel, or by her while
+// she is out for a swim, a dive or the sun (`metres` to her); `worn`: as he was.
+inline bool heWearsSwim(bool inWater, bool onTowel, bool herOuting, float metres, bool worn)
+{
+    return inWater || onTowel || (herOuting && metres < (worn ? 45.f : 15.f));
+}
+
 } // namespace vf::game

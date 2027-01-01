@@ -4,6 +4,7 @@
 // the torch. And what gets chopped open - a round of wood on the block, a
 // coconut on the ground - is there to be seen.
 #include "app/app.hpp"
+#include "game/sunbathe.hpp"
 
 #include "app/game/player_work.hpp"
 
@@ -130,6 +131,7 @@ constexpr float kHaftLean = 0.105f;
 // the looks of the body (game_mode.cpp): both hands open, both closed, only the
 // right, both round a head, the left one laced with hers (the right open or closed)
 enum HandsLook { kHandsOpen = 0, kHandsClosed = 1, kRightClosed = 2, kHandsHold = 3, kLeftLaced = 4, kLeftLacedRightClosed = 5 };
+constexpr int kSwimLooks = 6; // game_mode.cpp: the same six in swim shorts
 
 // The kiss: where his wrist is from the middle between her eyes, the way his
 // fingers go and the way his palm looks - as (out to that side of her head, up,
@@ -268,6 +270,19 @@ void App::playerHands(float dt)
     const bool caring = g.care.t >= 0.f && shows && !kiss && !roast && !nut && !(lit && tool);
     const float care = caring ? ease((g.care.t - 0.35f) / 0.5f) * ease((g.care.seconds - g.care.t) / 0.45f) : 0.f;
     const bool hasBody = body < m_microBehaviours.size();
+    // his swim shorts: the same hand looks once more, six further on
+    const bool outing = g.mind.swimAt >= 0.f || sophiaDiving() || sophiaSunning();
+    const float toHer = m_sophiaMicro >= 0 && size_t(m_sophiaMicro) < m_microBehaviours.size()
+                                && size_t(m_sophiaMicro) < m_microOccluders.size()
+                            ? [&] {
+                                  const vf::voxel::MicroOccluder& o = m_microOccluders[size_t(m_sophiaMicro)];
+                                  const glm::vec3 at = 0.5f * (o.aabbMin + o.aabbMax)
+                                                       + m_microBehaviours[size_t(m_sophiaMicro)].renderOffset();
+                                  return glm::length(glm::vec2(at.x - g.player.pos.x, at.z - g.player.pos.z));
+                              }()
+                            : 1e9f;
+    m_heSwimClothes = vf::game::heWearsSwim(g.player.inWater, g.lieAt >= 0.f, outing, toHer, m_heSwimClothes);
+    const int dressed = m_heSwimClothes ? kSwimLooks : 0;
     const bool free = (toolWorld < 0 || (kiss && g.carry <= 0.f)) &&
                       (torchWorld < 0 || (kiss && g.torchUp <= 0.f));
     const float inHers = shows && !kiss ? ease(g.mind.hands.up()) : 0.f; // hand in hand with her
@@ -275,7 +290,7 @@ void App::playerHands(float dt)
         putAway(toolWorld);
         putAway(torchWorld);
         if (hasBody)
-            m_microSvoPass.setGlbLook(body, kHandsOpen);
+            m_microSvoPass.setGlbLook(body, dressed + kHandsOpen);
         return;
     }
     if (kiss && free) {
@@ -284,11 +299,11 @@ void App::playerHands(float dt)
     }
     const bool laced = !lit && g.mind.handSide < 0.f && inHers > 0.5f; // her fingers are between his
     const bool rightClosed = nut || (roast && !lit) || (tool && !lit && g.work < 0.02f);
-    m_microSvoPass.setGlbLook(body, laced && (free || rightClosed) ? (free ? kLeftLaced : kLeftLacedRightClosed)
+    m_microSvoPass.setGlbLook(body, dressed + (laced && (free || rightClosed) ? (free ? kLeftLaced : kLeftLacedRightClosed)
                                     : kiss && free ? kHandsHold
                                     : free ? kHandsOpen
                                     : rightClosed ? kRightClosed
-                                                  : kHandsClosed);
+                                                  : kHandsClosed));
     vf::voxel::MicroBehaviour& b = m_microBehaviours[body];
     // the arm bones, right side first (-x of a body facing +z)
     int upper[2] = { -1, -1 }, fore[2] = { -1, -1 }, palm[2] = { -1, -1 }, chest = -1;
