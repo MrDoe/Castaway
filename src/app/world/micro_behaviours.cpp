@@ -2220,7 +2220,10 @@ void App::updateMicroBehaviours(float dt)
             b.offset.y += (seat - b.offset.y) * std::min(1.f, dt * 4.f);
         }
         const bool outOfBed = (m_game.active && int(i) == m_sophiaMicro &&
-                               (m_game.bedRise >= 0.f || m_game.herBed >= 0.f || m_game.mind.swimLie > 0.f)) ||
+                               (m_game.bedRise >= 0.f || m_game.herBed >= 0.f || m_game.mind.swimLie > 0.f ||
+                                // (the bed scene itself too: lifted off her pillow each frame, by
+                                // as much as the frame was long, she and the view shook)
+                                (m_game.staging && m_game.stagingKind == vf::game::StageKind::Bed))) ||
                               (int(i) == m_sophiaMicro && sophiaSunning());
         // (the player's own figure stands where the feed above put it)
         const bool hisOwn = m_game.active && i < m_microOccluders.size() &&
