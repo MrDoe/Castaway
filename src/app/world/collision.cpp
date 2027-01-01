@@ -71,6 +71,32 @@ float App::terrainTopAt(float x, float z)
     return -1e9f;
 }
 
+namespace {
+
+// The wood under (x, z) just below `cellTop`, the collision cell that was found there;
+// over a gap between two boards, about where they lie.
+float meshFloorAt(const std::vector<std::array<glm::vec3, 3>>& floors, float x, float z, float cellTop)
+{
+    constexpr float kCell = 0.05f;
+    float found = -1e9f;
+    for (const auto& v : floors) {
+        const glm::vec2 a(v[0].x, v[0].z), ab = glm::vec2(v[1].x, v[1].z) - a, ac = glm::vec2(v[2].x, v[2].z) - a;
+        const float area = ab.x * ac.y - ab.y * ac.x;
+        if (std::abs(area) < 1e-9f)
+            continue;
+        const glm::vec2 ap = glm::vec2(x, z) - a;
+        const float s = (ap.x * ac.y - ap.y * ac.x) / area, t = (ab.x * ap.y - ab.y * ap.x) / area;
+        if (s < 0.f || t < 0.f || s + t > 1.f)
+            continue;
+        const float y = v[0].y + s * (v[1].y - v[0].y) + t * (v[2].y - v[0].y);
+        if (y <= cellTop + 0.01f && y >= cellTop - 2.5f * kCell)
+            found = std::max(found, y);
+    }
+    return found > -1e8f ? found : cellTop - kCell;
+}
+
+} // namespace
+
 float App::supportTopAt(float x, float z, float nearY, int skipMicro)
 {
     const float hi = nearY + 0.45f, lo = nearY - 1.05f;
@@ -149,6 +175,9 @@ float App::supportTopAt(float x, float z, float nearY, int skipMicro)
                 else
                     airY = mid;
             }
+            if (const auto it = m_meshFloors.find(micro); it != m_meshFloors.end())
+                solidY = meshFloorAt(it->second, x, z, solidY - m_microOccluders[size_t(micro)].worldOffset.y) +
+                         m_microOccluders[size_t(micro)].worldOffset.y;
             return std::max(solidY, best);
         }
         prevAir = y;

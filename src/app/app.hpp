@@ -92,6 +92,7 @@
 #include <cstdlib>
 #include <functional>
 #include <deque>
+#include <array>
 #include <map>
 #include <memory>
 #include <string>
@@ -693,6 +694,9 @@ private:
     std::vector<LooseLayer> m_looseLayers;
     void settleLoose(glm::vec2 lo, glm::vec2 hi); // after the ground changed there (x, z)
     // the middle between the eyes of a glTF micro object at rest, in its rig's frame
+    // what can be stood on in the mesh models one gets into (pier, boats), in world metres:
+    // their collision cells reach up to a cell above the wood, and a walker hung that high
+    std::map<int, std::vector<std::array<glm::vec3, 3>>> m_meshFloors;
     std::map<int, glm::vec3> m_glbEyes;
     // how thick each figure is, and what keeps its arms out of a body (voxel/body_shape.hpp)
     std::map<int, vf::voxel::BodyShape> m_bodyShapes;

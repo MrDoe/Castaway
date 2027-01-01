@@ -173,6 +173,7 @@ void App::loadMicroObjects()
     m_furSourceField.clear();
     m_glbCoats.clear();
     m_glbBoxes.clear();
+    m_meshFloors.clear();
     m_looseLayers.clear();
     m_bodyShapes.clear();
     // RESERVE before anything points into this vector. A push_back that
@@ -615,6 +616,18 @@ void App::loadMicroObjects()
         vf::voxel::MicroField& field = p.field;
         vf::voxel::MicroWorld& world = p.world;
         meshes.push_back(std::move(p.mesh));
+        if (p.glb && p.layer->hollow) { // the faces that look up
+            const vf::voxel::GlbModel& model = p.glb->model;
+            auto& floors = m_meshFloors[int(microWorldCount)];
+            for (size_t t = 0; t + 2 < model.indices.size(); t += 3) {
+                std::array<glm::vec3, 3> v;
+                for (int k = 0; k < 3; ++k)
+                    v[size_t(k)] = offset + model.verts[model.indices[t + size_t(k)]].pos;
+                const glm::vec3 across = glm::cross(v[1] - v[0], v[2] - v[0]);
+                if (std::abs(across.y) > 0.7f * glm::length(across))
+                    floors.push_back(v);
+            }
+        }
         if (!p.verts.empty())
             pendingMeshes.emplace_back(size_t(microWorldCount), std::move(p.verts));
         // The SKELETON. It is DERIVED from the object's own voxels, so a
