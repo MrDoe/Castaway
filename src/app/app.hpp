@@ -1205,6 +1205,7 @@ private:
     VkQueryPool m_profPool = VK_NULL_HANDLE;
     double m_profPeriodNs = 1.0;
     double m_profAvg[5] = { 0, 0, 0, 0, 0 };
+    double m_profPart[7] = {}; // the parts of m_profAvg[0] (kProfParts)
     VkSampler m_uiSampler = VK_NULL_HANDLE;
     ImTextureID m_sceneTexId = 0;
     bool m_scenePreview = false;

@@ -41,7 +41,9 @@ struct FrameSync {
 // results are read right after that slot's fence wait (its submission from
 // kMaxFramesInFlight frames ago is then complete) and reset inside the next
 // recording of the same slot.
-constexpr uint32_t kProfMarks = 6;
+// (marks kProfParts.. split the first span: sun map, relit shadows, mirror, world, sea, figures, cards)
+constexpr uint32_t kProfParts = 6, kProfPartCount = 7;
+constexpr uint32_t kProfMarks = kProfParts + kProfPartCount;
 
 // The studio's bone gizmo, in WORLD space. The three rings are the PROJECTED
 // CIRCLES of the bone's own axes, not fixed screen ellipses: a screen ellipse

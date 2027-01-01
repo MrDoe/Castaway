@@ -642,11 +642,20 @@ float lightVisibilitySvo(vec3 ro, vec3 rd, float maxDist)
     return microVisibility(ro, normalize(rd), maxDist);
 #endif
 }
+// (the last answer is kept: a pixel asks twice for the same, in shadeMicroLit and after it,
+// and each time every small object on the map is looked through)
+vec3 gSkyFrom = vec3(1e30), gSkyBent;
+float gSkySeen;
 float skyVisibilitySvo(vec3 p, vec3 bent)
 {
+    if (p == gSkyFrom && bent == gSkyBent)
+        return gSkySeen;
+    gSkyFrom = p;
+    gSkyBent = bent;
     vec3 dir = normalize(mix(bent, vec3(0.0, 1.0, 0.0), 0.65));
-    return microVisibility(p + dir * (3.0 * microVoxelSize()), dir,
+    gSkySeen = microVisibility(p + dir * (3.0 * microVoxelSize()), dir,
                            64.0 * microVoxelSize()) > 0.5 ? 1.0 : 0.05;
+    return gSkySeen;
 }
 // applyFlora is already defined by common_base.glsl (it only dispatches to the
 // per-backend shadow march), so the micro backend inherits the flora overlay for

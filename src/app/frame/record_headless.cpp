@@ -187,17 +187,22 @@ int App::recordHeadlessFrame(FrameSync& fr)
         // buried camera (inside solid): render shells two-sided this frame
         updateBuriedProbe();
         placeFigureShade(fr.cmd, push);
+        profMark(12);
         if (m_studio.active) {
             // STUDIO: backdrop + micro + fur + post only. The implementation
             // is shared with the interactive path (frame/record_studio.cpp),
             // so a --shot of the studio is the editor's own image.
             recordStudioFrame(fr.cmd, push);
+            for (uint32_t mark = kProfParts; mark < kProfMarks - 1; ++mark)
+                profMark(mark);
             profMark(3); // no photorealism in the studio
             profMark(4);
         } else {
             if (m_renderMode != RenderMode::Svo) {
                 relightShadows(fr.cmd, push); // as the window does
+                profMark(6);
                 recordMirrorView(fr.cmd, push);
+                profMark(7);
 
                 // splat raster writes linear HDR + G-buffer
                 vf::transitionImage(fr.cmd, m_hdr.img, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -338,6 +343,7 @@ int App::recordHeadlessFrame(FrameSync& fr)
                                 VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
                                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                 VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            profMark(6), profMark(7);
             m_svoPass.record(fr.cmd, push, uint32_t(m_frameIdx % kMaxFramesInFlight));
             // barrier: HDR/G-buffer written -> read by post pass. FRAGMENT in
             // the dst covers the micro pass's raster half writing these images.
@@ -357,7 +363,9 @@ int App::recordHeadlessFrame(FrameSync& fr)
             // interactive path - reads gpos as its depth reference and overwrites
             // a pixel only where a micro surface is nearer than what the main
             // backend already resolved there. A no-op when none are loaded.
+            profMark(8);
             recordSea(fr.cmd, push);
+            profMark(9);
             if (!m_microSvoPass.empty()) {
                 m_microSvoPass.record(fr.cmd, push, m_frameIdx % kMaxFramesInFlight);
                 VkMemoryBarrier2 mb2 { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
@@ -372,6 +380,7 @@ int App::recordHeadlessFrame(FrameSync& fr)
                 di2.pMemoryBarriers = &mb2;
                 vkCmdPipelineBarrier2(fr.cmd, &di2);
             }
+            profMark(10);
             // The FUR cards: the translucent hair-card layer over the micro
             // objects. It reads the G-buffer the micro overlay just wrote (the
             // depth reference) and composites into the same HDR image, so it
@@ -393,6 +402,7 @@ int App::recordHeadlessFrame(FrameSync& fr)
             // smoke and her hair's edge, over the fur and foliage cards drawn behind them
             if (!m_microSvoPass.empty())
                 m_microSvoPass.recordOverCards(fr.cmd, push);
+            profMark(11);
             profMark(1);
             // post pass reads HDR/G-buffer, writes LDR offscreen
             vf::transitionImage(fr.cmd, m_offscreen.img, VK_IMAGE_ASPECT_COLOR_BIT,

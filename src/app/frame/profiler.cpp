@@ -28,6 +28,13 @@ void App::accumulateProf(uint32_t slot, uint64_t frameIdx)
     m_profAvg[2] += (ms(2, 3) - m_profAvg[2]) * w; // photorealism fx
     m_profAvg[3] += (ms(3, 4) - m_profAvg[3]) * w; // taa
     m_profAvg[4] += (ms(4, 5) - m_profAvg[4]) * w; // blit + UI + transitions
+    // the parts of the first span, in the order they are recorded
+    const uint32_t at[kProfPartCount + 1] = { 0, 12, 6, 7, 8, 9, 10, 11 };
+    for (uint32_t i = 0; i < kProfPartCount; ++i)
+        m_profPart[i] += (ms(at[i], at[i + 1]) - m_profPart[i]) * w;
+    if (getenv("VF_TRACE") && frameIdx % 120 == 0)
+        spdlog::info("gpu[{}]: sunmap {:.2f} relight {:.2f} mirror {:.2f} world {:.2f} sea {:.2f} figures {:.2f} cards {:.2f} ms",
+                     frameIdx, m_profPart[0], m_profPart[1], m_profPart[2], m_profPart[3], m_profPart[4], m_profPart[5], m_profPart[6]);
     if (getenv("VF_TRACE") && frameIdx % 120 == 0)
         spdlog::info("gpu[{}]: geo {:.2f} post {:.2f} fx {:.2f} taa {:.2f} "
                      "tail {:.2f} ms",

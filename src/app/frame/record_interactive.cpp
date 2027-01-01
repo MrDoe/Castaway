@@ -222,13 +222,18 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
     if (m_studio.active) {
         recordStudioFrame(fr.cmd, push);
         profMark(3); // no photorealism in the studio
+        for (uint32_t mark = kProfParts; mark < kProfMarks; ++mark)
+            profMark(mark);
     } else {
     // Dgs shares the splat raster's G-buffer + depth + culled draw list; it
     // then re-draws the surfels into the OIT targets and composites over HDR.
     if (m_renderMode != RenderMode::Svo) {
 
+        profMark(12);
         relightShadows(fr.cmd, push);
+        profMark(6);
         recordMirrorView(fr.cmd, push);
+        profMark(7);
         vf::transitionImage(fr.cmd, m_hdr.img, VK_IMAGE_ASPECT_COLOR_BIT,
                             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                             VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
@@ -275,8 +280,10 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
                         VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                         VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    profMark(12), profMark(6), profMark(7);
     m_svoPass.record(fr.cmd, push, uint32_t(m_frameIdx % kMaxFramesInFlight));
     }
+    profMark(8);
     // --mode 3dgs: accumulate all surfels (no depth rejection) into the OIT
     // targets, then composite into m_hdr with transmittance. The standard
     // record() above already filled the G-buffer + depth, which the FX chain
@@ -390,6 +397,7 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
     if (m_taaActive)
         m_microSvoPass.clearMotion(fr.cmd);
     recordSea(fr.cmd, push);
+    profMark(9);
     if (!m_microSvoPass.empty()) {
         m_microSvoPass.record(fr.cmd, push, uint32_t(m_frameIdx % kMaxFramesInFlight));
         // Src must include FRAGMENT: the mesh worlds' raster fragments write
@@ -406,6 +414,7 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
         di2.pMemoryBarriers = &mb2;
         vkCmdPipelineBarrier2(fr.cmd, &di2);
     }
+    profMark(10);
     // The FUR cards: the translucent hair-card layer over the micro
     // objects. It reads the G-buffer the micro overlay just wrote (the
     // depth reference) and composites into the same HDR image, so it
@@ -433,6 +442,7 @@ int App::recordInteractiveFrame(FrameSync& fr, const FrameInputs& fx)
     // smoke and her hair's edge, over the fur and foliage cards drawn behind them
     if (!m_microSvoPass.empty())
         m_microSvoPass.recordOverCards(fr.cmd, push);
+    profMark(11);
     // post pass reads HDR/G-buffer, writes LDR offscreen ---------------
     vf::transitionImage(fr.cmd, m_offscreen.img, VK_IMAGE_ASPECT_COLOR_BIT,
                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
