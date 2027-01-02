@@ -620,6 +620,14 @@ void App::gameCallSophia()
     for (const std::string& n : a->needs)
         if (!g.state.has(n))
             return; // not met yet: there is nobody to call
+    const vf::game::GameData::Call& call = g.data.sophiaCall;
+    glm::vec3 her;
+    if (call.voiceFar > 0.f && sophiaMouth(her) && glm::distance(her, g.player.eyePos(g.data.player)) > call.voiceFar) {
+        gameMessage("She is too far off to hear you.");
+        return;
+    }
+    if (!call.his.empty() && !g.player.inWater)
+        gameSpeak(call.his[g.calls++ % call.his.size()]);
     if (g.mind.order == a->id) {
         gameMessage("Sophia is already coming.");
         return;
@@ -1753,15 +1761,21 @@ void App::sophiaMindTick(float dt)
     // (waiting, sitting or walking with him is no reason to fall silent)
     const bool busyNow = m.order != "none" && m.order != "stay" && m.order != "follow" && !sophiaSeated();
     // out of earshot for talk, but not for a call
+    // in want or in despair she does not wait long, cross with him or not
+    const bool needsHim = g.state.has("done:sophia_talk") &&
+                          (g.state.has("sophia:desperate") || g.state.her.water < kHerNeed ||
+                           g.state.her.fed < kHerNeed || g.state.her.warmth < kHerNeed);
+    if (needsHim)
+        m.callIn = std::min(m.callIn, kNeedCallSeconds);
     if (const vf::game::GameData::Call& call = g.data.sophiaCall;
         call.far > 0.f && dist > call.near && dist < call.far && !busyNow && !g.inTalk() && !sophiaLying() &&
-        !sophiaCool() && !g.herTurn() && m.pendingSay.empty() && !g.sophiaBrings() &&
+        (needsHim || !sophiaCool()) && !g.herTurn() && m.pendingSay.empty() && !g.sophiaBrings() &&
         g.audio.mixer()->speaking().empty()) {
         m.callIn -= dt;
         if (m.callIn <= 0.f) {
             m.seed = m.seed * 1664525u + 1013904223u;
             m.callIn = call.min + (call.max - call.min) * (float(m.seed >> 8) / 16777216.f);
-            m.calling = g.data.callWords(g.state.playerName, m.seed >> 12);
+            m.calling = g.data.callWords(g.state.playerName, m.seed >> 12, needsHim);
             spdlog::info("game: sophia calls him from {:.0f} m away", dist);
             sophiaUtter(m.calling, "");
             return;

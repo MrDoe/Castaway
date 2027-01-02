@@ -1412,9 +1412,13 @@ bool GameData::sophiaSpeaks(const std::string& voiceId) const
            });
 }
 
-std::string GameData::callWords(const std::string& name, unsigned pick) const
+std::string GameData::callWords(const std::string& name, unsigned pick, bool need) const
 {
-    const std::vector<std::string>& from = name.empty() || sophiaCall.lines.empty() ? sophiaCall.unnamed : sophiaCall.lines;
+    need = need && !sophiaCall.needsUnnamed.empty();
+    const std::vector<std::string>& named = need ? sophiaCall.needs : sophiaCall.lines;
+    const std::vector<std::string>& from = name.empty() || named.empty()
+                                               ? (need ? sophiaCall.needsUnnamed : sophiaCall.unnamed)
+                                               : named;
     if (from.empty())
         return {};
     std::string s = from[pick % from.size()];
@@ -2705,6 +2709,9 @@ bool parseGameData(const std::string& src, GameData& out, std::string& err)
             call.voiceFar = float(number(*c, "voiceFar", call.voiceFar));
             call.lines = strings(*c, "lines");
             call.unnamed = strings(*c, "unnamed");
+            call.needs = strings(*c, "needs");
+            call.needsUnnamed = strings(*c, "needsUnnamed");
+            call.his = strings(*c, "his");
             if (call.unnamed.empty() || !(call.near >= 0.f && call.far > call.near) ||
                 !(call.min > 0.f && call.max >= call.min) ||
                 !(call.voiceNear > 0.f && call.voiceFar > call.voiceNear)) {

@@ -1424,7 +1424,10 @@
     // is heard up to `voiceFar` m
     "call": { "near": 18, "far": 55, "minSeconds": 45, "maxSeconds": 100, "voiceNear": 7, "voiceFar": 62,
       "lines": ["{name}!", "{name}! Where are you?", "{name}? Can you hear me?", "{name}! Are you all right?", "{name}! Come back here a moment!"],
-      "unnamed": ["Hello? Where are you?", "Hey! Can you hear me?", "Hey! Are you all right?"] },
+      "unnamed": ["Hello? Where are you?", "Hey! Can you hear me?", "Hey! Are you all right?"],
+      // when she needs him (thirst, hunger, cold, despair), and his calls for her (V)
+      "needs": ["{name}! I need you!"], "needsUnnamed": ["Hey! I need you over here!"],
+      "his": ["player_call_1", "player_call_2", "player_call_3"] },
     // she dives with him: m from him and to rock, m/s, her air in s by lessons done, s at the surface,
     // how far off she loses him, how long she waits, how far beyond the island's square she goes
     "dive": { "side": 1.5, "behind": 0.5, "room": 0.5, "trailRoom": 0.25, "pace": 1.8, "rise": 2.0,
@@ -2204,6 +2207,7 @@
       "Hello? Where are you?": "sophia_call_1",
       "Hey! Can you hear me?": "sophia_call_2",
       "Hey! Are you all right?": "sophia_call_3",
+      "Hey! I need you over here!": "sophia_call_need",
       "She is too far away to hear you.": "she_too_far",
       "Even the pickaxe can't break this.": "too_hard",
       "The bottle is empty. Fill it at the well.": "bottle_empty",
@@ -2610,6 +2614,10 @@
       "sophia_fire_gone": "audio/voice/sophia_fire_gone.mp3",
       "sophia_dark_now": "audio/voice/sophia_dark_now.mp3",
       "player_sorry": "audio/voice/player_sorry.mp3",
+      "player_call_1": "audio/voice/player_call_1.mp3",
+      "player_call_2": "audio/voice/player_call_2.mp3",
+      "player_call_3": "audio/voice/player_call_3.mp3",
+      "sophia_call_need": "audio/voice/sophia_call_need.mp3",
       "player_breathe": "audio/voice/player_breathe.mp3",
       "player_heart_angry": "audio/voice/player_heart_angry.mp3",
       "player_heart_hand": "audio/voice/player_heart_hand.mp3",

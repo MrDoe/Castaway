@@ -1184,8 +1184,10 @@ struct GameData {
         float voiceNear = 7.f, voiceFar = 60.f; // a call carries farther than talk
         std::vector<std::string> lines;        // "{name}" stands for his name
         std::vector<std::string> unnamed;      // when he has not told it
+        std::vector<std::string> needs, needsUnnamed; // ... and when she needs him
+        std::vector<std::string> his;          // his recorded calls for her (V)
     } sophiaCall;
-    std::string callWords(const std::string& name, unsigned pick) const;
+    std::string callWords(const std::string& name, unsigned pick, bool need = false) const;
     std::vector<std::string> sophiaMoods; // what may be on her mind, one per remark
     // What may be on her mind once she is warm / close / in love with him
     // (game.json sophia.initiative.tiers.<tier>.moods and its `.seated.moods`);

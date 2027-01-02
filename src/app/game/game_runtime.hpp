@@ -48,6 +48,8 @@
 namespace vf {
 namespace app {
 
+inline constexpr float kHerNeed = 0.25f;         // of water, food or warmth: below it she calls for him
+inline constexpr float kNeedCallSeconds = 12.f; // and does not wait longer than this
 inline constexpr float kPushSeconds = 0.6f; // her push, and his step back
 
 enum class GameScreen { Title, Intro, Film, Playing, Paused, ConfirmNew, Options, Win, Note, GameOver, Rest, Inventory, Missions, Slots, Choice };
@@ -865,6 +867,7 @@ struct GameRuntime {
     float heldSex = -1.f;            // a script pins the phase for captures
     vf::game::BedKiss bedKiss; // K in the loft bed
     bool prevKiss = false;
+    unsigned calls = 0;    // how often he has called her (which of his lines is next)
     float pushT = 0.f; // s left of her pushing him away
     std::string sceneryPrompt; // game.json's system prompt of hers, as it was loaded
     bool herArms = false; // she came for this kiss or hug: her arms go round him
