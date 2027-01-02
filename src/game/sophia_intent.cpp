@@ -1,4 +1,5 @@
 #include "game/sophia_intent.hpp"
+#include "game/sophia_consent.hpp"
 
 #include "game/sense.hpp"
 #include "game/day_plan.hpp"
@@ -188,7 +189,7 @@ bool sophiaActionAvailable(const SophActionDef& action, const GameData& data,
                            const GameState& state)
 {
     for (const std::string& n : action.needs)
-        if (!state.has(n))
+        if (!needMet(state, action.id, n))
             return false;
     for (const std::string& n : action.unless)
         if (state.has(n))
@@ -413,7 +414,7 @@ bool aboutFire(const GameData& data, const std::string& words)
 std::string sophiaNotYet(const SophActionDef& action, const GameState& state, const GameData* data)
 {
     for (const std::string& n : action.needs)
-        if (!state.has(n)) {
+        if (!needMet(state, action.id, n)) {
             auto it = action.refuse.find(n);
             if (it == action.refuse.end() && action.instead.empty())
                 it = action.refuse.find("needs");

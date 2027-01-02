@@ -341,6 +341,7 @@ private:
     void sophiaOnLap(vf::voxel::MicroBehaviour& b, float share, const glm::vec3& toHim, const glm::vec3& fwd);
     void sophiaStraddle(vf::voxel::MicroBehaviour& b, float dt); // beach towel -> over him -> back
     void sophiaHandsOnLap(vf::voxel::MicroBehaviour& b, float dt);
+    void sophiaPush(vf::voxel::MicroBehaviour& b); // her hands against his chest: not like that
     void sophiaEmbrace(vf::voxel::MicroBehaviour& b); // her arms round him, in a moment she came for
     // No arm goes through a body, one's own or the other's: the last word on every pose of
     // these two (who: 0 = Sophia, 1 = the player's body), `other` the world of the other or -1.
@@ -1731,6 +1732,8 @@ public:
         std::map<std::string, std::string> noes; // action -> what she says instead: she will not do it now
         std::map<std::string, std::string> firsts; // ... or: she will, but something else comes first
         std::string he;                       // how his words came across, where that is certain
+        std::string consent, declined;        // the kiss or hug he asks for: she may, or will not
+        bool inLove = false;
         std::map<std::string, vf::game::SophFeelDef> feelings; // that she may name
         bool silenceOk = false;               // it is no failure if she says nothing
         size_t longest = 320;                 // letters, then she ends with the sentence

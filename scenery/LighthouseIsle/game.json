@@ -1225,7 +1225,9 @@
         { "id": "made_up", "points": [3, 2, 1], "moves": { "trust": 6, "annoyance": -30, "hurt": -100 }, "noticed": "you two can talk a quarrel out" },
         { "id": "helped", "points": [4, 3, 2], "moves": { "trust": 5, "interest": 3, "hurt": -10 }, "noticed": "he lends you a hand with your own plans" },
         { "id": "gift", "points": [4, 2, 1, 0], "moves": { "trust": 4, "hurt": -25 }, "noticed": "he shares what he has with you" },
-        { "id": "comfort", "points": [6, 3, 0], "moves": { "trust": 8, "hurt": -25 }, "noticed": "he held you when you were desperate" }
+        { "id": "comfort", "points": [6, 3, 0], "moves": { "trust": 8, "hurt": -25 }, "noticed": "he held you when you were desperate" },
+        // a kiss or a hug she went along with: the hearts rise with it, less each time
+        { "id": "closeness", "points": [4, 3, 2, 1, 0.5], "moves": { "trust": 3, "interest": 3, "annoyance": -4 }, "noticed": "the two of you are close" }
       ]
     },
     // How she keeps up a talk: seconds of silence until she may add something

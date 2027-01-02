@@ -90,6 +90,7 @@ void App::sophiaCuddleTick(float dt)
         g.cuddleYaw = m_camera.yaw;
         g.cuddlePitch = m_camera.pitch;
         g.state.flags.insert("done:sophia_kiss");
+        sophiaRegardNote("closeness", "(you kissed)");
         sophiaNoteEvent("lying against him on the beach towel you kissed him, of your own accord");
         spdlog::info("game: sophia kisses him on the towel");
     }

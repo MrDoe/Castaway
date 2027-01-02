@@ -7,6 +7,7 @@
 // Env: VF_SOPHIA_TALK=0 stops her speaking on her own. Scripted runs never do;
 // VF_TEST_SOPHIA_ORDER=<action> gives one order at the start (tests, captures).
 #include "app/app.hpp"
+#include "game/sophia_consent.hpp"
 
 #include "ai/chat_llm.hpp"
 #include "audio/clip.hpp"
@@ -640,7 +641,7 @@ void App::sophiaOrder(const std::string& id)
     if (!a)
         return;
     for (const std::string& n : a->needs)
-        if (!g.state.has(n)) {
+        if (!vf::game::needMet(g.state, a->id, n)) {
             if (!a->instead.empty() && a->instead != id)
                 sophiaOrder(a->instead);
             return;
@@ -1582,6 +1583,10 @@ void App::sophiaMindTick(float dt)
         if (action == "stay" || g.sitting) // seated with him, she stays put
             action = "none";
         const bool keeping = m.order == "stay" || m.order == "follow"; // his standing wish
+        // in love, what she asks of him in words she also does
+        if (action == "none" && g.state.has("love:inlove") && !sophiaSore())
+            if (const std::string asks = vf::game::sophiaInvites(say); !asks.empty())
+                action = asks;
         if (action != "none")
             sophiaOrder(action);
         if (!say.empty()) {

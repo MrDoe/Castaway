@@ -48,6 +48,8 @@
 namespace vf {
 namespace app {
 
+inline constexpr float kPushSeconds = 0.6f; // her push, and his step back
+
 enum class GameScreen { Title, Intro, Film, Playing, Paused, ConfirmNew, Options, Win, Note, GameOver, Rest, Inventory, Missions, Slots, Choice };
 
 struct GameFilm; // game_film.cpp
@@ -295,6 +297,8 @@ struct SophiaMind {
     std::string tourThen;       // the order she goes back to after it
     std::map<std::string, float> again; // seconds until she takes this up herself again
     std::string refused;        // what she last said no to and may be talked into,
+    std::string consent;        // the kiss or hug he has just asked her for
+    float consentAt = -1e9f;    // (GameRuntime::time)
     float refusedAt = -1e9f;    // when (GameRuntime::time),
     std::string givesIn;        // and once he goes on asking: she no longer minds this
     // Her own will (sophia_will.cpp): what he asked for (`first`) while she sees to
@@ -861,6 +865,7 @@ struct GameRuntime {
     float heldSex = -1.f;            // a script pins the phase for captures
     vf::game::BedKiss bedKiss; // K in the loft bed
     bool prevKiss = false;
+    float pushT = 0.f; // s left of her pushing him away
     std::string sceneryPrompt; // game.json's system prompt of hers, as it was loaded
     bool herArms = false; // she came for this kiss or hug: her arms go round him
     // A script's own camera (`camera`): pictures from a place and with a lens the

@@ -17,6 +17,8 @@
 #include "audio/clip.hpp"
 #include "audio/synth.hpp"
 #include "game/sense.hpp"
+#include "game/sophia_consent.hpp"
+#include "game/sophia_heart.hpp"
 #include "game/sophia_intent.hpp"
 #include "game/sophia_regard.hpp"
 #include "game/own_will.hpp"
@@ -248,6 +250,20 @@ void App::sophiaTalkReset()
     m_game.talk = {};
 }
 
+namespace {
+
+// Her reply named no deed, but her words did it: "yes, come here", or (in love) "hold me".
+std::string consentFromWords(const std::string& consent, bool inLove,
+                             const std::map<std::string, std::string>& noes, const std::string& said)
+{
+    if (!consent.empty() && vf::game::sophiaAgreed(said))
+        return consent;
+    const std::string asks = inLove ? vf::game::sophiaInvites(said) : std::string();
+    return asks.empty() || noes.count(asks) ? "none" : asks;
+}
+
+} // namespace
+
 // What he has said and done, as a task for the model; and what she says without one.
 App::SophiaAsk App::sophiaAskFor(const std::string& text, const std::string& fresh)
 {
@@ -276,6 +292,15 @@ App::SophiaAsk App::sophiaAskFor(const std::string& text, const std::string& fre
             (vf::game::regardMakesUp(g.data.sophiaChat.regard, typed.said) ||
              vf::game::regardFromWords(g.data.sophiaChat.regard, typed.said) != r.he))
             wanted = "none";
+
+    const bool grudge = sophiaSore() || vf::game::holdsGrudge(g.data, g.state);
+    for (const vf::game::SophActionDef& a : g.data.sophiaActions)
+        if (a.id == wanted && deed == "none" && (a.stage == "kiss" || a.stage == "hug") && !grudge) {
+            mind.consent = ask.consent = a.id;
+            mind.consentAt = g.time;
+            g.state.flags.insert("yes:" + a.id);
+        }
+    ask.inLove = g.state.has("love:inlove") && !grudge;
 
     // Going on about what she has just said no to, or puts off until she has seen to
     // herself, he may talk her round. A good reason is enough for that, at once, too.
@@ -329,6 +354,14 @@ App::SophiaAsk App::sophiaAskFor(const std::string& text, const std::string& fre
         if (!ask.noes.count(a.id))
             if (const std::string first = sophiaFirstLine(a); !first.empty())
                 ask.firsts[a.id] = first;
+    for (const vf::game::SophActionDef& a : g.data.sophiaActions)
+        if (a.id == wanted && (a.stage == "kiss" || a.stage == "hug") && ask.noes.count(a.id)) {
+            ask.declined = a.id;
+            ask.consent.clear();
+        }
+    if (!ask.consent.empty())
+        ask.system += " He asks you for a " + ask.consent + ". If you agree, say so and use the action " +
+                      ask.consent + "; if you do not want to, say no and use none.";
     ask.plainAction = wanted;
     for (const vf::game::SophActionDef& a : g.data.sophiaActions) {
         if (a.id != wanted)
@@ -361,6 +394,11 @@ App::SophiaAsk App::sophiaAskFor(const std::string& text, const std::string& fre
             ask.plain = "All right.";
         // he is at it: what remains is whether she lets him
         if (deed != "none") {
+            if (no != ask.noes.end() && (a.stage == "kiss" || a.stage == "hug") && sophiaNear(1.8f)) {
+                g.pushT = kPushSeconds;
+                gameMessage("She pushes you back.");
+                spdlog::info("game: sophia pushes him away ('{}')", a.id);
+            }
             ask.must = ask.plainAction;
             if (no != ask.noes.end())
                 ask.system = " You do not let him do that. Refuse, in the sense of: \"" + no->second + "\".";
@@ -491,8 +529,12 @@ void App::sophiaAnswer()
                 sophiaCannedAnswer({ no->second }, "none", r.feel, false);
             else if (const auto first = ask.firsts.find(r.action); first != ask.firsts.end())
                 sophiaCannedAnswer({ first->second }, r.action, r.feel, false);
+            else if (!ask.declined.empty() && vf::game::sophiaAgreed(r.say))
+                sophiaCannedAnswer({ ask.noes[ask.declined] }, "none", r.feel, false);
             else
-                sophiaCannedAnswer({ r.say }, r.action, r.feel, false);
+                sophiaCannedAnswer({ r.say }, r.action != "none" ? r.action
+                                              : consentFromWords(ask.consent, ask.inLove, ask.noes, r.say),
+                                   r.feel, false);
         } else {
             t.wantsCanned = true;
         }
@@ -798,7 +840,15 @@ void App::sophiaAnswerWorker(SophiaAsk ask)
             give({ first->second });
             return refused = true;
         }
-        const auto no = ask.noes.find(reply.reply().action);
+        auto no = ask.noes.find(reply.reply().action);
+        // her words must not say yes to what she will not do
+        if (no == ask.noes.end() && !ask.declined.empty()) {
+            std::string said;
+            for (const std::string& s : sentences)
+                said += s + " ";
+            if (vf::game::sophiaAgreed(said))
+                no = ask.noes.find(ask.declined);
+        }
         if (no == ask.noes.end())
             return false;
         give({ no->second });
@@ -842,6 +892,8 @@ void App::sophiaAnswerWorker(SophiaAsk ask)
     } // else the answer broke off: what she has said stands, without a deed
     if (!ask.must.empty())
         action = ask.must;
+    else if (!refused && action == "none")
+        action = consentFromWords(ask.consent, ask.inLove, ask.noes, reply.reply().say);
     post([&](Talk::Mail& m) {
         m.whole = true;
         m.broke = !refused && (!llm.ok || number == 0 || reply.torn());

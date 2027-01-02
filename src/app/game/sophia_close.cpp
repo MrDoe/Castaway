@@ -1,6 +1,7 @@
 // What passes between him and Sophia: how his words come across to her, the
 // moments close together (asked for in the AI chat), and what he gives her.
 #include "app/app.hpp"
+#include "game/sophia_consent.hpp"
 
 #include "ai/ollama_client.hpp"
 #include "game/sophia_intent.hpp"
@@ -102,6 +103,10 @@ void App::sophiaCloseTick()
     hold("love:hug", g.state.has("love:warm") || !g.state.has("sophia:calmed"));
     // (held when she is in despair, and any time once she loves him)
     hold("love:embrace", desperate || g.state.has("love:inlove"));
+    // (he has asked her: her yes stands in for the hearts, for a little while)
+    for (const char* id : { "kiss", "hug" })
+        hold((std::string("yes:") + id).c_str(), g.mind.consent == id && !sophiaSore() &&
+                                           g.time - g.mind.consentAt < vf::game::kConsentSeconds);
 }
 
 float App::sophiaChatty() const
@@ -170,11 +175,14 @@ void App::gameStageStart(vf::game::StageKind kind, const std::string& layerFile,
     if (behaviour != m_sophiaMicro)
         return;
     if (kind == vf::game::StageKind::Hug) { // it is what she needed: comforted, not merry
+        const bool low = g.state.has("sophia:desperate");
         g.state.her.spirit = std::max(g.state.her.spirit, 0.5f);
-        sophiaNoteEvent("he held you in his arms when you were desperate, and it helped");
-        sophiaRegardNote("comfort", "(he held her)");
+        sophiaNoteEvent(low ? "he held you in his arms when you were desperate, and it helped"
+                            : "the two of you held each other");
+        sophiaRegardNote(low ? "comfort" : "closeness", "(he held her)");
     } else if (kind == vf::game::StageKind::Kiss || kind == vf::game::StageKind::Straddle) {
         g.state.flags.insert("done:sophia_kiss");
+        sophiaRegardNote("closeness", "(you kissed)");
         sophiaNoteEvent(kind == vf::game::StageKind::Straddle
                             ? "the two of you kissed on the beach towel"
                             : "the two of you kissed");

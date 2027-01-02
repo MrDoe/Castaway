@@ -1530,7 +1530,14 @@ void App::updateGame(float dt)
             vf::game::boxBlocked(solid, g.player.pos, g.player.body(g.data.player).radius,
                                  g.player.body(g.data.player).height))
             g.player.unstick(solid, g.data.player, 12.f, in.mayDuck);
-        if (!g.sitting && !g.chatting &&
+        if (g.pushT > 0.f) { // pushed away by her: a step or two back
+            g.pushT = std::max(0.f, g.pushT - dt);
+            if (!g.sitting && g.pushT > 0.5f * kPushSeconds) {
+                in.move = { 0.f, -0.9f };
+                g.player.step(solid, in, g.data.player, dt);
+            }
+        }
+        if (!g.sitting && !g.chatting && g.pushT <= 0.f &&
             !g.player.stepClimb(solid, g.data.climbables, in, g.data.player, dt))
             g.player.step(solid, in, g.data.player, dt);
         const float edge = m_sea.loaded() ? m_sea.half() - 4.f : kEdgeOfWorld;
