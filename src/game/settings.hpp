@@ -107,6 +107,7 @@ struct Settings {
     // The decision model that picks what she brings up, on the server at
     // llmUrl; "" = none (she then chooses by fixed rules).
     std::string decisionModel = "Clef-Flash";
+    std::string sophiaPrompt; // her system prompt in his words; "" = the scenery's
     // Relevant-memories-only retrieval (Options -> Chat): her lasting facts
     // are embedded with `embedModel` on the chat endpoint and a prompt gets
     // the open/promised ones plus the few that fit the talk, instead of all

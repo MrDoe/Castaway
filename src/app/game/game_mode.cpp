@@ -88,6 +88,9 @@ bool App::initGame()
     vf::game::Settings saved = g.settings;
     vf::game::loadSettings(g.settingsFile, saved);
     g.settings.timeOfDay = saved.timeOfDay;
+    g.sceneryPrompt = g.data.sophiaChat.system;
+    g.settings.sophiaPrompt = saved.sophiaPrompt;
+    sophiaPromptApply();
     if (g.data.clock.enabled)
         gameApplyClock(); // before the first load, which bakes the shadows
     else if (g.state.night)

@@ -1451,6 +1451,7 @@ void App::drawGameOptions()
     if (ImGui::BeginTabItem("Chat", nullptr,
                             g.showPage == "chat" ? ImGuiTabItemFlags_SetSelected : 0)) {
         drawGameName(false);
+        sophiaEditorDraw(); // (up here: below the model settings nobody scrolls to it)
         ImGui::Spacing();
         // Sophia's live-chat LLM: llama.cpp (OpenAI-compatible endpoint) or
         // the local OpenCode service, with the model list fetched from the

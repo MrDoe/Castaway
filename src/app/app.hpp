@@ -1694,6 +1694,8 @@ public:
     void gameDig();
     void gameReturnToStart();
     void gameNewGame();
+    void sophiaPromptApply(); // his own words for her character, or the scenery's
+    void sophiaEditorDraw();  // Options -> Chat: her memories and that prompt
     bool drawGameName(bool ask); // the field for his name; true when he is done with it
     void gameAdvanceNeeds(float dt);
     // Sophia's autonomous work (chop/water/gather/fire) while the player is
